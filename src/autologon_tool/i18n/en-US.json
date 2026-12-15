@@ -62,5 +62,19 @@
   "plugins.autologon_tool.config.settings.unsavedLeaveOk": "Got it",
   "plugins.autologon_tool.config.settings.permissionHintDismiss": "Don't show again",
   "plugins.autologon_tool.config.settings.verify.pass": "Verification passed",
-  "plugins.autologon_tool.config.settings.verify.fail": "Verification failed"
+  "plugins.autologon_tool.config.settings.verify.reason.invalidPassword": "Incorrect password",
+  "plugins.autologon_tool.config.settings.verify.reason.accountDisabled": "Account is disabled",
+  "plugins.autologon_tool.config.settings.verify.reason.accountLocked": "Account is locked",
+  "plugins.autologon_tool.config.settings.verify.reason.passwordExpired": "Password has expired",
+  "plugins.autologon_tool.config.settings.verify.reason.mustChangePassword": "Password must be changed at next sign-in",
+  "plugins.autologon_tool.config.settings.verify.reason.accountExpired": "Account has expired",
+  "plugins.autologon_tool.config.settings.verify.reason.restricted": "Account sign-in is restricted",
+  "plugins.autologon_tool.config.settings.verify.reason.logonTypeDenied": "Interactive sign-in is not allowed for this account",
+  "plugins.autologon_tool.config.settings.verify.reason.invalidUser": "Invalid user name or domain",
+  "plugins.autologon_tool.config.settings.verify.reason.noSecret": "No saved password",
+  "plugins.autologon_tool.config.settings.verify.reason.noUser": "No account entered",
+  "plugins.autologon_tool.config.settings.verify.reason.unknown": "Unknown reason (Win32 error {code})",
+  "plugins.autologon_tool.config.settings.verify.reason.cancelled": "Administrator authorization was cancelled",
+  "plugins.autologon_tool.config.settings.verify.reason.skipped": "Verification was skipped",
+  "plugins.autologon_tool.config.settings.verify.reason.failed": "Could not run verification"
 }

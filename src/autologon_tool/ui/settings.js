@@ -44,7 +44,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         message: '',
       })
       let verifyToastTimer = null
-      const VERIFY_TOAST_MS = 2600
+      // 通过：短暂停留；未通过：总共 10 秒，其中最后 2 秒淡出。
+      const PASS_TOAST_MS = 2600
+      const FAIL_TOAST_TOTAL_MS = 10000
+      const FAIL_TOAST_FADE_MS = 2000
+      const VERIFY_REASON_STATES = new Set([
+        'invalidPassword',
+        'accountDisabled',
+        'accountLocked',
+        'passwordExpired',
+        'mustChangePassword',
+        'accountExpired',
+        'restricted',
+        'logonTypeDenied',
+        'invalidUser',
+        'noSecret',
+        'noUser',
+        'unknown',
+        'cancelled',
+        'skipped',
+      ])
       const form = reactive({
         userName: '',
         domain: '',
@@ -156,10 +175,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         verifyToast.tone = tone
         verifyToast.message = message
         verifyToast.visible = true
+        const holdMs =
+          tone === 'fail' ? FAIL_TOAST_TOTAL_MS - FAIL_TOAST_FADE_MS : PASS_TOAST_MS
         verifyToastTimer = window.setTimeout(() => {
           verifyToast.visible = false
           verifyToastTimer = null
-        }, VERIFY_TOAST_MS)
+        }, holdMs)
       }
 
       async function runVerify() {
@@ -172,17 +193,27 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             password: form.password,
           })
           if (!result.ok || result.data?.code !== 200) {
-            throw new Error(result.data?.message || t('settings.verify.fail'))
+            throw new Error(result.data?.message || t('settings.verify.reason.failed'))
           }
           const data = result.data.data || {}
           const credential = data.credential || {}
-          const passed = String(credential.status || 'unknown') === 'ok'
-          showVerifyToast(
-            passed ? 'ok' : 'fail',
-            t(passed ? 'settings.verify.pass' : 'settings.verify.fail')
-          )
+          const state = String(credential.status || 'unknown')
+          if (state === 'ok') {
+            showVerifyToast('ok', t('settings.verify.pass'))
+            return
+          }
+          let code = 0
+          try {
+            code = Number(credential.win32Error || 0)
+          } catch {
+            code = 0
+          }
+          const reasonKey = VERIFY_REASON_STATES.has(state)
+            ? `settings.verify.reason.${state}`
+            : 'settings.verify.reason.unknown'
+          showVerifyToast('fail', t(reasonKey, { code }))
         } catch {
-          showVerifyToast('fail', t('settings.verify.fail'))
+          showVerifyToast('fail', t('settings.verify.reason.failed'))
         } finally {
           verify.loading = false
         }

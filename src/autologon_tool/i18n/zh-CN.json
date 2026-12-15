@@ -62,5 +62,19 @@
   "plugins.autologon_tool.config.settings.unsavedLeaveOk": "知道了",
   "plugins.autologon_tool.config.settings.permissionHintDismiss": "不再提示",
   "plugins.autologon_tool.config.settings.verify.pass": "校验通过",
-  "plugins.autologon_tool.config.settings.verify.fail": "校验未通过"
+  "plugins.autologon_tool.config.settings.verify.reason.invalidPassword": "密码不正确",
+  "plugins.autologon_tool.config.settings.verify.reason.accountDisabled": "账户已被禁用",
+  "plugins.autologon_tool.config.settings.verify.reason.accountLocked": "账户已被锁定",
+  "plugins.autologon_tool.config.settings.verify.reason.passwordExpired": "密码已过期",
+  "plugins.autologon_tool.config.settings.verify.reason.mustChangePassword": "系统要求下次登录时修改密码",
+  "plugins.autologon_tool.config.settings.verify.reason.accountExpired": "账户已过期",
+  "plugins.autologon_tool.config.settings.verify.reason.restricted": "账户登录受限",
+  "plugins.autologon_tool.config.settings.verify.reason.logonTypeDenied": "该账户不允许交互式登录",
+  "plugins.autologon_tool.config.settings.verify.reason.invalidUser": "用户名或域格式无效",
+  "plugins.autologon_tool.config.settings.verify.reason.noSecret": "没有已保存的密码",
+  "plugins.autologon_tool.config.settings.verify.reason.noUser": "未填写账户",
+  "plugins.autologon_tool.config.settings.verify.reason.unknown": "未知原因（Win32 错误码 {code}）",
+  "plugins.autologon_tool.config.settings.verify.reason.cancelled": "已取消管理员授权",
+  "plugins.autologon_tool.config.settings.verify.reason.skipped": "已跳过校验",
+  "plugins.autologon_tool.config.settings.verify.reason.failed": "无法执行校验"
 }

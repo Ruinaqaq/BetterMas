@@ -62,5 +62,19 @@
   "plugins.autologon_tool.config.settings.unsavedLeaveOk": "わかりました",
   "plugins.autologon_tool.config.settings.permissionHintDismiss": "再表示しない",
   "plugins.autologon_tool.config.settings.verify.pass": "確認成功",
-  "plugins.autologon_tool.config.settings.verify.fail": "確認失敗"
+  "plugins.autologon_tool.config.settings.verify.reason.invalidPassword": "パスワードが正しくありません",
+  "plugins.autologon_tool.config.settings.verify.reason.accountDisabled": "アカウントが無効です",
+  "plugins.autologon_tool.config.settings.verify.reason.accountLocked": "アカウントがロックされています",
+  "plugins.autologon_tool.config.settings.verify.reason.passwordExpired": "パスワードの有効期限が切れています",
+  "plugins.autologon_tool.config.settings.verify.reason.mustChangePassword": "次回サインイン時にパスワードの変更が必要です",
+  "plugins.autologon_tool.config.settings.verify.reason.accountExpired": "アカウントの有効期限が切れています",
+  "plugins.autologon_tool.config.settings.verify.reason.restricted": "アカウントのサインインが制限されています",
+  "plugins.autologon_tool.config.settings.verify.reason.logonTypeDenied": "このアカウントは対話サインインを許可されていません",
+  "plugins.autologon_tool.config.settings.verify.reason.invalidUser": "ユーザー名またはドメインの形式が正しくありません",
+  "plugins.autologon_tool.config.settings.verify.reason.noSecret": "保存済みのパスワードがありません",
+  "plugins.autologon_tool.config.settings.verify.reason.noUser": "アカウントが入力されていません",
+  "plugins.autologon_tool.config.settings.verify.reason.unknown": "不明な理由（Win32 エラー {code}）",
+  "plugins.autologon_tool.config.settings.verify.reason.cancelled": "管理者権限の許可がキャンセルされました",
+  "plugins.autologon_tool.config.settings.verify.reason.skipped": "確認はスキップされました",
+  "plugins.autologon_tool.config.settings.verify.reason.failed": "確認を実行できませんでした"
 }
