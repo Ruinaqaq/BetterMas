@@ -32,10 +32,35 @@
     margin-inline-end: 0;
   }
 
-  .autologon-expand-button {
-    width: 24px;
-    padding-inline: 0;
+  /* 展开按钮：无边框，整个气泡区域都可点击 */
+  .autologon-expand-button.ant-btn {
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    box-shadow: none;
+    color: var(--ant-color-text-secondary);
+    cursor: pointer;
+  }
+
+  .autologon-expand-button.ant-btn:hover,
+  .autologon-expand-button.ant-btn:focus-visible,
+  .autologon-expand-button.ant-btn:active {
+    border: 0;
+    background: var(--ant-color-fill-secondary);
+    color: var(--ant-color-text);
+    box-shadow: none;
+    outline: none;
+  }
+
+  .autologon-expand-button.ant-btn .anticon {
+    pointer-events: none;
   }
 
   .autologon-status-banner {
