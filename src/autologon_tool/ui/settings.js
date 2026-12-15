@@ -44,10 +44,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         message: '',
       })
       let verifyToastTimer = null
-      // 通过：短暂停留；未通过：总共 10 秒，其中最后 2 秒淡出。
-      const PASS_TOAST_MS = 2600
-      const FAIL_TOAST_TOTAL_MS = 10000
-      const FAIL_TOAST_FADE_MS = 2000
+      // 校验通过 / 未通过统一短时停留。
+      const VERIFY_TOAST_MS = 2600
       const VERIFY_REASON_STATES = new Set([
         'invalidPassword',
         'accountDisabled',
@@ -77,7 +75,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         enabled: true,
       })
       const shaking = ref(false)
+      const leaveAlert = ref(false)
       let shakeTimer = null
+      let leaveAlertTimer = null
 
       function applyStatus(data) {
         status.value = data
@@ -93,6 +93,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         baseline.userName = form.userName
         baseline.domain = form.domain
         baseline.enabled = form.enabled
+        leaveAlert.value = false
       }
 
       function syncNoticeState(pluginVersion) {
@@ -175,12 +176,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         verifyToast.tone = tone
         verifyToast.message = message
         verifyToast.visible = true
-        const holdMs =
-          tone === 'fail' ? FAIL_TOAST_TOTAL_MS - FAIL_TOAST_FADE_MS : PASS_TOAST_MS
         verifyToastTimer = window.setTimeout(() => {
           verifyToast.visible = false
           verifyToastTimer = null
-        }, holdMs)
+        }, VERIFY_TOAST_MS)
       }
 
       async function runVerify() {
@@ -283,19 +282,33 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function showUnsavedWarning() {
-        // 确保红色保存按钮可见并摇晃提醒。
+        // 只在用户表现出离开意图、弹出未保存提示时才把保存按钮变红并摇晃提醒。
         expanded.value = true
+        if (leaveAlertTimer) {
+          clearTimeout(leaveAlertTimer)
+          leaveAlertTimer = null
+        }
+        leaveAlert.value = true
         triggerShake()
+        const clearAlert = () => {
+          leaveAlert.value = false
+        }
         const options = {
           title: t('settings.unsavedLeaveTitle'),
           content: t('settings.unsavedLeave'),
           okText: t('settings.unsavedLeaveOk'),
           centered: true,
+          onOk: clearAlert,
+          afterClose: clearAlert,
         }
         if (antd.Modal && typeof antd.Modal.warning === 'function') {
           antd.Modal.warning(options)
         } else {
           panel.notify('warning', t('settings.unsavedLeave'))
+          leaveAlertTimer = setTimeout(() => {
+            leaveAlert.value = false
+            leaveAlertTimer = null
+          }, 1200)
         }
       }
 
@@ -343,6 +356,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       onBeforeUnmount(() => {
         document.removeEventListener('click', onDocumentClick, true)
         if (shakeTimer) clearTimeout(shakeTimer)
+        if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
         if (verifyToastTimer) clearTimeout(verifyToastTimer)
       })
 
@@ -524,7 +538,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 antd.Button,
                 {
                   type: 'primary',
-                  danger: dirty.value,
+                  danger: leaveAlert.value,
                   loading: saving.value,
                   icon: h(icons.SaveOutlined),
                   class: [
