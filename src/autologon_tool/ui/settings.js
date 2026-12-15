@@ -551,7 +551,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           },
         })
 
-        // 表单区块：用户名 / 域 / 密码三栏横排。
+        // 表单区块：用户名 / 域名 / 密码三栏横排。
         const formPanel = h('div', { class: 'autologon-form-panel' }, [
           h('div', { class: 'autologon-fields' }, [
             h('div', { class: 'autologon-field' }, [
