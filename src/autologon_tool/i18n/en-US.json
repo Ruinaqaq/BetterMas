@@ -55,7 +55,7 @@
   "plugins.autologon_tool.config.settings.unsaved": "Unsaved",
   "plugins.autologon_tool.config.settings.expand": "Expand",
   "plugins.autologon_tool.config.settings.collapse": "Collapse",
-  "plugins.autologon_tool.config.settings.verify.button": "Verify password",
+  "plugins.autologon_tool.config.settings.verify.button": "Verify",
   "plugins.autologon_tool.config.settings.verify.hint": "Verifies the entered password, or the saved password when the field is empty. If UAC prompts are enabled, Windows will ask for approval once; nothing is modified.",
   "plugins.autologon_tool.config.settings.verify.ok": "Password verified; the account can sign in normally",
   "plugins.autologon_tool.config.settings.verify.invalidPassword": "The password is incorrect; automatic sign-in would fail. Enter and save the correct password.",

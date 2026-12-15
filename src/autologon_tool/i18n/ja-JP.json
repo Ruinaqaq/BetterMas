@@ -55,7 +55,7 @@
   "plugins.autologon_tool.config.settings.unsaved": "未保存",
   "plugins.autologon_tool.config.settings.expand": "展開",
   "plugins.autologon_tool.config.settings.collapse": "折りたたむ",
-  "plugins.autologon_tool.config.settings.verify.button": "パスワード確認",
+  "plugins.autologon_tool.config.settings.verify.button": "確認",
   "plugins.autologon_tool.config.settings.verify.hint": "入力したパスワードを確認します。空欄の場合は保存済みのパスワードを確認します。UAC の確認が有効な場合は Windows の承認が一度表示されますが、設定は変更されません。",
   "plugins.autologon_tool.config.settings.verify.ok": "パスワードの確認に成功しました。アカウントは正常にサインインできます",
   "plugins.autologon_tool.config.settings.verify.invalidPassword": "パスワードが正しくありません。自動サインインは失敗するため、正しいパスワードを入力して保存してください",

@@ -121,6 +121,14 @@
     min-width: 0;
   }
 
+  .autologon-status-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .autologon-account-tag {
     display: inline-flex;
     align-items: center;
@@ -217,89 +225,8 @@
     line-height: 1.65;
   }
 
-  /* 密码输入框 + 校验密码按钮 */
-  .autologon-password-block {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    width: 100%;
-  }
-
-  .autologon-password-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-  }
-
-  .autologon-password-row .ant-input-affix-wrapper {
-    flex: 1;
-    min-width: 0;
-  }
-
   .autologon-verify-button {
     flex: 0 0 auto;
-  }
-
-  .autologon-verify-result {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 8px 12px;
-    border: 1px solid var(--ant-color-border-secondary);
-    border-radius: var(--ant-border-radius-lg);
-    background: var(--ant-color-fill-quaternary);
-    font-size: 12px;
-    line-height: 1.6;
-  }
-
-  .autologon-verify-result--ok {
-    border-color: var(--ant-color-success-border, var(--ant-color-border-secondary));
-    background: var(--ant-color-success-bg, var(--ant-color-fill-quaternary));
-  }
-
-  .autologon-verify-result--warn {
-    border-color: var(--ant-color-warning-border, var(--ant-color-border-secondary));
-    background: var(--ant-color-warning-bg, var(--ant-color-fill-quaternary));
-  }
-
-  .autologon-verify-result--error {
-    border-color: var(--ant-color-error-border, var(--ant-color-border-secondary));
-    background: var(--ant-color-error-bg, var(--ant-color-fill-quaternary));
-  }
-
-  .autologon-verify-result--info {
-    border-color: var(--ant-color-info-border, var(--ant-color-border-secondary));
-    background: var(--ant-color-info-bg, var(--ant-color-fill-quaternary));
-  }
-
-  .autologon-verify-result-icon {
-    display: inline-flex;
-    flex: 0 0 auto;
-    margin-top: 1px;
-    font-size: 14px;
-    line-height: 1;
-  }
-
-  .autologon-verify-result--ok .autologon-verify-result-icon {
-    color: var(--ant-color-success);
-  }
-
-  .autologon-verify-result--warn .autologon-verify-result-icon {
-    color: var(--ant-color-warning);
-  }
-
-  .autologon-verify-result--error .autologon-verify-result-icon {
-    color: var(--ant-color-error);
-  }
-
-  .autologon-verify-result--info .autologon-verify-result-icon {
-    color: var(--ant-color-info, var(--ant-color-primary));
-  }
-
-  .autologon-verify-result-text {
-    color: var(--ant-color-text);
-    word-break: break-word;
   }
 
   /* 底部操作栏：左侧当前账户，右侧保存 / 刷新 */
@@ -420,11 +347,6 @@
       grid-template-columns: 1fr;
       row-gap: 6px;
       align-items: start;
-    }
-
-    .autologon-password-row {
-      align-items: stretch;
-      flex-direction: column;
     }
   }
 }

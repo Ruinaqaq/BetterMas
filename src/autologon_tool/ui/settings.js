@@ -21,13 +21,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     unknown: 'error',
   }
 
-  const LEVEL_ICONS = {
-    ok: 'CheckCircleFilled',
-    warn: 'ExclamationCircleFilled',
-    error: 'CloseCircleFilled',
-    info: 'InfoCircleFilled',
-  }
-
   // 安全提示告示的关闭记录：保存关闭时的插件版本。
   // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
   const NOTICE_STORAGE_KEY = 'autologon_tool.permissionHintDismissed'
@@ -61,8 +54,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const noteDismissed = ref(false)
       const verify = reactive({
         loading: false,
-        level: '',
-        message: '',
       })
       const form = reactive({
         userName: '',
@@ -93,11 +84,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         baseline.userName = form.userName
         baseline.domain = form.domain
         baseline.enabled = form.enabled
-      }
-
-      function resetVerify() {
-        verify.level = ''
-        verify.message = ''
       }
 
       function syncNoticeState(pluginVersion) {
@@ -149,7 +135,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         saving.value = true
         error.value = ''
-        resetVerify()
         try {
           const result = await panel.request('POST', '/apply', {
             userName: form.userName,
@@ -179,7 +164,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       async function runVerify() {
         if (verify.loading) return
         verify.loading = true
-        resetVerify()
         try {
           const result = await panel.request('POST', '/verify', {
             userName: form.userName,
@@ -200,15 +184,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           const level = VERIFY_LEVELS[state] || 'warn'
           const message = t(`settings.verify.${state}`, { code })
-          verify.level = level
-          verify.message = message
           if (level === 'ok') panel.notify('success', message)
           else if (level === 'error') panel.notify('error', message)
           else panel.notify('warning', message)
         } catch (exception) {
           const message = String(exception?.message || exception || t('settings.verify.failed'))
-          verify.level = 'error'
-          verify.message = message
           panel.notify('error', message)
         } finally {
           verify.loading = false
@@ -314,7 +294,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!status.value?.currentUserName) return
         form.userName = status.value.currentUserName
         form.domain = status.value.currentDomain || ''
-        resetVerify()
         panel.notify('success', t('settings.currentFilled'))
       }
 
@@ -378,22 +357,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           helpTitleKey && helpContentKey ? help(helpTitleKey, helpContentKey) : null,
         ])
 
-      const renderVerifyResult = () => {
-        if (!verify.message) return null
-        const level = verify.level || 'info'
-        return h(
-          'div',
-          { class: ['autologon-verify-result', `autologon-verify-result--${level}`] },
-          [
-            h(
-              'span',
-              { class: 'autologon-verify-result-icon' },
-              h(icons[LEVEL_ICONS[level] || 'InfoCircleFilled'])
-            ),
-            h('span', { class: 'autologon-verify-result-text' }, verify.message),
-          ]
-        )
-      }
 
       const headerActions = () =>
         h('div', { class: 'autologon-header-actions' }, [
@@ -426,51 +389,50 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ])
 
       const renderBody = () => {
+        const verifyButton = h(
+          antd.Button,
+          {
+            size: 'small',
+            class: 'autologon-verify-button',
+            icon: h(icons.SafetyCertificateOutlined),
+            loading: verify.loading,
+            disabled: saving.value || loading.value,
+            title: t('settings.verify.hint'),
+            onClick: () => void runVerify(),
+          },
+          { default: () => t('settings.verify.button') }
+        )
+
         const statusBanner = h('div', { class: 'autologon-status-banner' }, [
           h('div', { class: 'autologon-status-main' }, [
             h(ui.StatusChip, { tone: statusTone.value }, { default: () => statusText.value }),
           ]),
-          h(
-            antd.Tag,
-            { color: 'blue', bordered: false, class: 'autologon-account-tag' },
-            {
-              default: () => [
-                h(icons.UserOutlined, { class: 'autologon-account-tag-icon' }),
-                h('span', {}, detectedAccount.value || t('settings.empty')),
-              ],
-            }
-          ),
+          h('div', { class: 'autologon-status-actions' }, [
+            h(
+              antd.Tag,
+              { color: 'blue', bordered: false, class: 'autologon-account-tag' },
+              {
+                default: () => [
+                  h(icons.UserOutlined, { class: 'autologon-account-tag-icon' }),
+                  h('span', {}, detectedAccount.value || t('settings.empty')),
+                ],
+              }
+            ),
+            verifyButton,
+          ]),
         ])
 
-        const passwordBlock = h('div', { class: 'autologon-password-block' }, [
-          h('div', { class: 'autologon-password-row' }, [
-            h(antd.Input.Password, {
-              value: form.password,
-              placeholder: status.value?.secretSaved
-                ? t('settings.passwordKeep')
-                : t('settings.passwordPlaceholder'),
-              disabled: saving.value,
-              autocomplete: 'new-password',
-              'onUpdate:value': value => {
-                form.password = value
-                resetVerify()
-              },
-            }),
-            h(
-              antd.Button,
-              {
-                class: 'autologon-verify-button',
-                icon: h(icons.SafetyCertificateOutlined),
-                loading: verify.loading,
-                disabled: saving.value || loading.value,
-                title: t('settings.verify.hint'),
-                onClick: () => void runVerify(),
-              },
-              { default: () => t('settings.verify.button') }
-            ),
-          ]),
-          renderVerifyResult(),
-        ])
+        const passwordInput = h(antd.Input.Password, {
+          value: form.password,
+          placeholder: status.value?.secretSaved
+            ? t('settings.passwordKeep')
+            : t('settings.passwordPlaceholder'),
+          disabled: saving.value,
+          autocomplete: 'new-password',
+          'onUpdate:value': value => {
+            form.password = value
+          },
+        })
 
         const userNameInput = h(antd.Input, {
           value: form.userName,
@@ -478,7 +440,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           disabled: saving.value,
           'onUpdate:value': value => {
             form.userName = value
-            resetVerify()
           },
         })
         const domainInput = h(antd.Input, {
@@ -487,7 +448,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           disabled: saving.value,
           'onUpdate:value': value => {
             form.domain = value
-            resetVerify()
           },
         })
 
@@ -506,7 +466,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ]),
             h('div', { class: 'autologon-field' }, [
               label('settings.password', 'settings.password', 'settings.helpPassword'),
-              h('div', { class: 'autologon-field-control' }, passwordBlock),
+              h('div', { class: 'autologon-field-control' }, passwordInput),
             ]),
           ]),
         ])
@@ -556,7 +516,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   icon: h(icons.ReloadOutlined),
                   disabled: saving.value,
                   onClick: () => {
-                    resetVerify()
                     void load()
                   },
                 },

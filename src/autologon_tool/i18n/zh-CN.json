@@ -55,7 +55,7 @@
   "plugins.autologon_tool.config.settings.unsaved": "未保存",
   "plugins.autologon_tool.config.settings.expand": "展开",
   "plugins.autologon_tool.config.settings.collapse": "收起",
-  "plugins.autologon_tool.config.settings.verify.button": "校验密码",
+  "plugins.autologon_tool.config.settings.verify.button": "校验",
   "plugins.autologon_tool.config.settings.verify.hint": "校验输入的密码；密码留空时校验当前已保存的密码。如系统开启 UAC 提示，会弹出一次 Windows 授权；只做校验，不会修改任何设置。",
   "plugins.autologon_tool.config.settings.verify.ok": "密码验证通过，账户可以正常登录",
   "plugins.autologon_tool.config.settings.verify.invalidPassword": "密码不正确，自动登录会失败，请重新输入并保存密码",
