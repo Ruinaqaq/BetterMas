@@ -20,10 +20,10 @@
   }
 }
 
-/* 校验结果胶囊弹窗：连续曲率胶囊外形，白色底，置于窗口顶部居中 */
+/* 校验结果胶囊弹窗：连续曲率胶囊外形，白色底，置于窗口顶部偏下居中 */
 .autologon-verify-toast {
   position: fixed;
-  top: 20px;
+  top: 48px;
   left: 50%;
   z-index: 3000;
   display: inline-flex;
@@ -108,6 +108,13 @@
 /* 设置页标题区：隐藏默认副标题文本，仅在「更好的MAS」右下角显示版本角标 */
 .page-header-heading.autologon-header-decorated {
   position: relative;
+}
+
+/* 设置页右上角刷新按钮：与页面标题齐平 */
+.app-page-header .autologon-header-refresh.ant-btn {
+  flex: 0 0 auto;
+  margin-left: auto;
+  align-self: center;
 }
 
 .page-header-subtitle.autologon-version-badge {
@@ -346,7 +353,7 @@
     flex: 0 0 auto;
   }
 
-  /* 底部操作栏：左侧当前账户，右侧保存 / 刷新 */
+  /* 底部操作栏：无背景容器，左侧当前账户，右侧保存 */
   .autologon-action-bar {
     display: flex;
     align-items: center;
@@ -354,10 +361,6 @@
     flex-wrap: wrap;
     gap: 12px 16px;
     margin-top: 12px;
-    padding: 10px 14px;
-    border: 1px solid var(--ant-color-border-secondary);
-    border-radius: var(--ant-border-radius-lg);
-    background: var(--ant-color-fill-quaternary);
   }
 
   .autologon-form-footer-left {
@@ -442,10 +445,6 @@
     .autologon-action-bar {
       align-items: flex-start;
       flex-direction: column;
-    }
-
-    .autologon-action-bar > .ant-space {
-      width: 100%;
     }
   }
 

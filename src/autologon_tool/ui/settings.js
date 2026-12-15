@@ -569,7 +569,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
-        // 底部操作栏：左侧当前账户信息，右侧保存 / 刷新。
+        // 底部操作栏：无背景容器，左侧当前账户信息，右侧保存。
         const actionBar = h('div', { class: 'autologon-action-bar' }, [
           h('div', { class: 'autologon-form-footer-left' }, [
             detectedAccount.value
@@ -591,36 +591,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 )
               : null,
           ]),
-          h(antd.Space, { wrap: true, size: 8 }, {
-            default: () => [
-              h(
-                antd.Button,
-                {
-                  type: 'primary',
-                  danger: leaveAlert.value,
-                  loading: saving.value,
-                  icon: h(icons.SaveOutlined),
-                  class: [
-                    'autologon-save-button',
-                    shaking.value ? 'autologon-save-button--shake' : null,
-                  ],
-                  onClick: () => void save(),
-                },
-                { default: () => t('settings.save') }
-              ),
-              h(
-                antd.Button,
-                {
-                  icon: h(icons.ReloadOutlined),
-                  disabled: saving.value,
-                  onClick: () => {
-                    void load()
-                  },
-                },
-                { default: () => t('settings.refresh') }
-              ),
-            ],
-          }),
+          h(
+            antd.Button,
+            {
+              type: 'primary',
+              danger: leaveAlert.value,
+              loading: saving.value,
+              icon: h(icons.SaveOutlined),
+              class: [
+                'autologon-save-button',
+                shaking.value ? 'autologon-save-button--shake' : null,
+              ],
+              onClick: () => void save(),
+            },
+            { default: () => t('settings.save') }
+          ),
         ])
 
         const alerts = [
@@ -714,6 +699,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }),
         ])
 
+        const headerRefreshNode = h(Teleport, { to: '.app-page-header' }, [
+          h(
+            antd.Button,
+            {
+              icon: h(icons.ReloadOutlined),
+              class: 'autologon-header-refresh',
+              disabled: saving.value || loading.value,
+              onClick: () => {
+                void load()
+              },
+            },
+            { default: () => t('settings.refresh') }
+          ),
+        ])
+
         return h('div', { class: 'autologon-settings-page', onClick: onPageClick }, [
           h(
             ui.SectionCard,
@@ -748,6 +748,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             }
           ),
           verifyToastNode,
+          headerRefreshNode,
         ])
       }
     },
