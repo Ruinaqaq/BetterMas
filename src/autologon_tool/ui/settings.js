@@ -164,23 +164,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const statusText = computed(() =>
         status.value?.enabled ? t('settings.enabled') : t('settings.disabled')
       )
-      const secretText = computed(() => {
-        const value = status.value?.secretSaved
-        if (value === true) return t('settings.secretSaved')
-        if (value === false) return t('settings.secretMissing')
-        return t('settings.secretUnknown')
-      })
       const detectedAccount = computed(() => {
         const user = status.value?.currentUserName
         if (!user) return ''
         return status.value?.currentDomain
           ? `${status.value.currentDomain}\\${user}`
           : user
-      })
-      const configuredAccount = computed(() => {
-        const user = status.value?.userName
-        if (!user) return ''
-        return status.value?.domain ? `${status.value.domain}\\${user}` : user
       })
       const pendingEnable = computed(
         () =>
@@ -236,15 +225,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       const field = (labelNode, control) =>
         h(antd.Form.Item, { label: labelNode }, { default: () => control })
-
-      const stat = (icon, labelKey, valueText, tone) =>
-        h('div', { class: ['autologon-stat', tone ? `autologon-stat--${tone}` : null] }, [
-          h('span', { class: 'autologon-stat-icon' }, h(icon)),
-          h('div', { class: 'autologon-stat-body' }, [
-            h('span', { class: 'autologon-stat-label' }, h('span', {}, t(labelKey))),
-            h('span', { class: 'autologon-stat-value', title: valueText }, valueText),
-          ]),
-        ])
 
       const renderVerifyResult = () => {
         if (!verify.message) return null
@@ -447,25 +427,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         )
 
-        const stats = h('div', { class: 'autologon-stats' }, [
-          stat(
-            icons.UserOutlined,
-            'settings.detectedAccount',
-            detectedAccount.value || t('settings.empty')
-          ),
-          stat(
-            icons.KeyOutlined,
-            'settings.configuredAccount',
-            configuredAccount.value || t('settings.empty')
-          ),
-          stat(
-            icons.LockOutlined,
-            'settings.currentSecret',
-            secretText.value,
-            status.value?.secretSaved === false ? 'warning' : null
-          ),
-        ])
-
         const alerts = [
           status.value?.legacyPassword
             ? h(antd.Alert, {
@@ -496,7 +457,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }),
         ]
 
-        return [statusBanner, formBody, stats, ...alerts]
+        return [statusBanner, formBody, ...alerts]
       }
 
       return () => {
