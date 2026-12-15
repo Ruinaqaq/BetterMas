@@ -13,8 +13,10 @@ import ctypes
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import Annotated, Any
@@ -211,6 +213,30 @@ def _helper_path() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def _grant_temp_dir_access(temp_dir: Path) -> None:
+    """确保当前用户能读取提权助手写入的文件。
+
+    Python 3.12 的 mkdtemp 在部分受限环境会生成仅含 SYSTEM / Administrators /
+    OWNER RIGHTS 的目录 ACL；提权助手创建的结果文件所有者是 Administrators，
+    非提权的后端进程无法通过 OWNER RIGHTS 读取。显式授予当前用户继承权限，
+    让结果文件继承该 ACE，避免 ``PermissionError``。
+    """
+    user = os.environ.get("USERNAME", "").strip()
+    if not user:
+        return
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    account = f"{domain}\\{user}" if domain else user
+    try:
+        subprocess.run(
+            ["icacls", str(temp_dir), "/grant", f"{account}:(OI)(CI)F"],
+            capture_output=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError:
+        pass
+
+
 def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
     """把设置写入临时 JSON，经 UAC 提权运行 helper，并读取结果。"""
     helper = _helper_path()
@@ -223,6 +249,7 @@ def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
         python = pythonw
 
     temp_dir = Path(tempfile.mkdtemp(prefix="autologon_tool_"))
+    _grant_temp_dir_access(temp_dir)
     payload_path = temp_dir / "payload.json"
     result_path = temp_dir / "result.json"
     try:
@@ -256,12 +283,20 @@ def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
         finally:
             _kernel32.CloseHandle(info.hProcess)
 
-        if not result_path.is_file():
-            return {
-                "ok": False,
-                "message": f"提权助手未返回结果（退出码 {exit_code.value}）",
-            }
-        return json.loads(result_path.read_text(encoding="utf-8"))
+        last_error: Exception | None = None
+        for _ in range(40):
+            if result_path.is_file():
+                try:
+                    return json.loads(result_path.read_text(encoding="utf-8"))
+                except PermissionError as error:
+                    last_error = error
+            time.sleep(0.05)
+        if last_error is not None:
+            return {"ok": False, "message": f"读取提权结果失败：{last_error}"}
+        return {
+            "ok": False,
+            "message": f"提权助手未返回结果（退出码 {exit_code.value}）",
+        }
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
