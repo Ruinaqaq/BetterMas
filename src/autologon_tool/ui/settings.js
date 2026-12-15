@@ -74,6 +74,63 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         domain: '',
         enabled: true,
       })
+      // 设置页标题区：隐藏宿主默认的「autologon_tool · 版本」副标题，把版本号做成标题右下角角标。
+      let headerHeading = null
+      let headerSubtitle = null
+      let headerObserver = null
+
+      function cleanupHeaderBadge() {
+        if (headerObserver) {
+          headerObserver.disconnect()
+          headerObserver = null
+        }
+        if (headerSubtitle) {
+          headerSubtitle.classList.remove('autologon-version-badge')
+          delete headerSubtitle.dataset.autologonVersion
+          headerSubtitle.style.removeProperty('--autologon-badge-right')
+          headerSubtitle.style.removeProperty('--autologon-badge-top')
+          headerSubtitle.removeAttribute('aria-label')
+          headerSubtitle = null
+        }
+        if (headerHeading) {
+          headerHeading.classList.remove('autologon-header-decorated')
+          headerHeading = null
+        }
+      }
+
+      function decorateHeaderBadge() {
+        const heading = document.querySelector('.page-header-heading')
+        if (!heading) return
+        const subtitle = heading.querySelector('.page-header-subtitle')
+        const title = heading.querySelector('.app-page-title')
+        if (!subtitle || !title) return
+        const match = /^autologon_tool\s*[·•]\s*(.+)$/.exec((subtitle.textContent || '').trim())
+        if (!match) return
+        const version = match[1].trim()
+        const headingRect = heading.getBoundingClientRect()
+        const titleRect = title.getBoundingClientRect()
+        if (!headingRect.width || !titleRect.width) return
+        if (headerSubtitle && headerSubtitle !== subtitle) cleanupHeaderBadge()
+        headerHeading = heading
+        headerSubtitle = subtitle
+        const right = Math.max(0, headingRect.right - titleRect.right - 8)
+        const top = Math.max(0, titleRect.bottom - headingRect.top - 5)
+        subtitle.dataset.autologonVersion = version
+        subtitle.setAttribute('aria-label', `版本 ${version}`)
+        subtitle.style.setProperty('--autologon-badge-right', `${Math.round(right)}px`)
+        subtitle.style.setProperty('--autologon-badge-top', `${Math.round(top)}px`)
+        subtitle.classList.add('autologon-version-badge')
+        heading.classList.add('autologon-header-decorated')
+        if (!headerObserver) {
+          headerObserver = new MutationObserver(() => {
+            if (document.querySelector('.page-header-heading') === heading) {
+              decorateHeaderBadge()
+            }
+          })
+          headerObserver.observe(heading, { childList: true, characterData: true, subtree: true })
+        }
+      }
+
       const shaking = ref(false)
       const leaveAlert = ref(false)
       let shakeTimer = null
@@ -351,9 +408,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       onMounted(() => {
         document.addEventListener('click', onDocumentClick, true)
+        decorateHeaderBadge()
+        window.setTimeout(decorateHeaderBadge, 60)
         void load()
       })
       onBeforeUnmount(() => {
+        cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
         if (shakeTimer) clearTimeout(shakeTimer)
         if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
