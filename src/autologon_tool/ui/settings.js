@@ -335,9 +335,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           helpTitleKey && helpContentKey ? help(helpTitleKey, helpContentKey) : null,
         ])
 
-      const field = (labelNode, control) =>
-        h(antd.Form.Item, { label: labelNode }, { default: () => control })
-
       const renderVerifyResult = () => {
         if (!verify.message) return null
         const level = verify.level || 'info'
@@ -432,109 +429,99 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           renderVerifyResult(),
         ])
 
-        const formBody = h(
-          antd.Form,
-          { layout: 'vertical', class: 'autologon-settings-form', requiredMark: false },
-          {
-            default: () => [
-              h(antd.Row, { gutter: [16, 0] }, {
-                default: () => [
-                  h(antd.Col, { xs: 24, md: 12 }, {
-                    default: () =>
-                      field(
-                        label('settings.user', 'settings.user', 'settings.helpUser'),
-                        h(antd.Input, {
-                          value: form.userName,
-                          placeholder: t('settings.userPlaceholder'),
-                          disabled: saving.value,
-                          'onUpdate:value': value => {
-                            form.userName = value
-                            resetVerify()
-                          },
-                        })
-                      ),
-                  }),
-                  h(antd.Col, { xs: 24, md: 12 }, {
-                    default: () =>
-                      field(
-                        label('settings.domain', 'settings.domain', 'settings.helpDomain'),
-                        h(antd.Input, {
-                          value: form.domain,
-                          placeholder: t('settings.domainPlaceholder'),
-                          disabled: saving.value,
-                          'onUpdate:value': value => {
-                            form.domain = value
-                            resetVerify()
-                          },
-                        })
-                      ),
-                  }),
-                ],
-              }),
-              field(
-                label('settings.password', 'settings.password', 'settings.helpPassword'),
-                passwordBlock
-              ),
-              h('div', { class: 'autologon-form-footer' }, [
-                h('div', { class: 'autologon-form-footer-left' }, [
-                  detectedAccount.value
-                    ? h('span', { class: 'autologon-detected' }, [
-                        h(icons.UserOutlined),
-                        h(
-                          'span',
-                          {},
-                          `${t('settings.detectedAccount')}: ${detectedAccount.value}`
-                        ),
-                      ])
-                    : null,
-                  detectedAccount.value
-                    ? h(
-                        antd.Button,
-                        {
-                          type: 'link',
-                          size: 'small',
-                          class: 'autologon-fill-button',
-                          onClick: fillCurrentAccount,
-                        },
-                        { default: () => t('settings.useCurrentAccount') }
-                      )
-                    : null,
-                ]),
-                h(antd.Space, { wrap: true, size: 8 }, {
-                  default: () => [
-                    h(
-                      antd.Button,
-                      {
-                        type: 'primary',
-                        danger: dirty.value,
-                        loading: saving.value,
-                        icon: h(icons.SaveOutlined),
-                        class: [
-                          'autologon-save-button',
-                          shaking.value ? 'autologon-save-button--shake' : null,
-                        ],
-                        onClick: () => void save(),
-                      },
-                      { default: () => t('settings.save') }
-                    ),
-                    h(
-                      antd.Button,
-                      {
-                        icon: h(icons.ReloadOutlined),
-                        disabled: saving.value,
-                        onClick: () => {
-                          resetVerify()
-                          void load()
-                        },
-                      },
-                      { default: () => t('settings.refresh') }
-                    ),
-                  ],
-                }),
+        const userNameInput = h(antd.Input, {
+          value: form.userName,
+          placeholder: t('settings.userPlaceholder'),
+          disabled: saving.value,
+          'onUpdate:value': value => {
+            form.userName = value
+            resetVerify()
+          },
+        })
+        const domainInput = h(antd.Input, {
+          value: form.domain,
+          placeholder: t('settings.domainPlaceholder'),
+          disabled: saving.value,
+          'onUpdate:value': value => {
+            form.domain = value
+            resetVerify()
+          },
+        })
+
+        // 表单区块：横向标签布局，用户名 / 域并排，密码独占一行。
+        const formPanel = h('div', { class: 'autologon-form-panel' }, [
+          h('div', { class: 'autologon-fields' }, [
+            h('div', { class: 'autologon-field-pair' }, [
+              h('div', { class: 'autologon-field' }, [
+                label('settings.user', 'settings.user', 'settings.helpUser'),
+                h('div', { class: 'autologon-field-control' }, userNameInput),
               ]),
+              h('div', { class: 'autologon-field' }, [
+                label('settings.domain', 'settings.domain', 'settings.helpDomain'),
+                h('div', { class: 'autologon-field-control' }, domainInput),
+              ]),
+            ]),
+            h('div', { class: 'autologon-field' }, [
+              label('settings.password', 'settings.password', 'settings.helpPassword'),
+              h('div', { class: 'autologon-field-control' }, passwordBlock),
+            ]),
+          ]),
+        ])
+
+        // 底部操作栏：左侧当前账户信息，右侧保存 / 刷新。
+        const actionBar = h('div', { class: 'autologon-action-bar' }, [
+          h('div', { class: 'autologon-form-footer-left' }, [
+            detectedAccount.value
+              ? h('span', { class: 'autologon-detected' }, [
+                  h(icons.UserOutlined),
+                  h('span', {}, `${t('settings.detectedAccount')}: ${detectedAccount.value}`),
+                ])
+              : null,
+            detectedAccount.value
+              ? h(
+                  antd.Button,
+                  {
+                    type: 'link',
+                    size: 'small',
+                    class: 'autologon-fill-button',
+                    onClick: fillCurrentAccount,
+                  },
+                  { default: () => t('settings.useCurrentAccount') }
+                )
+              : null,
+          ]),
+          h(antd.Space, { wrap: true, size: 8 }, {
+            default: () => [
+              h(
+                antd.Button,
+                {
+                  type: 'primary',
+                  danger: dirty.value,
+                  loading: saving.value,
+                  icon: h(icons.SaveOutlined),
+                  class: [
+                    'autologon-save-button',
+                    shaking.value ? 'autologon-save-button--shake' : null,
+                  ],
+                  onClick: () => void save(),
+                },
+                { default: () => t('settings.save') }
+              ),
+              h(
+                antd.Button,
+                {
+                  icon: h(icons.ReloadOutlined),
+                  disabled: saving.value,
+                  onClick: () => {
+                    resetVerify()
+                    void load()
+                  },
+                },
+                { default: () => t('settings.refresh') }
+              ),
             ],
-          }
-        )
+          }),
+        ])
 
         const alerts = [
           status.value?.legacyPassword
@@ -566,7 +553,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }),
         ]
 
-        return [statusBanner, formBody, ...alerts]
+        return [statusBanner, formPanel, actionBar, ...alerts]
       }
 
       return () => {

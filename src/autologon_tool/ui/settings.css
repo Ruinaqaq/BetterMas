@@ -99,14 +99,15 @@
       opacity 0.22s ease;
   }
 
+  /* 顶部状态条 */
   .autologon-status-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px 16px;
-    margin-bottom: 20px;
-    padding: 12px 14px;
+    margin-bottom: 12px;
+    padding: 10px 14px;
     border: 1px solid var(--ant-color-border-secondary);
     border-radius: var(--ant-border-radius-lg);
     background: var(--ant-color-fill-quaternary);
@@ -135,24 +136,55 @@
     margin-inline-end: 4px;
   }
 
-  .autologon-settings-form {
-    width: 100%;
+  /* 表单区块：横向标签布局（标签在左、控件在右） */
+  .autologon-form-panel {
+    padding: 16px 18px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-bg-container);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
   }
 
-  .autologon-settings-form .ant-form-item {
-    margin-bottom: 18px;
+  .autologon-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
 
-  .autologon-settings-form .ant-form-item:last-of-type {
-    margin-bottom: 0;
+  .autologon-fields > * + * {
+    padding-top: 14px;
+    border-top: 1px solid var(--ant-color-border-secondary);
+  }
+
+  .autologon-field-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 28px;
+  }
+
+  .autologon-field {
+    display: grid;
+    grid-template-columns: 100px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 12px;
+    min-width: 0;
   }
 
   .autologon-field-label {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-weight: 500;
+    gap: 4px;
+    min-width: 0;
     color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    white-space: nowrap;
+  }
+
+  .autologon-field-control {
+    width: 100%;
+    min-width: 0;
   }
 
   .autologon-help-trigger {
@@ -196,7 +228,7 @@
   .autologon-password-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     width: 100%;
   }
 
@@ -219,6 +251,26 @@
     background: var(--ant-color-fill-quaternary);
     font-size: 12px;
     line-height: 1.6;
+  }
+
+  .autologon-verify-result--ok {
+    border-color: var(--ant-color-success-border, var(--ant-color-border-secondary));
+    background: var(--ant-color-success-bg, var(--ant-color-fill-quaternary));
+  }
+
+  .autologon-verify-result--warn {
+    border-color: var(--ant-color-warning-border, var(--ant-color-border-secondary));
+    background: var(--ant-color-warning-bg, var(--ant-color-fill-quaternary));
+  }
+
+  .autologon-verify-result--error {
+    border-color: var(--ant-color-error-border, var(--ant-color-border-secondary));
+    background: var(--ant-color-error-bg, var(--ant-color-fill-quaternary));
+  }
+
+  .autologon-verify-result--info {
+    border-color: var(--ant-color-info-border, var(--ant-color-border-secondary));
+    background: var(--ant-color-info-bg, var(--ant-color-fill-quaternary));
   }
 
   .autologon-verify-result-icon {
@@ -246,18 +298,22 @@
   }
 
   .autologon-verify-result-text {
-    color: var(--ant-color-text-secondary);
+    color: var(--ant-color-text);
     word-break: break-word;
   }
 
-  .autologon-form-footer {
+  /* 底部操作栏：左侧当前账户，右侧保存 / 刷新 */
+  .autologon-action-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 12px;
-    padding-top: 14px;
-    border-top: 1px solid var(--ant-color-border-secondary);
+    gap: 12px 16px;
+    margin-top: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
   }
 
   .autologon-form-footer-left {
@@ -265,7 +321,6 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    min-height: 32px;
     min-width: 0;
   }
 
@@ -292,11 +347,13 @@
 
   .autologon-settings-alert {
     margin-top: 12px;
+    border-radius: var(--ant-border-radius-lg);
   }
 
   .autologon-security-note {
     margin-top: 12px;
     border-radius: var(--ant-border-radius-lg);
+    font-size: 13px;
   }
 
   .autologon-settings-loading {
@@ -314,12 +371,22 @@
   }
 
   @media (max-width: 720px) {
-    .autologon-form-footer {
+    .autologon-field-pair {
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+
+    .autologon-field-pair > .autologon-field + .autologon-field {
+      padding-top: 14px;
+      border-top: 1px solid var(--ant-color-border-secondary);
+    }
+
+    .autologon-action-bar {
       align-items: flex-start;
       flex-direction: column;
     }
 
-    .autologon-form-footer > .ant-space {
+    .autologon-action-bar > .ant-space {
       width: 100%;
     }
   }
@@ -328,6 +395,12 @@
     .autologon-status-banner {
       align-items: flex-start;
       flex-direction: column;
+    }
+
+    .autologon-field {
+      grid-template-columns: 1fr;
+      row-gap: 6px;
+      align-items: start;
     }
 
     .autologon-password-row {
