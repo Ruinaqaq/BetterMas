@@ -551,18 +551,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           },
         })
 
-        // 表单区块：横向标签布局，用户名 / 域并排，密码独占一行。
+        // 表单区块：用户名 / 域 / 密码三栏横排。
         const formPanel = h('div', { class: 'autologon-form-panel' }, [
           h('div', { class: 'autologon-fields' }, [
-            h('div', { class: 'autologon-field-pair' }, [
-              h('div', { class: 'autologon-field' }, [
-                label('settings.user', 'settings.user', 'settings.helpUser'),
-                h('div', { class: 'autologon-field-control' }, userNameInput),
-              ]),
-              h('div', { class: 'autologon-field' }, [
-                label('settings.domain', 'settings.domain', 'settings.helpDomain'),
-                h('div', { class: 'autologon-field-control' }, domainInput),
-              ]),
+            h('div', { class: 'autologon-field' }, [
+              label('settings.user', 'settings.user', 'settings.helpUser'),
+              h('div', { class: 'autologon-field-control' }, userNameInput),
+            ]),
+            h('div', { class: 'autologon-field' }, [
+              label('settings.domain', 'settings.domain', 'settings.helpDomain'),
+              h('div', { class: 'autologon-field-control' }, domainInput),
             ]),
             h('div', { class: 'autologon-field' }, [
               label('settings.password', 'settings.password', 'settings.helpPassword'),

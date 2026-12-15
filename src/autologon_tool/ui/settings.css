@@ -136,10 +136,13 @@
 
 .page-header-subtitle.autologon-version-badge::after {
   content: "v" attr(data-autologon-version);
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
   color: #1677ff;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 1;
   font-weight: 600;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
@@ -279,27 +282,16 @@
   }
 
   .autologon-fields {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .autologon-fields > * + * {
-    padding-top: 14px;
-    border-top: 1px solid var(--ant-color-border-secondary);
-  }
-
-  .autologon-field-pair {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 28px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
   }
 
   .autologon-field {
-    display: grid;
-    grid-template-columns: 100px minmax(0, 1fr);
-    align-items: center;
-    column-gap: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
     min-width: 0;
   }
 
@@ -442,14 +434,9 @@
   }
 
   @media (max-width: 720px) {
-    .autologon-field-pair {
+    .autologon-fields {
       grid-template-columns: 1fr;
       gap: 14px;
-    }
-
-    .autologon-field-pair > .autologon-field + .autologon-field {
-      padding-top: 14px;
-      border-top: 1px solid var(--ant-color-border-secondary);
     }
 
     .autologon-action-bar {
@@ -468,10 +455,5 @@
       flex-direction: column;
     }
 
-    .autologon-field {
-      grid-template-columns: 1fr;
-      row-gap: 6px;
-      align-items: start;
-    }
   }
 }
