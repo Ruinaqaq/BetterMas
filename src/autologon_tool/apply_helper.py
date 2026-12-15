@@ -64,6 +64,35 @@ _advapi32.LsaFreeMemory.argtypes = [ctypes.c_void_p]
 _advapi32.LsaFreeMemory.restype = ctypes.c_long
 _advapi32.LsaClose.argtypes = [ctypes.c_void_p]
 _advapi32.LsaClose.restype = ctypes.c_long
+_advapi32.LogonUserW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.HANDLE),
+]
+_advapi32.LogonUserW.restype = wintypes.BOOL
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+_kernel32.CloseHandle.restype = wintypes.BOOL
+
+LOGON32_LOGON_INTERACTIVE = 2
+LOGON32_PROVIDER_DEFAULT = 0
+
+# LogonUser 失败时 Win32 错误码到结构化状态的映射
+_CREDENTIAL_ERROR_STATUS = {
+    1326: "invalidPassword",
+    1327: "restricted",
+    1330: "passwordExpired",
+    1331: "accountDisabled",
+    1385: "logonTypeDenied",
+    1793: "accountExpired",
+    1907: "mustChangePassword",
+    1909: "accountLocked",
+    2202: "invalidUser",
+}
 
 
 def _lsa_key(name: str) -> tuple[_LsaUnicodeString, ctypes.Array]:
@@ -260,6 +289,64 @@ def _write_winlogon(user_name: str, domain: str, enabled: bool) -> None:
         )
 
 
+class _InputError(ValueError):
+    """带分类码的输入校验错误，供前端本地化提示。"""
+
+    def __init__(self, message: str, code: str = "invalidInput") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _verify_credentials(user_name: str, domain: str, password: str) -> dict[str, Any]:
+    """调用 LogonUser 校验账户密码；只返回状态，不返回或记录密码。"""
+    token = wintypes.HANDLE()
+    ok = _advapi32.LogonUserW(
+        user_name,
+        domain,
+        password,
+        LOGON32_LOGON_INTERACTIVE,
+        LOGON32_PROVIDER_DEFAULT,
+        ctypes.byref(token),
+    )
+    if ok:
+        _kernel32.CloseHandle(token)
+        return {"status": "ok", "win32Error": 0}
+    code = ctypes.get_last_error()
+    return {"status": _CREDENTIAL_ERROR_STATUS.get(code, "unknown"), "win32Error": code}
+
+
+def diagnose() -> dict[str, Any]:
+    """只读校验：读取 LSA 密钥，并用一次登录验证 Winlogon 中配置的账户密码。"""
+    values = _read_winlogon()
+    data: dict[str, Any] = {
+        "secretPresent": None,
+        "credential": {"status": "skipped", "win32Error": 0},
+    }
+    secret: str | None = None
+    try:
+        secret = _read_secret()
+        data["secretPresent"] = secret is not None
+    except OSError as error:
+        data["secretError"] = f"{type(error).__name__}: {error}"
+
+    user_name = values["DefaultUserName"].strip()
+    domain = values["DefaultDomainName"].strip()
+    if not user_name:
+        data["credential"] = {"status": "noUser", "win32Error": 0}
+    elif data["secretPresent"] is not True:
+        data["credential"] = {"status": "noSecret", "win32Error": 0}
+    else:
+        try:
+            user_name, domain = _normalize_account(user_name, domain)
+        except ValueError:
+            data["credential"] = {"status": "invalidUser", "win32Error": 0}
+        else:
+            data["credential"] = _verify_credentials(
+                user_name, domain, secret or ""
+            )
+    return {"ok": True, "data": data}
+
+
 def apply(payload: dict[str, Any]) -> dict[str, Any]:
     """应用设置；返回包含状态的结果字典。"""
     enabled = bool(payload.get("enabled", True))
@@ -281,9 +368,26 @@ def apply(payload: dict[str, Any]) -> dict[str, Any]:
 
     user_name, domain = _normalize_account(user_name, domain)
     if not password:
+        # 只有保持同一账户时才允许沿用已保存的密码密钥。
+        previous = _read_winlogon()
+        previous_user = previous["DefaultUserName"].strip()
+        previous_domain = previous["DefaultDomainName"].strip()
+        same_account = False
+        if previous_user:
+            try:
+                old_user, old_domain = _normalize_account(previous_user, previous_domain)
+            except ValueError:
+                same_account = False
+            else:
+                same_account = (
+                    old_user.lower() == user_name.lower()
+                    and old_domain.lower() == domain.lower()
+                )
+        if not same_account:
+            raise _InputError("更换账户后需要重新输入密码", "passwordRequired")
         password = _read_secret() or ""
         if not password:
-            raise ValueError("请输入密码（当前没有已保存的密码密钥）")
+            raise _InputError("请输入密码（当前没有已保存的密码密钥）")
 
     _store_secret(password)
     try:
@@ -309,7 +413,18 @@ def main() -> int:
     try:
         with open(payload_path, "r", encoding="utf-8") as file:
             payload = json.load(file)
-        result = apply(payload)
+        if not isinstance(payload, dict):
+            raise ValueError("设置内容格式不正确")
+        action = str(payload.get("action", "apply") or "apply")
+        if action == "diagnose":
+            result = diagnose()
+        else:
+            result = apply(payload)
+    except _InputError as error:
+        result = {"ok": False, "code": error.code, "message": str(error)}
+    except ValueError as error:
+        # 其余值校验失败（例如用户名格式不正确）归为一般输入错误。
+        result = {"ok": False, "code": "invalidInput", "message": str(error)}
     except Exception as error:
         result = {"ok": False, "message": f"{type(error).__name__}: {error}"}
     try:

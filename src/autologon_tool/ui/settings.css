@@ -262,9 +262,209 @@
     font-size: 13px;
   }
 
+  /* 多账户档案 */
+  .autologon-profiles {
+    margin-bottom: 18px;
+    padding: 12px 14px 14px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .autologon-profiles-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .autologon-profiles-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+  }
+
+  .autologon-profile-select {
+    flex: 1 1 240px;
+    min-width: 0;
+    max-width: 440px;
+  }
+
+  .autologon-profile-active {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ant-color-primary);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .autologon-profile-buttons {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  .autologon-profiles-empty {
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .autologon-profile-editor {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--ant-color-border-secondary);
+  }
+
+  .autologon-profile-editor-title {
+    margin-bottom: 10px;
+    color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .autologon-profile-editor-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 12px;
+  }
+
+  .autologon-profile-editor-grid .ant-form-item {
+    margin-bottom: 0;
+  }
+
+  .autologon-profile-editor-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  /* 登录校验 */
+  .autologon-diag-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-bottom: 12px;
+  }
+
+  .autologon-diag-summary-text {
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+  }
+
+  .autologon-diag-time {
+    margin-left: auto;
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .autologon-diag-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .autologon-diag-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .autologon-diag-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-top: 2px;
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .autologon-diag-item--ok .autologon-diag-icon {
+    color: var(--ant-color-success);
+  }
+
+  .autologon-diag-item--warn .autologon-diag-icon {
+    color: var(--ant-color-warning);
+  }
+
+  .autologon-diag-item--error .autologon-diag-icon {
+    color: var(--ant-color-error);
+  }
+
+  .autologon-diag-item--info .autologon-diag-icon {
+    color: var(--ant-color-info, var(--ant-color-primary));
+  }
+
+  .autologon-diag-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .autologon-diag-title {
+    color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+  }
+
+  .autologon-diag-detail {
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    line-height: 1.55;
+    word-break: break-word;
+  }
+
+  .autologon-diag-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 18px 0;
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+  }
+
+  .autologon-diag-idle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px;
+    border: 1px dashed var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .autologon-diag-idle-icon {
+    flex: 0 0 auto;
+    color: var(--ant-color-text-tertiary);
+    font-size: 18px;
+  }
+
   @media (max-width: 720px) {
     .autologon-stats {
       grid-template-columns: 1fr;
+    }
+
+    .autologon-profile-editor-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .autologon-diag-time {
+      margin-left: 0;
     }
 
     .autologon-form-footer {
