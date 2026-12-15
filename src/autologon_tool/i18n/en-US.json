@@ -72,5 +72,8 @@
   "plugins.autologon_tool.config.settings.verify.unknown": "Password verification failed (Win32 error {code})",
   "plugins.autologon_tool.config.settings.verify.cancelled": "Administrator authorization was cancelled; the password was not verified",
   "plugins.autologon_tool.config.settings.verify.skipped": "Password verification was skipped",
-  "plugins.autologon_tool.config.settings.verify.failed": "Could not run password verification"
+  "plugins.autologon_tool.config.settings.verify.failed": "Could not run password verification",
+  "plugins.autologon_tool.config.settings.unsavedLeaveTitle": "Unsaved changes",
+  "plugins.autologon_tool.config.settings.unsavedLeave": "Your changes have not been saved yet. Please click “Save and apply” before leaving this page.",
+  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "Got it"
 }

@@ -1,3 +1,25 @@
+@keyframes autologon-save-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  15% {
+    transform: translateX(-6px);
+  }
+  30% {
+    transform: translateX(5px);
+  }
+  45% {
+    transform: translateX(-4px);
+  }
+  60% {
+    transform: translateX(3px);
+  }
+  75% {
+    transform: translateX(-2px);
+  }
+}
+
 @scope (.mas-plugin-root[data-plugin-id='autologon_tool']) {
   .autologon-settings-page {
     display: flex;
@@ -39,6 +61,11 @@
   }
 
   /* 展开按钮：无边框，整个气泡区域都可点击 */
+  /* 有未保存修改时：保存按钮变红，被拦截跳转时左右摇晃提醒 */
+  .autologon-save-button--shake {
+    animation: autologon-save-shake 0.65s ease-in-out;
+  }
+
   .autologon-expand-button.ant-btn {
     display: inline-flex;
     align-items: center;

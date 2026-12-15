@@ -1,6 +1,6 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
-  const { computed, defineComponent, h, onMounted, reactive, ref } = vue
+  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref } = vue
 
   const VERIFY_LEVELS = {
     ok: 'ok',
@@ -51,6 +51,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         password: '',
         enabled: true,
       })
+      // 上次加载 / 保存后的基线，用于判断是否有未保存的修改。
+      const baseline = reactive({
+        userName: '',
+        domain: '',
+        enabled: true,
+      })
+      const shaking = ref(false)
+      let shakeTimer = null
 
       function applyStatus(data) {
         status.value = data
@@ -62,6 +70,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         form.enabled = Boolean(data?.enabled)
         // 密码不回填；留空表示保持现有 LSA 密钥。
         form.password = ''
+        baseline.userName = form.userName
+        baseline.domain = form.domain
+        baseline.enabled = form.enabled
       }
 
       function resetVerify() {
@@ -176,6 +187,57 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           Boolean(status.value) &&
           form.enabled !== Boolean(status.value?.enabled)
       )
+      const dirty = computed(
+        () =>
+          form.userName !== baseline.userName ||
+          form.domain !== baseline.domain ||
+          form.enabled !== baseline.enabled ||
+          form.password.length > 0
+      )
+
+      function triggerShake() {
+        if (shakeTimer) clearTimeout(shakeTimer)
+        shaking.value = false
+        requestAnimationFrame(() => {
+          shaking.value = true
+          shakeTimer = setTimeout(() => {
+            shaking.value = false
+            shakeTimer = null
+          }, 700)
+        })
+      }
+
+      function showUnsavedWarning() {
+        // 确保红色保存按钮可见并摇晃提醒。
+        expanded.value = true
+        triggerShake()
+        const options = {
+          title: t('settings.unsavedLeaveTitle'),
+          content: t('settings.unsavedLeave'),
+          okText: t('settings.unsavedLeaveOk'),
+          centered: true,
+        }
+        if (antd.Modal && typeof antd.Modal.warning === 'function') {
+          antd.Modal.warning(options)
+        } else {
+          panel.notify('warning', t('settings.unsavedLeave'))
+        }
+      }
+
+      // 有未保存修改时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
+      function onDocumentClick(event) {
+        if (!dirty.value) return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const nav = target.closest(
+          '.ant-menu-item, .ant-menu-submenu-title, .app-page-header button, a[href^="#/"]'
+        )
+        if (!nav) return
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        showUnsavedWarning()
+      }
 
       function fillCurrentAccount() {
         if (!status.value?.currentUserName) return
@@ -200,7 +262,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         expanded.value = !expanded.value
       }
 
-      onMounted(() => void load())
+      onMounted(() => {
+        document.addEventListener('click', onDocumentClick, true)
+        void load()
+      })
+      onBeforeUnmount(() => {
+        document.removeEventListener('click', onDocumentClick, true)
+        if (shakeTimer) clearTimeout(shakeTimer)
+      })
 
       const help = (titleKey, contentKey) =>
         h(
@@ -409,8 +478,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                       antd.Button,
                       {
                         type: 'primary',
+                        danger: dirty.value,
                         loading: saving.value,
                         icon: h(icons.SaveOutlined),
+                        class: [
+                          'autologon-save-button',
+                          shaking.value ? 'autologon-save-button--shake' : null,
+                        ],
                         onClick: () => void save(),
                       },
                       { default: () => t('settings.save') }
