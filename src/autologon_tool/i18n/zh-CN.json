@@ -34,7 +34,6 @@
   "plugins.autologon_tool.config.settings.passwordKeep": "留空表示保持当前密码",
   "plugins.autologon_tool.config.settings.enable": "启用自动登录",
   "plugins.autologon_tool.config.settings.save": "保存并应用",
-  "plugins.autologon_tool.config.settings.disable": "停用自动登录",
   "plugins.autologon_tool.config.settings.refresh": "刷新",
   "plugins.autologon_tool.config.settings.loading": "正在读取自动登录设置…",
   "plugins.autologon_tool.config.settings.loadFailed": "读取自动登录设置失败",

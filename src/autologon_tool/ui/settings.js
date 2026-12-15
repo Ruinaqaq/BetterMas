@@ -85,9 +85,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      async function save(enabledOverride) {
+      async function save() {
         if (saving.value) return
-        const enabled = typeof enabledOverride === 'boolean' ? enabledOverride : form.enabled
+        const enabled = form.enabled
         if (enabled && !form.userName.trim()) {
           panel.notify('error', t('settings.userRequired'))
           return
@@ -431,17 +431,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                       },
                       { default: () => t('settings.save') }
                     ),
-                    status.value?.enabled
-                      ? h(
-                          antd.Button,
-                          {
-                            danger: true,
-                            disabled: saving.value,
-                            onClick: () => void save(false),
-                          },
-                          { default: () => t('settings.disable') }
-                        )
-                      : null,
                     h(
                       antd.Button,
                       {

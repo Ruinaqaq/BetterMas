@@ -34,7 +34,6 @@
   "plugins.autologon_tool.config.settings.passwordKeep": "Leave empty to keep the current password",
   "plugins.autologon_tool.config.settings.enable": "Enable automatic sign-in",
   "plugins.autologon_tool.config.settings.save": "Save and apply",
-  "plugins.autologon_tool.config.settings.disable": "Disable automatic sign-in",
   "plugins.autologon_tool.config.settings.refresh": "Refresh",
   "plugins.autologon_tool.config.settings.loading": "Reading automatic sign-in settings…",
   "plugins.autologon_tool.config.settings.loadFailed": "Could not read the automatic sign-in settings",
