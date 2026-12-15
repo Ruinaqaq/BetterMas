@@ -112,8 +112,8 @@
 
 .page-header-subtitle.autologon-version-badge {
   position: absolute;
-  top: var(--autologon-badge-top, 35px);
-  right: var(--autologon-badge-right, 0px);
+  top: var(--autologon-badge-top, 20px);
+  left: var(--autologon-badge-left, 0px);
   display: inline-flex;
   align-items: center;
   justify-content: center;

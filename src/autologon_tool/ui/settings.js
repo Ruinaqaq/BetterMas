@@ -87,7 +87,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (headerSubtitle) {
           headerSubtitle.classList.remove('autologon-version-badge')
           delete headerSubtitle.dataset.autologonVersion
-          headerSubtitle.style.removeProperty('--autologon-badge-right')
+          headerSubtitle.style.removeProperty('--autologon-badge-left')
           headerSubtitle.style.removeProperty('--autologon-badge-top')
           headerSubtitle.removeAttribute('aria-label')
           headerSubtitle = null
@@ -113,11 +113,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (headerSubtitle && headerSubtitle !== subtitle) cleanupHeaderBadge()
         headerHeading = heading
         headerSubtitle = subtitle
-        const right = Math.max(0, headingRect.right - titleRect.right - 8)
-        const top = Math.max(0, titleRect.bottom - headingRect.top - 5)
+        // 紧挨标题文字右侧，并保持在同一行内（与标题行底部对齐）。
+        const left = Math.max(0, titleRect.right - headingRect.left + 6)
+        const top = Math.max(0, titleRect.bottom - headingRect.top - 20)
         subtitle.dataset.autologonVersion = version
         subtitle.setAttribute('aria-label', `版本 ${version}`)
-        subtitle.style.setProperty('--autologon-badge-right', `${Math.round(right)}px`)
+        subtitle.style.setProperty('--autologon-badge-left', `${Math.round(left)}px`)
         subtitle.style.setProperty('--autologon-badge-top', `${Math.round(top)}px`)
         subtitle.classList.add('autologon-version-badge')
         heading.classList.add('autologon-header-decorated')
