@@ -21,7 +21,7 @@
   "plugins.autologon_tool.config.status.permissionHint": "Enabling or changing the account requires administrator rights; the tool elevates through Windows UAC and stores the password only in the local LSA.",
   "plugins.autologon_tool.config.status.legacyWarning": "A legacy plaintext DefaultPassword value was found. Save the password again in the settings tool to remove the plaintext copy.",
   "plugins.autologon_tool.config.status.exeMissing": "AutoLogon.exe is missing from the plugin package. Reinstall the plugin.",
-  "plugins.autologon_tool.config.settings.title": "Automatic sign-in settings",
+  "plugins.autologon_tool.config.settings.title": "Windows automatic sign-in",
   "plugins.autologon_tool.config.settings.enabled": "Enabled",
   "plugins.autologon_tool.config.settings.disabled": "Disabled",
   "plugins.autologon_tool.config.settings.user": "User name",

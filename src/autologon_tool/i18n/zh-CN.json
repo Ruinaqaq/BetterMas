@@ -21,7 +21,7 @@
   "plugins.autologon_tool.config.status.permissionHint": "启用或修改账号需要管理员权限；设置工具会通过 Windows UAC 提权，密码只保存在本机 LSA 中。",
   "plugins.autologon_tool.config.status.legacyWarning": "检测到旧式明文 DefaultPassword 值，建议在设置工具中重新保存一次，以清理明文密码。",
   "plugins.autologon_tool.config.status.exeMissing": "插件包内未找到 AutoLogon.exe，请重新安装插件。",
-  "plugins.autologon_tool.config.settings.title": "自动登录设置",
+  "plugins.autologon_tool.config.settings.title": "Windows自动登录",
   "plugins.autologon_tool.config.settings.enabled": "已启用",
   "plugins.autologon_tool.config.settings.disabled": "未启用",
   "plugins.autologon_tool.config.settings.user": "用户名",

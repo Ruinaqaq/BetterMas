@@ -21,7 +21,7 @@
   "plugins.autologon_tool.config.status.permissionHint": "有効化やアカウント変更には管理者権限が必要です。設定ツールは Windows UAC で昇格し、パスワードはローカル LSA にのみ保存します。",
   "plugins.autologon_tool.config.status.legacyWarning": "旧式の平文 DefaultPassword 値が見つかりました。設定ツールでパスワードを再保存し、平文のコピーを削除してください。",
   "plugins.autologon_tool.config.status.exeMissing": "プラグインパッケージに AutoLogon.exe が見つかりません。再インストールしてください。",
-  "plugins.autologon_tool.config.settings.title": "自動サインイン設定",
+  "plugins.autologon_tool.config.settings.title": "Windows 自動サインイン",
   "plugins.autologon_tool.config.settings.enabled": "有効",
   "plugins.autologon_tool.config.settings.disabled": "無効",
   "plugins.autologon_tool.config.settings.user": "ユーザー名",

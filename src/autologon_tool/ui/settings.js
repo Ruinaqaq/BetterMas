@@ -252,20 +252,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 { default: () => t('settings.unsaved') }
               )
             : null,
-          h('span', { class: 'autologon-header-enable' }, [
-            h('span', { class: 'autologon-header-enable-label' }, [
-              h('span', {}, t('settings.enable')),
-              help('settings.enable', 'settings.helpEnable'),
-            ]),
-            h(antd.Switch, {
-              checked: form.enabled,
-              disabled: saving.value || loading.value,
-              'aria-label': t('settings.enable'),
-              onChange: value => {
-                form.enabled = value
-              },
-            }),
-          ]),
+          h(antd.Switch, {
+            checked: form.enabled,
+            disabled: saving.value || loading.value,
+            'aria-label': t('settings.enable'),
+            onChange: value => {
+              form.enabled = value
+            },
+          }),
           h(
             antd.Button,
             {
@@ -473,9 +467,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ui.SectionCard,
             {
               variant: 'card',
-              title: t('settings.title'),
             },
             {
+              title: () =>
+                h('span', { class: 'autologon-card-title' }, [
+                  h('span', {}, t('settings.title')),
+                  help('settings.enable', 'settings.helpEnable'),
+                ]),
               actions: headerActions,
               default: () => (expanded.value ? renderBody() : null),
             }

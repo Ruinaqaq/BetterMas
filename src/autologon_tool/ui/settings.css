@@ -12,6 +12,13 @@
     margin-bottom: 0;
   }
 
+  /* 卡片标题：标题文字 + 启用开关说明气泡 */
+  .autologon-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   /* 卡片头部右侧：启用开关 + 展开按钮 */
   .autologon-header-actions {
     display: flex;
@@ -19,22 +26,6 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px 10px;
-  }
-
-  .autologon-header-enable {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .autologon-header-enable-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--ant-color-text);
-    font-weight: 500;
-    line-height: 22px;
-    white-space: nowrap;
   }
 
   .autologon-unsaved-tag {
