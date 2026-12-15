@@ -315,25 +315,34 @@ def _verify_credentials(user_name: str, domain: str, password: str) -> dict[str,
     return {"status": _CREDENTIAL_ERROR_STATUS.get(code, "unknown"), "win32Error": code}
 
 
-def diagnose() -> dict[str, Any]:
-    """只读校验：读取 LSA 密钥，并用一次登录验证 Winlogon 中配置的账户密码。"""
-    values = _read_winlogon()
-    data: dict[str, Any] = {
-        "secretPresent": None,
-        "credential": {"status": "skipped", "win32Error": 0},
-    }
-    secret: str | None = None
-    try:
-        secret = _read_secret()
-        data["secretPresent"] = secret is not None
-    except OSError as error:
-        data["secretError"] = f"{type(error).__name__}: {error}"
+def verify(payload: dict[str, Any]) -> dict[str, Any]:
+    """只读密码校验：输入了密码就校验它，否则校验 Winlogon 账户已保存的密码。"""
+    typed = str(payload.get("password", "") or "")
+    data: dict[str, Any] = {"source": "input" if typed else "saved"}
+    if typed:
+        user_name = str(payload.get("userName", "") or "").strip()
+        domain = str(payload.get("domain", "") or "").strip()
+        if not user_name:
+            data["credential"] = {"status": "noUser", "win32Error": 0}
+            return {"ok": True, "data": data}
+        try:
+            user_name, domain = _normalize_account(user_name, domain)
+        except ValueError:
+            data["credential"] = {"status": "invalidUser", "win32Error": 0}
+        else:
+            data["credential"] = _verify_credentials(user_name, domain, typed)
+        return {"ok": True, "data": data}
 
+    values = _read_winlogon()
     user_name = values["DefaultUserName"].strip()
     domain = values["DefaultDomainName"].strip()
+    try:
+        secret: str | None = _read_secret()
+    except OSError:
+        secret = None
     if not user_name:
         data["credential"] = {"status": "noUser", "win32Error": 0}
-    elif data["secretPresent"] is not True:
+    elif secret is None:
         data["credential"] = {"status": "noSecret", "win32Error": 0}
     else:
         try:
@@ -341,9 +350,7 @@ def diagnose() -> dict[str, Any]:
         except ValueError:
             data["credential"] = {"status": "invalidUser", "win32Error": 0}
         else:
-            data["credential"] = _verify_credentials(
-                user_name, domain, secret or ""
-            )
+            data["credential"] = _verify_credentials(user_name, domain, secret)
     return {"ok": True, "data": data}
 
 
@@ -416,8 +423,8 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValueError("设置内容格式不正确")
         action = str(payload.get("action", "apply") or "apply")
-        if action == "diagnose":
-            result = diagnose()
+        if action == "verify":
+            result = verify(payload)
         else:
             result = apply(payload)
     except _InputError as error:

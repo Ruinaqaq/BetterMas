@@ -2,6 +2,24 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
   const { computed, defineComponent, h, onMounted, reactive, ref } = vue
 
+  const VERIFY_LEVELS = {
+    ok: 'ok',
+    mustChangePassword: 'warn',
+    restricted: 'warn',
+    cancelled: 'warn',
+    skipped: 'info',
+    noUser: 'info',
+    invalidPassword: 'error',
+    accountDisabled: 'error',
+    accountLocked: 'error',
+    passwordExpired: 'error',
+    accountExpired: 'error',
+    logonTypeDenied: 'error',
+    invalidUser: 'error',
+    noSecret: 'error',
+    unknown: 'error',
+  }
+
   const LEVEL_ICONS = {
     ok: 'CheckCircleFilled',
     warn: 'ExclamationCircleFilled',
@@ -19,23 +37,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const t = (key, params) => panel.t(key, params)
       const loading = ref(true)
       const saving = ref(false)
+      const expanded = ref(false)
       const error = ref('')
       const status = ref(null)
-      const profiles = ref([])
-      const selectedProfileId = ref('')
-      const profileSaving = ref(false)
-      const profileEditor = reactive({
-        open: false,
-        id: '',
-        name: '',
-        userName: '',
-        domain: '',
-      })
-      const diag = reactive({
+      const verify = reactive({
         loading: false,
-        result: null,
-        error: '',
-        time: '',
+        level: '',
+        message: '',
       })
       const form = reactive({
         userName: '',
@@ -46,7 +54,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function applyStatus(data) {
         status.value = data
-        profiles.value = Array.isArray(data?.profiles) ? data.profiles : []
         const detectedUser = data?.currentUserName || ''
         const detectedDomain = data?.currentDomain || ''
         // Winlogon 里没有配置过账户时，用当前 Windows 登录账户作为初始值。
@@ -55,19 +62,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         form.enabled = Boolean(data?.enabled)
         // 密码不回填；留空表示保持现有 LSA 密钥。
         form.password = ''
-        const active = profiles.value.find(item => item.active)
-        selectedProfileId.value = active ? active.id : ''
       }
 
-      function setProfiles(list, preferredId) {
-        profiles.value = Array.isArray(list) ? list : []
-        if (preferredId) selectedProfileId.value = preferredId
-        if (
-          selectedProfileId.value &&
-          !profiles.value.some(item => item.id === selectedProfileId.value)
-        ) {
-          selectedProfileId.value = ''
-        }
+      function resetVerify() {
+        verify.level = ''
+        verify.message = ''
       }
 
       async function load() {
@@ -95,6 +94,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         saving.value = true
         error.value = ''
+        resetVerify()
         try {
           const result = await panel.request('POST', '/apply', {
             userName: form.userName,
@@ -106,7 +106,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             const reason = result.data?.reason
             const message =
               reason === 'passwordRequired'
-                ? t('settings.profiles.switchPasswordRequired')
+                ? t('settings.passwordRequired')
                 : result.data?.message || t('settings.saveFailed')
             throw new Error(message)
           }
@@ -118,6 +118,45 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           panel.notify('error', error.value)
         } finally {
           saving.value = false
+        }
+      }
+
+      async function runVerify() {
+        if (verify.loading) return
+        verify.loading = true
+        resetVerify()
+        try {
+          const result = await panel.request('POST', '/verify', {
+            userName: form.userName,
+            domain: form.domain,
+            password: form.password,
+          })
+          if (!result.ok || result.data?.code !== 200) {
+            throw new Error(result.data?.message || t('settings.verify.failed'))
+          }
+          const data = result.data.data || {}
+          const credential = data.credential || {}
+          const state = String(credential.status || 'unknown')
+          let code = 0
+          try {
+            code = Number(credential.win32Error || 0)
+          } catch {
+            code = 0
+          }
+          const level = VERIFY_LEVELS[state] || 'warn'
+          const message = t(`settings.verify.${state}`, { code })
+          verify.level = level
+          verify.message = message
+          if (level === 'ok') panel.notify('success', message)
+          else if (level === 'error') panel.notify('error', message)
+          else panel.notify('warning', message)
+        } catch (exception) {
+          const message = String(exception?.message || exception || t('settings.verify.failed'))
+          verify.level = 'error'
+          verify.message = message
+          panel.notify('error', message)
+        } finally {
+          verify.loading = false
         }
       }
 
@@ -143,165 +182,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!user) return ''
         return status.value?.domain ? `${status.value.domain}\\${user}` : user
       })
-
-      const selectedProfile = computed(
-        () => profiles.value.find(item => item.id === selectedProfileId.value) || null
+      const pendingEnable = computed(
+        () =>
+          Boolean(status.value) &&
+          form.enabled !== Boolean(status.value?.enabled)
       )
-      const profileOptions = computed(() =>
-        profiles.value.map(item => ({
-          value: item.id,
-          label: `${item.name} · ${item.domain ? `${item.domain}\\` : ''}${item.userName}`,
-        }))
-      )
-
-      function selectProfile(id) {
-        selectedProfileId.value = id || ''
-        if (!id) return
-        const profile = profiles.value.find(item => item.id === id)
-        if (!profile) return
-        form.userName = profile.userName || ''
-        form.domain = profile.domain || ''
-        form.password = ''
-        panel.notify('info', t('settings.profiles.loaded', { name: profile.name }))
-      }
-
-      function openProfileEditor(mode) {
-        if (mode === 'edit') {
-          const profile = selectedProfile.value
-          if (!profile) return
-          profileEditor.open = true
-          profileEditor.id = profile.id
-          profileEditor.name = profile.name
-          profileEditor.userName = profile.userName
-          profileEditor.domain = profile.domain
-          return
-        }
-        profileEditor.open = true
-        profileEditor.id = ''
-        profileEditor.name = ''
-        profileEditor.userName = (form.userName || '').trim()
-        profileEditor.domain = (form.domain || '').trim()
-      }
-
-      function closeProfileEditor() {
-        profileEditor.open = false
-      }
-
-      async function submitProfile() {
-        if (profileSaving.value) return
-        const isEdit = Boolean(profileEditor.id)
-        const name = profileEditor.name.trim()
-        const userName = profileEditor.userName.trim()
-        if (!name) {
-          panel.notify('warning', t('settings.profiles.nameRequired'))
-          return
-        }
-        if (name.length > 32) {
-          panel.notify('warning', t('settings.profiles.tooLong'))
-          return
-        }
-        if (!userName) {
-          panel.notify('warning', t('settings.userRequired'))
-          return
-        }
-        profileSaving.value = true
-        try {
-          const result = await panel.request('POST', '/profiles/save', {
-            id: profileEditor.id,
-            name,
-            userName,
-            domain: profileEditor.domain.trim(),
-          })
-          if (!result.ok || result.data?.code !== 200) {
-            throw new Error(result.data?.message || t('settings.profiles.saveFailed'))
-          }
-          const savedId = result.data.data?.savedId || profileEditor.id
-          setProfiles(result.data.data?.profiles, savedId)
-          profileEditor.open = false
-          panel.notify('success', t(isEdit ? 'settings.profiles.updated' : 'settings.profiles.saved'))
-        } catch (exception) {
-          panel.notify('error', String(exception?.message || exception || t('settings.profiles.saveFailed')))
-        } finally {
-          profileSaving.value = false
-        }
-      }
-
-      async function deleteProfile() {
-        const profile = selectedProfile.value
-        if (!profile) return
-        try {
-          const result = await panel.request('POST', '/profiles/delete', { id: profile.id })
-          if (!result.ok || result.data?.code !== 200) {
-            throw new Error(result.data?.message || t('settings.profiles.deleteFailed'))
-          }
-          setProfiles(result.data.data?.profiles, '')
-          panel.notify('success', t('settings.profiles.deleted'))
-        } catch (exception) {
-          panel.notify('error', String(exception?.message || exception || t('settings.profiles.deleteFailed')))
-        }
-      }
-
-      async function runDiagnose() {
-        if (diag.loading) return
-        diag.loading = true
-        diag.error = ''
-        try {
-          const result = await panel.request('POST', '/diagnose', {})
-          if (!result.ok || result.data?.code !== 200) {
-            throw new Error(result.data?.message || t('settings.diag.failed'))
-          }
-          const data = result.data.data || {}
-          diag.result = Array.isArray(data.items) ? data.items : []
-          const now = new Date()
-          const pad = value => String(value).padStart(2, '0')
-          diag.time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
-        } catch (exception) {
-          diag.error = String(exception?.message || exception || t('settings.diag.failed'))
-          diag.result = null
-        } finally {
-          diag.loading = false
-        }
-      }
-
-      const diagSummary = computed(() => {
-        const items = diag.result || []
-        let errors = 0
-        let warnings = 0
-        for (const item of items) {
-          if (item.level === 'error') errors += 1
-          else if (item.level === 'warn') warnings += 1
-        }
-        return { errors, warnings, total: items.length }
-      })
-      const diagTone = computed(() => {
-        if (!diag.result) return 'neutral'
-        const summary = diagSummary.value
-        if (summary.errors > 0) return 'error'
-        if (summary.warnings > 0) return 'warning'
-        return 'success'
-      })
-      const diagLabel = computed(() => {
-        const summary = diagSummary.value
-        if (summary.errors > 0 || summary.warnings > 0) {
-          return t('settings.diag.issues', {
-            errors: summary.errors,
-            warnings: summary.warnings,
-          })
-        }
-        return t('settings.diag.passed')
-      })
-      const diagPassedText = computed(() => {
-        const summary = diagSummary.value
-        if (summary.errors === 0 && summary.warnings === 0) {
-          return t('settings.diag.summaryPassed', { count: summary.total })
-        }
-        return ''
-      })
 
       function fillCurrentAccount() {
         if (!status.value?.currentUserName) return
         form.userName = status.value.currentUserName
         form.domain = status.value.currentDomain || ''
+        resetVerify()
         panel.notify('success', t('settings.currentFilled'))
       }
 
@@ -358,255 +249,62 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
-      const renderProfiles = () => {
-        const current = selectedProfile.value
-        return h('div', { class: 'autologon-profiles' }, [
-          h('div', { class: 'autologon-profiles-head' }, [
-            h('span', { class: 'autologon-field-label' }, [
-              h('span', {}, t('settings.profiles.label')),
-              help('settings.profiles.label', 'settings.profiles.help'),
-            ]),
-            h(
-              antd.Button,
-              {
-                size: 'small',
-                icon: h(icons.PlusOutlined),
-                disabled: saving.value || profileSaving.value,
-                onClick: () => openProfileEditor('create'),
-              },
-              { default: () => t('settings.profiles.create') }
-            ),
-          ]),
-          profiles.value.length
-            ? h('div', { class: 'autologon-profiles-row' }, [
-                h(
-                  antd.Select,
-                  {
-                    class: 'autologon-profile-select',
-                    value: selectedProfileId.value || undefined,
-                    placeholder: t('settings.profiles.placeholder'),
-                    options: profileOptions.value,
-                    disabled: saving.value || profileSaving.value,
-                    onChange: value => selectProfile(value),
-                  }
-                ),
-                current?.active
-                  ? h('span', { class: 'autologon-profile-active' }, [
-                      h(icons.CheckCircleFilled),
-                      h('span', {}, t('settings.profiles.active')),
-                    ])
-                  : null,
-                h('div', { class: 'autologon-profile-buttons' }, [
-                  h(
-                    antd.Button,
-                    {
-                      size: 'small',
-                      type: 'text',
-                      icon: h(icons.EditOutlined),
-                      disabled: !current || saving.value || profileSaving.value,
-                      onClick: () => openProfileEditor('edit'),
-                    },
-                    { default: () => t('settings.profiles.edit') }
-                  ),
-                  h(
-                    antd.Popconfirm,
-                    {
-                      title: t('settings.profiles.deleteConfirm', { name: current?.name || '' }),
-                      okText: t('settings.profiles.deleteOk'),
-                      cancelText: t('settings.profiles.deleteCancel'),
-                      okButtonProps: { danger: true },
-                      onConfirm: () => void deleteProfile(),
-                    },
-                    {
-                      default: () =>
-                        h(
-                          antd.Button,
-                          {
-                            size: 'small',
-                            type: 'text',
-                            danger: true,
-                            icon: h(icons.DeleteOutlined),
-                            disabled: !current || saving.value || profileSaving.value,
-                          },
-                          { default: () => t('settings.profiles.delete') }
-                        ),
-                    }
-                  ),
-                ]),
-              ])
-            : h('div', { class: 'autologon-profiles-empty' }, t('settings.profiles.empty')),
-          profileEditor.open
-            ? h('div', { class: 'autologon-profile-editor' }, [
-                h(
-                  'div',
-                  { class: 'autologon-profile-editor-title' },
-                  t(profileEditor.id ? 'settings.profiles.editorEdit' : 'settings.profiles.editorCreate')
-                ),
-                h('div', { class: 'autologon-profile-editor-grid' }, [
-                  field(
-                    label('settings.profiles.name'),
-                    h(antd.Input, {
-                      value: profileEditor.name,
-                      placeholder: t('settings.profiles.namePlaceholder'),
-                      maxlength: 32,
-                      disabled: profileSaving.value,
-                      'onUpdate:value': value => {
-                        profileEditor.name = value
-                      },
-                    })
-                  ),
-                  field(
-                    label('settings.user'),
-                    h(antd.Input, {
-                      value: profileEditor.userName,
-                      placeholder: t('settings.userPlaceholder'),
-                      disabled: profileSaving.value,
-                      'onUpdate:value': value => {
-                        profileEditor.userName = value
-                      },
-                    })
-                  ),
-                  field(
-                    label('settings.domain'),
-                    h(antd.Input, {
-                      value: profileEditor.domain,
-                      placeholder: t('settings.domainPlaceholder'),
-                      disabled: profileSaving.value,
-                      'onUpdate:value': value => {
-                        profileEditor.domain = value
-                      },
-                    })
-                  ),
-                ]),
-                h('div', { class: 'autologon-profile-editor-footer' }, [
-                  h(
-                    antd.Button,
-                    { size: 'small', disabled: profileSaving.value, onClick: closeProfileEditor },
-                    { default: () => t('settings.profiles.cancel') }
-                  ),
-                  h(
-                    antd.Button,
-                    {
-                      size: 'small',
-                      type: 'primary',
-                      loading: profileSaving.value,
-                      onClick: () => void submitProfile(),
-                    },
-                    { default: () => t('settings.profiles.save') }
-                  ),
-                ]),
-              ])
-            : null,
-        ])
-      }
-
-      const renderDiagnose = () => {
-        const items = diag.result || []
-        const hero = diag.error
-          ? h(antd.Alert, {
-              type: 'error',
-              showIcon: true,
-              class: 'autologon-settings-alert',
-              message: diag.error,
-            })
-          : diag.loading
-            ? h('div', { class: 'autologon-diag-loading' }, [
-                h(antd.Spin, { size: 'small' }),
-                h('span', {}, t('settings.diag.running')),
-              ])
-            : diag.result
-              ? [
-                  h('div', { class: 'autologon-diag-summary' }, [
-                    h(ui.StatusChip, { tone: diagTone.value }, { default: () => diagLabel.value }),
-                    diagPassedText.value
-                      ? h('span', { class: 'autologon-diag-summary-text' }, diagPassedText.value)
-                      : null,
-                    h(
-                      'span',
-                      { class: 'autologon-diag-time' },
-                      t('settings.diag.checkedAt', { time: diag.time })
-                    ),
-                  ]),
-                  h(
-                    'div',
-                    { class: 'autologon-diag-list' },
-                    items.map((item, index) =>
-                      h(
-                        'div',
-                        {
-                          key: `${item.key}-${index}`,
-                          class: ['autologon-diag-item', `autologon-diag-item--${item.level}`],
-                        },
-                        [
-                          h(
-                            'span',
-                            { class: 'autologon-diag-icon' },
-                            h(icons[LEVEL_ICONS[item.level] || 'InfoCircleFilled'])
-                          ),
-                          h('div', { class: 'autologon-diag-body' }, [
-                            h(
-                              'span',
-                              { class: 'autologon-diag-title' },
-                              t(`settings.diag.items.${item.key}.title`)
-                            ),
-                            h(
-                              'span',
-                              { class: 'autologon-diag-detail' },
-                              t(
-                                `settings.diag.items.${item.key}.${item.code || item.level}`,
-                                item.params || {}
-                              )
-                            ),
-                          ]),
-                        ]
-                      )
-                    )
-                  ),
-                ]
-              : h('div', { class: 'autologon-diag-idle' }, [
-                  h('span', { class: 'autologon-diag-idle-icon' }, h(icons.SafetyCertificateOutlined)),
-                  h('span', { class: 'autologon-diag-idle-text' }, t('settings.diag.idle')),
-                ])
-
+      const renderVerifyResult = () => {
+        if (!verify.message) return null
+        const level = verify.level || 'info'
         return h(
-          ui.SectionCard,
-          {
-            variant: 'card',
-            title: t('settings.diag.title'),
-          },
-          {
-            actions: () =>
-              h(
-                antd.Button,
-                {
-                  icon: h(icons.SafetyCertificateOutlined),
-                  loading: diag.loading,
-                  disabled: saving.value,
-                  onClick: () => void runDiagnose(),
-                },
-                { default: () => t(diag.result ? 'settings.diag.rerun' : 'settings.diag.run') }
-              ),
-            default: () => [
-              hero,
-              h(antd.Alert, {
-                type: 'info',
-                showIcon: true,
-                class: 'autologon-security-note',
-                message: t('settings.diag.uacHint'),
-              }),
-            ],
-          }
+          'div',
+          { class: ['autologon-verify-result', `autologon-verify-result--${level}`] },
+          [
+            h(
+              'span',
+              { class: 'autologon-verify-result-icon' },
+              h(icons[LEVEL_ICONS[level] || 'InfoCircleFilled'])
+            ),
+            h('span', { class: 'autologon-verify-result-text' }, verify.message),
+          ]
         )
       }
 
-      return () => {
-        if (loading.value && !status.value) {
-          return h('div', { class: 'autologon-settings-loading' }, [
-            h(antd.Spin, { size: 'small' }),
-            h('span', { class: 'autologon-settings-loading-text' }, t('settings.loading')),
-          ])
-        }
+      const headerActions = () =>
+        h('div', { class: 'autologon-header-actions' }, [
+          pendingEnable.value
+            ? h(
+                antd.Tag,
+                { color: 'orange', bordered: false, class: 'autologon-unsaved-tag' },
+                { default: () => t('settings.unsaved') }
+              )
+            : null,
+          h('span', { class: 'autologon-header-enable' }, [
+            h('span', { class: 'autologon-header-enable-label' }, [
+              h('span', {}, t('settings.enable')),
+              help('settings.enable', 'settings.helpEnable'),
+            ]),
+            h(antd.Switch, {
+              checked: form.enabled,
+              disabled: saving.value || loading.value,
+              'aria-label': t('settings.enable'),
+              onChange: value => {
+                form.enabled = value
+              },
+            }),
+          ]),
+          h(
+            antd.Button,
+            {
+              size: 'small',
+              class: 'autologon-expand-button',
+              icon: h(expanded.value ? icons.UpOutlined : icons.DownOutlined),
+              'aria-expanded': expanded.value,
+              onClick: () => {
+                expanded.value = !expanded.value
+              },
+            },
+            { default: () => t(expanded.value ? 'settings.collapse' : 'settings.expand') }
+          ),
+        ])
 
+      const renderBody = () => {
         const statusBanner = h('div', { class: 'autologon-status-banner' }, [
           h('div', { class: 'autologon-status-main' }, [
             h(ui.StatusChip, { tone: statusTone.value }, { default: () => statusText.value }),
@@ -621,6 +319,36 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ],
             }
           ),
+        ])
+
+        const passwordBlock = h('div', { class: 'autologon-password-block' }, [
+          h('div', { class: 'autologon-password-row' }, [
+            h(antd.Input.Password, {
+              value: form.password,
+              placeholder: status.value?.secretSaved
+                ? t('settings.passwordKeep')
+                : t('settings.passwordPlaceholder'),
+              disabled: saving.value,
+              autocomplete: 'new-password',
+              'onUpdate:value': value => {
+                form.password = value
+                resetVerify()
+              },
+            }),
+            h(
+              antd.Button,
+              {
+                class: 'autologon-verify-button',
+                icon: h(icons.SafetyCertificateOutlined),
+                loading: verify.loading,
+                disabled: saving.value || loading.value,
+                title: t('settings.verify.hint'),
+                onClick: () => void runVerify(),
+              },
+              { default: () => t('settings.verify.button') }
+            ),
+          ]),
+          renderVerifyResult(),
         ])
 
         const formBody = h(
@@ -640,6 +368,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                           disabled: saving.value,
                           'onUpdate:value': value => {
                             form.userName = value
+                            resetVerify()
                           },
                         })
                       ),
@@ -654,6 +383,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                           disabled: saving.value,
                           'onUpdate:value': value => {
                             form.domain = value
+                            resetVerify()
                           },
                         })
                       ),
@@ -662,34 +392,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               }),
               field(
                 label('settings.password', 'settings.password', 'settings.helpPassword'),
-                h(antd.Input.Password, {
-                  value: form.password,
-                  placeholder: status.value?.secretSaved
-                    ? t('settings.passwordKeep')
-                    : t('settings.passwordPlaceholder'),
-                  disabled: saving.value,
-                  autocomplete: 'new-password',
-                  'onUpdate:value': value => {
-                    form.password = value
-                  },
-                })
+                passwordBlock
               ),
-              h('div', { class: 'autologon-enable-row' }, [
-                h('div', { class: 'autologon-enable-copy' }, [
-                  h('span', { class: 'autologon-enable-label' }, [
-                    h('span', {}, t('settings.enable')),
-                    help('settings.enable', 'settings.helpEnable'),
-                  ]),
-                ]),
-                h(antd.Switch, {
-                  checked: form.enabled,
-                  disabled: saving.value,
-                  'aria-label': t('settings.enable'),
-                  onChange: value => {
-                    form.enabled = value
-                  },
-                }),
-              ]),
               h('div', { class: 'autologon-form-footer' }, [
                 h('div', { class: 'autologon-form-footer-left' }, [
                   detectedAccount.value
@@ -743,7 +447,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                       {
                         icon: h(icons.ReloadOutlined),
                         disabled: saving.value,
-                        onClick: () => void load(),
+                        onClick: () => {
+                          resetVerify()
+                          void load()
+                        },
                       },
                       { default: () => t('settings.refresh') }
                     ),
@@ -809,6 +516,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }),
         ]
 
+        return [statusBanner, formBody, stats, ...alerts]
+      }
+
+      return () => {
+        if (loading.value && !status.value) {
+          return h('div', { class: 'autologon-settings-loading' }, [
+            h(antd.Spin, { size: 'small' }),
+            h('span', { class: 'autologon-settings-loading-text' }, t('settings.loading')),
+          ])
+        }
+
         return h('div', { class: 'autologon-settings-page' }, [
           h(
             ui.SectionCard,
@@ -817,20 +535,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               title: t('settings.title'),
             },
             {
-              default: () => [statusBanner, renderProfiles(), formBody],
+              actions: headerActions,
+              default: () => (expanded.value ? renderBody() : null),
             }
           ),
-          h(
-            ui.SectionCard,
-            {
-              variant: 'card',
-              title: t('settings.statusSection'),
-            },
-            {
-              default: () => [stats, ...alerts],
-            }
-          ),
-          renderDiagnose(),
         ])
       }
     },
