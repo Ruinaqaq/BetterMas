@@ -12,6 +12,12 @@
     margin-bottom: 0;
   }
 
+  /* 卡片头部整行都可点击展开 / 收起 */
+  .autologon-settings-card .section-header {
+    cursor: pointer;
+    user-select: none;
+  }
+
   /* 卡片标题：标题文字 + 启用开关说明气泡 */
   .autologon-card-title {
     display: inline-flex;

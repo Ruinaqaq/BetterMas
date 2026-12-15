@@ -185,6 +185,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         panel.notify('success', t('settings.currentFilled'))
       }
 
+      // 点击卡片头部任意空白区域（整个卡片气泡）即可展开 / 收起；开关、问号气泡、按钮等交互元素不触发。
+      function onPageClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        if (!target.closest('.section-header')) return
+        if (
+          target.closest(
+            '.ant-switch, .autologon-help-trigger, button, a, input, textarea, select, .ant-popover'
+          )
+        ) {
+          return
+        }
+        expanded.value = !expanded.value
+      }
+
       onMounted(() => void load())
 
       const help = (titleKey, contentKey) =>
@@ -460,11 +475,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ])
         }
 
-        return h('div', { class: 'autologon-settings-page' }, [
+        return h('div', { class: 'autologon-settings-page', onClick: onPageClick }, [
           h(
             ui.SectionCard,
             {
               variant: 'card',
+              class: 'autologon-settings-card',
             },
             {
               title: () =>
