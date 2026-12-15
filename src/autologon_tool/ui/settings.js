@@ -1,6 +1,7 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
-  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref } = vue
+  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Transition } =
+        vue
 
   const VERIFY_LEVELS = {
     ok: 'ok',
@@ -205,6 +206,33 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             shakeTimer = null
           }, 700)
         })
+      }
+
+      // 展开 / 收起时的平滑高度动画
+      const EXPAND_ANIM_MS = 260
+      function onExpandEnter(el, done) {
+        el.style.height = '0px'
+        el.style.opacity = '0'
+        void el.offsetHeight
+        el.style.height = `${el.scrollHeight}px`
+        el.style.opacity = '1'
+        window.setTimeout(done, EXPAND_ANIM_MS + 20)
+      }
+      function onExpandAfterEnter(el) {
+        el.style.height = ''
+        el.style.opacity = ''
+      }
+      function onExpandLeave(el, done) {
+        el.style.height = `${el.scrollHeight}px`
+        el.style.opacity = '1'
+        void el.offsetHeight
+        el.style.height = '0px'
+        el.style.opacity = '0'
+        window.setTimeout(done, EXPAND_ANIM_MS + 20)
+      }
+      function onExpandAfterLeave(el) {
+        el.style.height = ''
+        el.style.opacity = ''
       }
 
       function showUnsavedWarning() {
@@ -563,7 +591,23 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   help('settings.enable', 'settings.helpEnable'),
                 ]),
               actions: headerActions,
-              default: () => (expanded.value ? renderBody() : null),
+              default: () =>
+                h(
+                  Transition,
+                  {
+                    css: false,
+                    onEnter: onExpandEnter,
+                    onAfterEnter: onExpandAfterEnter,
+                    onLeave: onExpandLeave,
+                    onAfterLeave: onExpandAfterLeave,
+                  },
+                  {
+                    default: () =>
+                      expanded.value
+                        ? h('div', { class: 'autologon-expand-content' }, renderBody())
+                        : null,
+                  }
+                ),
             }
           ),
         ])

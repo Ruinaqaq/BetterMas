@@ -60,13 +60,17 @@
     margin-inline-end: 0;
   }
 
-  /* 展开按钮：无边框，整个气泡区域都可点击 */
   /* 有未保存修改时：保存按钮变红，被拦截跳转时左右摇晃提醒 */
   .autologon-save-button--shake {
     animation: autologon-save-shake 0.65s ease-in-out;
   }
 
-  .autologon-expand-button.ant-btn {
+  /* 展开按钮：无边框、无悬停底色；整个气泡区域都可点击 */
+  .autologon-settings-page .autologon-expand-button.ant-btn,
+  .autologon-settings-page .autologon-expand-button.ant-btn:hover,
+  .autologon-settings-page .autologon-expand-button.ant-btn:focus,
+  .autologon-settings-page .autologon-expand-button.ant-btn:focus-visible,
+  .autologon-settings-page .autologon-expand-button.ant-btn:active {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -80,20 +84,19 @@
     box-shadow: none;
     color: var(--ant-color-text-secondary);
     cursor: pointer;
-  }
-
-  .autologon-expand-button.ant-btn:hover,
-  .autologon-expand-button.ant-btn:focus-visible,
-  .autologon-expand-button.ant-btn:active {
-    border: 0;
-    background: var(--ant-color-fill-secondary);
-    color: var(--ant-color-text);
-    box-shadow: none;
     outline: none;
   }
 
   .autologon-expand-button.ant-btn .anticon {
     pointer-events: none;
+  }
+
+  /* 展开内容的高度 / 透明度过渡 */
+  .autologon-expand-content {
+    overflow: hidden;
+    transition:
+      height 0.26s cubic-bezier(0.4, 0, 0.2, 1),
+      opacity 0.22s ease;
   }
 
   .autologon-status-banner {
