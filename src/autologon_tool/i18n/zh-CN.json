@@ -75,5 +75,6 @@
   "plugins.autologon_tool.config.settings.verify.failed": "无法执行密码校验",
   "plugins.autologon_tool.config.settings.unsavedLeaveTitle": "有未保存的修改",
   "plugins.autologon_tool.config.settings.unsavedLeave": "当前填写的信息还没有保存，请先点击「保存并应用」后再离开当前页面。",
-  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "知道了"
+  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "知道了",
+  "plugins.autologon_tool.config.settings.permissionHintDismiss": "不再提示"
 }

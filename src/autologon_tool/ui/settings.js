@@ -28,6 +28,23 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     info: 'InfoCircleFilled',
   }
 
+  // 安全提示告示的关闭记录：保存关闭时的插件版本。
+  // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
+  const NOTICE_STORAGE_KEY = 'autologon_tool.permissionHintDismissed'
+
+  function readDismissedVersion() {
+    try {
+      return window.localStorage.getItem(NOTICE_STORAGE_KEY) || ''
+    } catch {
+      return ''
+    }
+  }
+
+  function versionLine(version) {
+    const match = /^\s*[vV]?(\d+)\.(\d+)/.exec(String(version || ''))
+    return match ? `${Number(match[1])}.${Number(match[2])}` : ''
+  }
+
   return defineComponent({
     name: 'AutologonToolSettings',
     props: {
@@ -41,6 +58,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const expanded = ref(false)
       const error = ref('')
       const status = ref(null)
+      const noteDismissed = ref(false)
       const verify = reactive({
         loading: false,
         level: '',
@@ -63,6 +81,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function applyStatus(data) {
         status.value = data
+        syncNoticeState(data?.version)
         const detectedUser = data?.currentUserName || ''
         const detectedDomain = data?.currentDomain || ''
         // Winlogon 里没有配置过账户时，用当前 Windows 登录账户作为初始值。
@@ -79,6 +98,30 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function resetVerify() {
         verify.level = ''
         verify.message = ''
+      }
+
+      function syncNoticeState(pluginVersion) {
+        const dismissed = readDismissedVersion()
+        if (!dismissed) {
+          noteDismissed.value = false
+          return
+        }
+        const dismissedLine = versionLine(dismissed)
+        const currentLine = versionLine(pluginVersion)
+        // 关闭过告示：仅当版本号主/次版本发生变化（非热修更新）时重新显示。
+        noteDismissed.value = !(
+          dismissedLine && currentLine && dismissedLine !== currentLine
+        )
+      }
+
+      function dismissPermissionHint() {
+        const pluginVersion = String(status.value?.version || '')
+        try {
+          window.localStorage.setItem(NOTICE_STORAGE_KEY, pluginVersion || '*')
+        } catch {
+          // 存储不可用时仅在本次页面会话内隐藏。
+        }
+        noteDismissed.value = true
       }
 
       async function load() {
@@ -545,12 +588,29 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 ),
               })
             : null,
-          h(antd.Alert, {
-            type: 'info',
-            showIcon: true,
-            class: 'autologon-security-note',
-            message: t('settings.permissionHint'),
-          }),
+          noteDismissed.value
+            ? null
+            : h(
+                antd.Alert,
+                {
+                  type: 'info',
+                  showIcon: true,
+                  class: 'autologon-security-note',
+                  message: t('settings.permissionHint'),
+                },
+                {
+                  action: () =>
+                    h(antd.Button, {
+                      type: 'text',
+                      size: 'small',
+                      class: 'autologon-note-dismiss',
+                      icon: h(icons.CloseOutlined),
+                      title: t('settings.permissionHintDismiss'),
+                      'aria-label': t('settings.permissionHintDismiss'),
+                      onClick: dismissPermissionHint,
+                    }),
+                }
+              ),
         ]
 
         return [statusBanner, formPanel, actionBar, ...alerts]

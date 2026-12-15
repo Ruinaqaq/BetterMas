@@ -352,8 +352,27 @@
 
   .autologon-security-note {
     margin-top: 12px;
+    padding-right: 10px;
     border-radius: var(--ant-border-radius-lg);
     font-size: 13px;
+  }
+
+  .autologon-security-note .autologon-note-dismiss.ant-btn {
+    flex: none;
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--ant-border-radius-sm);
+    color: var(--ant-color-text-secondary);
+    transition: color .18s ease, background-color .18s ease;
+  }
+
+  .autologon-security-note .autologon-note-dismiss.ant-btn:hover,
+  .autologon-security-note .autologon-note-dismiss.ant-btn:focus-visible {
+    color: var(--ant-color-text);
+    background: var(--ant-color-fill-tertiary);
   }
 
   .autologon-settings-loading {

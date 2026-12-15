@@ -75,5 +75,6 @@
   "plugins.autologon_tool.config.settings.verify.failed": "Could not run password verification",
   "plugins.autologon_tool.config.settings.unsavedLeaveTitle": "Unsaved changes",
   "plugins.autologon_tool.config.settings.unsavedLeave": "Your changes have not been saved yet. Please click “Save and apply” before leaving this page.",
-  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "Got it"
+  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "Got it",
+  "plugins.autologon_tool.config.settings.permissionHintDismiss": "Don't show again"
 }

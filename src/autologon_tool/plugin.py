@@ -303,6 +303,30 @@ def _current_account() -> tuple[str, str]:
     )
 
 
+def _plugin_version() -> str:
+    """读取插件版本：优先包元数据，插件目录加载时回退读取 pyproject.toml。"""
+    try:
+        from importlib.metadata import version
+
+        return version("auto-mas-autologon-tool")
+    except Exception:
+        pass
+    try:
+        import tomllib
+
+        for parent in Path(__file__).resolve().parents:
+            candidate = parent / "pyproject.toml"
+            if not candidate.is_file():
+                continue
+            data = tomllib.loads(candidate.read_text(encoding="utf-8"))
+            project = data.get("project") or {}
+            if project.get("name") == "auto-mas-autologon-tool":
+                return str(project.get("version") or "")
+    except Exception:
+        pass
+    return ""
+
+
 def _status_payload() -> dict[str, Any]:
     """组装状态接口的 data 字段；密码明文永不离开 LSA。"""
     values, error = _read_winlogon()
@@ -311,6 +335,7 @@ def _status_payload() -> dict[str, Any]:
     exe = _exe_path()
     current_user, current_domain = _current_account()
     return {
+        "version": _plugin_version(),
         "enabled": enabled,
         "userName": str(values.get("DefaultUserName", "") or ""),
         "domain": str(values.get("DefaultDomainName", "") or ""),

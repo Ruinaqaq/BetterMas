@@ -75,5 +75,6 @@
   "plugins.autologon_tool.config.settings.verify.failed": "パスワードの検証を実行できませんでした",
   "plugins.autologon_tool.config.settings.unsavedLeaveTitle": "未保存の変更があります",
   "plugins.autologon_tool.config.settings.unsavedLeave": "入力した内容はまだ保存されていません。ページを離れる前に「保存して適用」をクリックしてください。",
-  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "わかりました"
+  "plugins.autologon_tool.config.settings.unsavedLeaveOk": "わかりました",
+  "plugins.autologon_tool.config.settings.permissionHintDismiss": "再表示しない"
 }
