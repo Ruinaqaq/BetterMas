@@ -198,7 +198,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (saving.value) return
         const enabled = form.enabled
         if (enabled && !form.userName.trim()) {
-          panel.notify('error', t('settings.userRequired'))
+          showVerifyToast('fail', t('settings.userRequired'))
           return
         }
         saving.value = true
@@ -220,10 +220,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           applyStatus(result.data.data)
           form.enabled = enabled
-          panel.notify('success', result.data.message || t('settings.saved'))
+          showVerifyToast('ok', result.data.message || t('settings.saved'))
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.saveFailed'))
-          panel.notify('error', error.value)
+          showVerifyToast('fail', error.value)
         } finally {
           saving.value = false
         }
@@ -503,34 +503,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           { default: () => t('settings.verify.button') }
         )
 
-        const statusPill = h(
-          'span',
-          {
-            class: [
-              'autologon-status-pill',
-              statusTone.value === 'success'
-                ? 'autologon-status-pill--ok'
-                : 'autologon-status-pill--neutral',
-            ],
-          },
-          [
-            h(
-              'span',
-              { class: 'autologon-status-pill-icon' },
-              h(
-                icons[
-                  statusTone.value === 'success'
-                    ? 'CheckCircleFilled'
-                    : 'CloseCircleFilled'
-                ]
-              )
-            ),
-            h('span', { class: 'autologon-status-pill-text' }, statusText.value),
-          ]
-        )
-
         const statusBanner = h('div', { class: 'autologon-status-banner' }, [
-          h('div', { class: 'autologon-status-main' }, [statusPill]),
+          h('div', { class: 'autologon-status-main' }, [
+            h(ui.StatusChip, { tone: statusTone.value }, { default: () => statusText.value }),
+          ]),
           h('div', { class: 'autologon-status-actions' }, [
             h(
               antd.Tag,
