@@ -237,14 +237,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const field = (labelNode, control) =>
         h(antd.Form.Item, { label: labelNode }, { default: () => control })
 
-      const stat = (icon, labelKey, titleKey, valueText, helpContentKey, tone) =>
+      const stat = (icon, labelKey, valueText, tone) =>
         h('div', { class: ['autologon-stat', tone ? `autologon-stat--${tone}` : null] }, [
           h('span', { class: 'autologon-stat-icon' }, h(icon)),
           h('div', { class: 'autologon-stat-body' }, [
-            h('span', { class: 'autologon-stat-label' }, [
-              h('span', {}, t(labelKey)),
-              helpContentKey ? help(titleKey, helpContentKey) : null,
-            ]),
+            h('span', { class: 'autologon-stat-label' }, h('span', {}, t(labelKey))),
             h('span', { class: 'autologon-stat-value', title: valueText }, valueText),
           ]),
         ])
@@ -454,23 +451,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           stat(
             icons.UserOutlined,
             'settings.detectedAccount',
-            'settings.detectedAccount',
-            detectedAccount.value || t('settings.empty'),
-            'settings.helpDetected'
+            detectedAccount.value || t('settings.empty')
           ),
           stat(
             icons.KeyOutlined,
             'settings.configuredAccount',
-            'settings.configuredAccount',
-            configuredAccount.value || t('settings.empty'),
-            'settings.helpConfigured'
+            configuredAccount.value || t('settings.empty')
           ),
           stat(
             icons.LockOutlined,
             'settings.currentSecret',
-            'settings.currentSecret',
             secretText.value,
-            'settings.helpSecret',
             status.value?.secretSaved === false ? 'warning' : null
           ),
         ])
