@@ -1,0 +1,439 @@
+"""自动登录插件的后端：状态读取、设置页应用与独立设置工具。
+
+设计取舍：
+- 密码不写入插件配置、日志或前端状态；设置页提交后只写入本机 LSA。
+- 应用设置需要管理员权限：由内置 helper 通过 UAC 提权执行，密码放在临时 JSON
+  文件中而不是命令行；helper 完成后立即删除临时目录。
+- 保留随包 AutoLogon.exe 作为独立设置工具，便于排障和离线使用。
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import shutil
+import sys
+import tempfile
+from ctypes import wintypes
+from pathlib import Path
+from typing import Annotated, Any
+
+from auto_mas_core import BasePlugin, ConfigGroup, PluginConfig, UiVisibility, plugin_route, ui
+from pydantic import Field
+
+WINLOGON_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+POLICY_GET_PRIVATE_INFORMATION = 0x00000004
+POLICY_CREATE_SECRET = 0x00000020
+STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
+STATUS_ACCESS_DENIED = 0xC0000022
+ERROR_CANCELLED = 1223
+SEE_MASK_NOCLOSEPROCESS = 0x00000040
+WAIT_TIMEOUT = 0x00000102
+SW_HIDE = 0
+
+
+class _LsaUnicodeString(ctypes.Structure):
+    _fields_ = [
+        ("Length", ctypes.c_ushort),
+        ("MaximumLength", ctypes.c_ushort),
+        ("Buffer", ctypes.c_void_p),
+    ]
+
+
+class _LsaObjectAttributes(ctypes.Structure):
+    _fields_ = [
+        ("Length", ctypes.c_ulong),
+        ("RootDirectory", ctypes.c_void_p),
+        ("ObjectName", ctypes.c_void_p),
+        ("Attributes", ctypes.c_ulong),
+        ("SecurityDescriptor", ctypes.c_void_p),
+        ("SecurityQualityOfService", ctypes.c_void_p),
+    ]
+
+
+class _ShellExecuteInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", ctypes.c_ulong),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hIcon", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
+
+
+_advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+_advapi32.LsaOpenPolicy.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(_LsaObjectAttributes),
+    ctypes.c_ulong,
+    ctypes.POINTER(ctypes.c_void_p),
+]
+_advapi32.LsaOpenPolicy.restype = ctypes.c_long
+_advapi32.LsaRetrievePrivateData.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(_LsaUnicodeString),
+    ctypes.POINTER(ctypes.POINTER(_LsaUnicodeString)),
+]
+_advapi32.LsaRetrievePrivateData.restype = ctypes.c_long
+_advapi32.LsaFreeMemory.argtypes = [ctypes.c_void_p]
+_advapi32.LsaFreeMemory.restype = ctypes.c_long
+_advapi32.LsaClose.argtypes = [ctypes.c_void_p]
+_advapi32.LsaClose.restype = ctypes.c_long
+
+_shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+_shell32.ShellExecuteW.argtypes = [
+    wintypes.HWND,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    ctypes.c_int,
+]
+_shell32.ShellExecuteW.restype = ctypes.c_void_p
+_shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_ShellExecuteInfo)]
+_shell32.ShellExecuteExW.restype = wintypes.BOOL
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+_kernel32.WaitForSingleObject.restype = wintypes.DWORD
+_kernel32.GetExitCodeProcess.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(wintypes.DWORD),
+]
+_kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+_kernel32.CloseHandle.restype = wintypes.BOOL
+
+
+def _lsa_key(name: str) -> tuple[_LsaUnicodeString, ctypes.Array]:
+    """构造 LSA 密钥名，并返回保持生命周期的缓冲区。"""
+    buffer = ctypes.create_unicode_buffer(name)
+    key = _LsaUnicodeString()
+    key.Length = len(name) * ctypes.sizeof(ctypes.c_wchar)
+    key.MaximumLength = key.Length + ctypes.sizeof(ctypes.c_wchar)
+    key.Buffer = ctypes.cast(buffer, ctypes.c_void_p)
+    return key, buffer
+
+
+def _ntstatus(value: int) -> int:
+    """把 c_long 的 NTSTATUS 转成无符号 32 位，便于和 0xC00000xx 比较。"""
+    return int(value) & 0xFFFFFFFF
+
+
+def _read_lsa_secret(name: str = "DefaultPassword") -> bool | None:
+    """读取 LSA 机密是否存在；True/False 为确定结果，None 表示无权限或读取失败。"""
+    key, _buffer = _lsa_key(name)
+    attrs = _LsaObjectAttributes()
+    attrs.Length = ctypes.sizeof(attrs)
+    handle = ctypes.c_void_p()
+    status = _advapi32.LsaOpenPolicy(
+        None, ctypes.byref(attrs), POLICY_GET_PRIVATE_INFORMATION, ctypes.byref(handle)
+    )
+    if status != 0:
+        if _ntstatus(status) == STATUS_OBJECT_NAME_NOT_FOUND:
+            return False
+        return None
+    try:
+        data = ctypes.POINTER(_LsaUnicodeString)()
+        status = _advapi32.LsaRetrievePrivateData(
+            handle, ctypes.byref(key), ctypes.byref(data)
+        )
+        if _ntstatus(status) == STATUS_OBJECT_NAME_NOT_FOUND:
+            return False
+        if status != 0 or not data:
+            return None
+        try:
+            text = ctypes.wstring_at(data.contents.Buffer, data.contents.Length // 2)
+            return bool(text)
+        finally:
+            _advapi32.LsaFreeMemory(data)
+    finally:
+        _advapi32.LsaClose(handle)
+
+
+def _read_winlogon() -> tuple[dict[str, Any], str | None]:
+    """读取 Winlogon 中与自动登录相关的值；不返回明文 DefaultPassword。"""
+    import winreg
+
+    values: dict[str, Any] = {
+        "AutoAdminLogon": "",
+        "DefaultUserName": "",
+        "DefaultDomainName": "",
+        "DefaultPassword": "",
+    }
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, WINLOGON_KEY) as key:
+            for name in values:
+                try:
+                    values[name], _ = winreg.QueryValueEx(key, name)
+                except FileNotFoundError:
+                    values[name] = ""
+    except OSError as error:
+        return values, f"读取 Winlogon 失败：{error}"
+    return values, None
+
+
+def _exe_path() -> Path | None:
+    """优先使用包内附带的 AutoLogon.exe，便于随插件一起分发。"""
+    try:
+        from importlib.resources import files
+
+        candidate = Path(str(files("autologon_tool").joinpath("bin/AutoLogon.exe")))
+        if candidate.is_file():
+            return candidate
+    except Exception:
+        pass
+    candidate = Path(__file__).resolve().parent / "bin" / "AutoLogon.exe"
+    return candidate if candidate.is_file() else None
+
+
+def _helper_path() -> Path | None:
+    """定位随包附带的提权助手脚本。"""
+    candidate = Path(__file__).resolve().parent / "apply_helper.py"
+    return candidate if candidate.is_file() else None
+
+
+def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
+    """把设置写入临时 JSON，经 UAC 提权运行 helper，并读取结果。"""
+    helper = _helper_path()
+    if helper is None:
+        return {"ok": False, "message": "插件缺少 apply_helper.py，请重新安装插件"}
+
+    python = Path(sys.executable)
+    pythonw = python.with_name("pythonw.exe")
+    if pythonw.is_file():
+        python = pythonw
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="autologon_tool_"))
+    payload_path = temp_dir / "payload.json"
+    result_path = temp_dir / "result.json"
+    try:
+        payload_path.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        info = _ShellExecuteInfo()
+        info.cbSize = ctypes.sizeof(info)
+        info.fMask = SEE_MASK_NOCLOSEPROCESS
+        info.lpVerb = "runas"
+        info.lpFile = str(python)
+        info.lpParameters = f'"{helper}" "{payload_path}" "{result_path}"'
+        info.lpDirectory = str(helper.parent)
+        info.nShow = SW_HIDE
+        if not _shell32.ShellExecuteExW(ctypes.byref(info)):
+            code = ctypes.get_last_error()
+            if code == ERROR_CANCELLED:
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "message": "已取消管理员授权，设置未应用",
+                }
+            return {"ok": False, "message": f"无法启动提权助手（错误 {code}）"}
+
+        exit_code = wintypes.DWORD(1)
+        try:
+            wait = _kernel32.WaitForSingleObject(info.hProcess, 180000)
+            if wait == WAIT_TIMEOUT:
+                return {"ok": False, "message": "等待管理员授权超时，设置未应用"}
+            _kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(exit_code))
+        finally:
+            _kernel32.CloseHandle(info.hProcess)
+
+        if not result_path.is_file():
+            return {
+                "ok": False,
+                "message": f"提权助手未返回结果（退出码 {exit_code.value}）",
+            }
+        return json.loads(result_path.read_text(encoding="utf-8"))
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+_secur32 = ctypes.WinDLL("secur32", use_last_error=True)
+_secur32.GetUserNameExW.argtypes = [
+    ctypes.c_int,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.ULONG),
+]
+_secur32.GetUserNameExW.restype = wintypes.BOOLEAN
+
+_NAME_SAM_COMPATIBLE = 2
+
+
+def _current_account() -> tuple[str, str]:
+    """读取当前 Windows 登录账户，返回 (用户名, 域)。
+
+    NameSamCompatible 会给出 ``DOMAIN\\user``；本地账户的域就是计算机名。
+    微软账户通常返回 ``MicrosoftAccount\\邮箱``。取不到时回退到环境变量。
+    """
+    size = wintypes.ULONG(0)
+    _secur32.GetUserNameExW(_NAME_SAM_COMPATIBLE, None, ctypes.byref(size))
+    if size.value:
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if _secur32.GetUserNameExW(
+            _NAME_SAM_COMPATIBLE, buffer, ctypes.byref(size)
+        ):
+            full = buffer.value.strip()
+            if "\\" in full:
+                domain, user = full.split("\\", 1)
+                if user:
+                    return user, domain
+            elif full:
+                return full, os.environ.get("USERDOMAIN", "").strip()
+    return (
+        os.environ.get("USERNAME", "").strip(),
+        os.environ.get("USERDOMAIN", "").strip(),
+    )
+
+
+def _status_payload() -> dict[str, Any]:
+    """组装状态接口的 data 字段；密码明文永不离开 LSA。"""
+    values, error = _read_winlogon()
+    enabled = str(values.get("AutoAdminLogon", "")).strip() == "1"
+    secret = _read_lsa_secret()
+    exe = _exe_path()
+    current_user, current_domain = _current_account()
+    return {
+        "enabled": enabled,
+        "userName": str(values.get("DefaultUserName", "") or ""),
+        "domain": str(values.get("DefaultDomainName", "") or ""),
+        "currentUserName": current_user,
+        "currentDomain": current_domain,
+        "secretSaved": secret,
+        "legacyPassword": bool(values.get("DefaultPassword")),
+        "exePath": str(exe) if exe else "",
+        "exeExists": bool(exe),
+        "error": error,
+    }
+
+
+def _verify_settings_request(request: Any, plugin: "AutologonToolPlugin") -> bool:
+    """校验写请求来自当前插件的 settings 页面，避免任意本地进程改系统自动登录。"""
+    from auto_mas_core import Plugin as HostPlugin
+
+    frontend = HostPlugin.mounted_frontend(plugin.record)
+    if frontend is None:
+        return False
+    return (
+        request.headers.get("x-plugin-ui-provider") == plugin.plugin_name
+        and request.headers.get("x-plugin-ui-activation") == frontend.activation_id
+        and request.headers.get("x-plugin-ui-page") == "settings"
+    )
+
+
+class SettingHintFields(ConfigGroup):
+    """设置入口的占位分组。
+
+    真正的账户、域和密码在本插件的自定义设置页中填写，不进入插件配置。
+    这里保留一个只读提示，让宿主的声明式设置入口也能识别到本插件有设置页。
+    """
+
+    Hint: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+        default="Windows 自动登录的账户与密码请在插件设置页的自定义面板中填写。",
+        description="设置说明",
+    )
+
+
+class AutologonConfig(PluginConfig):
+    """插件自有配置：仅承载设置入口说明，账户密码仍写入 Windows LSA。"""
+
+    Status: SettingHintFields = Field(
+        default_factory=SettingHintFields,
+        description="设置说明",
+    )
+
+
+AutologonConfig.model_rebuild()
+
+
+class AutologonToolPlugin(BasePlugin):
+    """AUTO-MAS 工具页 + 设置页插件：状态面板、账户设置与独立设置工具。"""
+
+    config_class = AutologonConfig
+
+    @plugin_route("/status")
+    async def status(self) -> dict[str, Any]:
+        """返回当前自动登录状态；密码明文永不离开 LSA。"""
+        return {"code": 200, "status": "success", "data": _status_payload()}
+
+    @plugin_route("/apply", methods=["POST"])
+    async def apply(self, request: Any) -> dict[str, Any]:
+        """应用设置页提交的账户信息；需要管理员权限时经 UAC 提权。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权修改自动登录设置"}
+
+        try:
+            body = await request.json()
+        except Exception:
+            return {"code": 400, "status": "error", "message": "请求格式不正确"}
+        if not isinstance(body, dict):
+            return {"code": 400, "status": "error", "message": "请求格式不正确"}
+
+        enabled = bool(body.get("enabled", True))
+        user_name = str(body.get("userName", "") or "").strip()
+        domain = str(body.get("domain", "") or "").strip()
+        password = str(body.get("password", "") or "")
+        if enabled and not user_name:
+            return {"code": 422, "status": "error", "message": "请输入用户名"}
+
+        result = _run_elevated_helper(
+            {
+                "enabled": enabled,
+                "userName": user_name,
+                "domain": domain,
+                "password": password,
+            }
+        )
+        if not result.get("ok"):
+            code = 403 if result.get("cancelled") else 500
+            return {
+                "code": code,
+                "status": "error",
+                "message": str(result.get("message") or "应用设置失败"),
+            }
+        return {
+            "code": 200,
+            "status": "success",
+            "message": str(result.get("message") or "设置已应用"),
+            "data": result.get("data") or _status_payload(),
+        }
+
+    @plugin_route("/open", methods=["POST"])
+    async def open_tool(self) -> dict[str, Any]:
+        """以管理员权限打开随包附带的 AutoLogon.exe。"""
+        exe = _exe_path()
+        if exe is None:
+            return {
+                "code": 404,
+                "status": "error",
+                "message": "未找到 AutoLogon.exe，请重新安装插件",
+            }
+        result = _shell32.ShellExecuteW(
+            None, "runas", str(exe), None, str(exe.parent), 1
+        )
+        if not result or int(result) <= 32:
+            code = ctypes.get_last_error()
+            return {
+                "code": 500,
+                "status": "error",
+                "message": f"无法启动设置工具（ShellExecute={int(result or 0)}, error={code}）",
+            }
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已打开自动登录设置工具",
+            "data": {"exePath": str(exe)},
+        }
+
+
+__all__ = ["AutologonToolPlugin"]

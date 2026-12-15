@@ -1,0 +1,46 @@
+@scope (.mas-plugin-root[data-plugin-id='autologon_tool']) {
+  .autologon-tool {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .autologon-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .autologon-summary-text {
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+  }
+
+  .autologon-rows {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--ant-color-border-secondary);
+  }
+
+  .autologon-value {
+    color: var(--ant-color-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .autologon-alert {
+    margin-top: 12px;
+  }
+
+  .autologon-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+  }
+
+  .autologon-loading-text {
+    color: var(--ant-color-text-secondary);
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "pages": {
+    "overview": {
+      "web": { "entry": "overview.js", "panelApi": 2, "styles": ["overview.css"] }
+    },
+    "settings": {
+      "web": { "entry": "settings.js", "panelApi": 2, "styles": ["settings.css"] }
+    }
+  },
+  "bindings": [
+    { "surface": "tools", "page": "overview" },
+    { "surface": "settings", "page": "settings" }
+  ]
+}

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-mas-autologon-tool"
+version = "0.2.13"
+description = "更好的MAS：Windows 自动登录插件，支持账户配置、账户检测、状态查看与独立工具"
+readme = { file = "README.md", content-type = "text/markdown" }
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ruinaqaq" }]
+keywords = [
+  "auto-mas-plugin",
+  "auto-mas-id:autologon_tool",
+]
+dependencies = ["auto-mas-core>=5.10.0b1,<6"]
+
+[project.urls]
+Homepage = "https://github.com/Ruinaqaq/better-mas"
+Repository = "https://github.com/Ruinaqaq/better-mas"
+Issues = "https://github.com/Ruinaqaq/better-mas/issues"
+Changelog = "https://github.com/Ruinaqaq/better-mas/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["autologon_tool", "autologon_tool.*"]
+
+[tool.setuptools.package-data]
+autologon_tool = ["ui/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png"]

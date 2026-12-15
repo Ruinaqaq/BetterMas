@@ -1,0 +1,294 @@
+@scope (.mas-plugin-root[data-plugin-id='autologon_tool']) {
+  .autologon-settings-page {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    max-width: 920px;
+    margin: 0 auto;
+    padding-bottom: 8px;
+  }
+
+  .autologon-settings-page .ui-section-card--card {
+    margin-bottom: 0;
+    padding-bottom: 20px;
+  }
+
+  .autologon-status-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    margin-bottom: 20px;
+    padding: 12px 14px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .autologon-status-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .autologon-account-tag {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    margin-inline-end: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .autologon-account-tag-icon {
+    margin-inline-end: 4px;
+  }
+
+  .autologon-settings-form {
+    width: 100%;
+  }
+
+  .autologon-settings-form .ant-form-item {
+    margin-bottom: 18px;
+  }
+
+  .autologon-settings-form .ant-form-item:last-of-type {
+    margin-bottom: 0;
+  }
+
+  .autologon-field-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    color: var(--ant-color-text);
+  }
+
+  .autologon-help-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    color: var(--ant-color-text-tertiary);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      color 0.2s ease,
+      background 0.2s ease;
+  }
+
+  .autologon-help-trigger:hover,
+  .autologon-help-trigger:focus-visible {
+    color: var(--ant-color-primary);
+    background: var(--ant-color-fill-secondary);
+    outline: none;
+  }
+
+  .autologon-help-content {
+    max-width: 280px;
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+
+  .autologon-enable-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 2px 0 18px;
+    padding: 12px 14px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .autologon-enable-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .autologon-enable-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ant-color-text);
+    font-weight: 500;
+    line-height: 22px;
+  }
+
+  .autologon-form-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--ant-color-border-secondary);
+  }
+
+  .autologon-form-footer-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 32px;
+    min-width: 0;
+  }
+
+  .autologon-detected {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--ant-color-text-secondary);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .autologon-detected .anticon {
+    color: var(--ant-color-primary);
+  }
+
+  .autologon-fill-button {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+
+  .autologon-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .autologon-stat {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .autologon-stat-icon {
+    display: grid;
+    flex: 0 0 32px;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: var(--ant-color-primary-bg, var(--ant-color-fill-secondary));
+    color: var(--ant-color-primary);
+    font-size: 15px;
+  }
+
+  .autologon-stat-body {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .autologon-stat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    overflow: hidden;
+    color: var(--ant-color-text-secondary);
+    font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .autologon-stat-label .autologon-help-trigger {
+    width: 15px;
+    height: 15px;
+    font-size: 12px;
+  }
+
+  .autologon-stat-value {
+    overflow: hidden;
+    color: var(--ant-color-text);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .autologon-stat--warning .autologon-stat-icon {
+    background: var(--ant-color-warning-bg, var(--ant-color-fill-secondary));
+    color: var(--ant-color-warning);
+  }
+
+  .autologon-settings-alert {
+    margin-top: 12px;
+  }
+
+  .autologon-security-note {
+    margin-top: 12px;
+    border-radius: var(--ant-border-radius-lg);
+  }
+
+  .autologon-settings-loading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 240px;
+    color: var(--ant-color-text-secondary);
+  }
+
+  .autologon-settings-loading-text {
+    font-size: 13px;
+  }
+
+  @media (max-width: 720px) {
+    .autologon-stats {
+      grid-template-columns: 1fr;
+    }
+
+    .autologon-form-footer {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .autologon-form-footer > .ant-space {
+      width: 100%;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .autologon-status-banner {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .autologon-enable-row {
+      align-items: flex-start;
+    }
+
+    .autologon-enable-row .ant-switch {
+      margin-top: 2px;
+    }
+  }
+}
