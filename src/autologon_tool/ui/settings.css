@@ -32,6 +32,12 @@
     margin-inline-end: 0;
   }
 
+  .autologon-expand-button {
+    width: 24px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
   .autologon-status-banner {
     display: flex;
     align-items: center;

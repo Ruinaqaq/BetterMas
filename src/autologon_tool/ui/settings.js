@@ -260,19 +260,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               form.enabled = value
             },
           }),
-          h(
-            antd.Button,
-            {
-              size: 'small',
-              class: 'autologon-expand-button',
-              icon: h(expanded.value ? icons.UpOutlined : icons.DownOutlined),
-              'aria-expanded': expanded.value,
-              onClick: () => {
-                expanded.value = !expanded.value
-              },
+          h(antd.Button, {
+            size: 'small',
+            class: 'autologon-expand-button',
+            icon: h(expanded.value ? icons.DownOutlined : icons.RightOutlined),
+            title: t(expanded.value ? 'settings.collapse' : 'settings.expand'),
+            'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
+            'aria-expanded': expanded.value,
+            onClick: () => {
+              expanded.value = !expanded.value
             },
-            { default: () => t(expanded.value ? 'settings.collapse' : 'settings.expand') }
-          ),
+          }),
         ])
 
       const renderBody = () => {
