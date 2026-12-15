@@ -1,25 +1,8 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
-  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Transition } =
+  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition } =
         vue
 
-  const VERIFY_LEVELS = {
-    ok: 'ok',
-    mustChangePassword: 'warn',
-    restricted: 'warn',
-    cancelled: 'warn',
-    skipped: 'info',
-    noUser: 'info',
-    invalidPassword: 'error',
-    accountDisabled: 'error',
-    accountLocked: 'error',
-    passwordExpired: 'error',
-    accountExpired: 'error',
-    logonTypeDenied: 'error',
-    invalidUser: 'error',
-    noSecret: 'error',
-    unknown: 'error',
-  }
 
   // 安全提示告示的关闭记录：保存关闭时的插件版本。
   // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
@@ -55,6 +38,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const verify = reactive({
         loading: false,
       })
+      const verifyToast = reactive({
+        visible: false,
+        tone: 'ok',
+        message: '',
+      })
+      let verifyToastTimer = null
+      const VERIFY_TOAST_MS = 2600
       const form = reactive({
         userName: '',
         domain: '',
@@ -161,6 +151,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      function showVerifyToast(tone, message) {
+        if (verifyToastTimer) clearTimeout(verifyToastTimer)
+        verifyToast.tone = tone
+        verifyToast.message = message
+        verifyToast.visible = true
+        verifyToastTimer = window.setTimeout(() => {
+          verifyToast.visible = false
+          verifyToastTimer = null
+        }, VERIFY_TOAST_MS)
+      }
+
       async function runVerify() {
         if (verify.loading) return
         verify.loading = true
@@ -171,25 +172,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             password: form.password,
           })
           if (!result.ok || result.data?.code !== 200) {
-            throw new Error(result.data?.message || t('settings.verify.failed'))
+            throw new Error(result.data?.message || t('settings.verify.fail'))
           }
           const data = result.data.data || {}
           const credential = data.credential || {}
-          const state = String(credential.status || 'unknown')
-          let code = 0
-          try {
-            code = Number(credential.win32Error || 0)
-          } catch {
-            code = 0
-          }
-          const level = VERIFY_LEVELS[state] || 'warn'
-          const message = t(`settings.verify.${state}`, { code })
-          if (level === 'ok') panel.notify('success', message)
-          else if (level === 'error') panel.notify('error', message)
-          else panel.notify('warning', message)
-        } catch (exception) {
-          const message = String(exception?.message || exception || t('settings.verify.failed'))
-          panel.notify('error', message)
+          const passed = String(credential.status || 'unknown') === 'ok'
+          showVerifyToast(
+            passed ? 'ok' : 'fail',
+            t(passed ? 'settings.verify.pass' : 'settings.verify.fail')
+          )
+        } catch {
+          showVerifyToast('fail', t('settings.verify.fail'))
         } finally {
           verify.loading = false
         }
@@ -319,6 +312,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       onBeforeUnmount(() => {
         document.removeEventListener('click', onDocumentClick, true)
         if (shakeTimer) clearTimeout(shakeTimer)
+        if (verifyToastTimer) clearTimeout(verifyToastTimer)
       })
 
       const help = (titleKey, contentKey) =>
@@ -583,6 +577,39 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ])
         }
 
+        const verifyToastNode = h(Teleport, { to: 'body' }, [
+          h(Transition, { name: 'autologon-toast' }, {
+            default: () =>
+              verifyToast.visible
+                ? h(
+                    'div',
+                    {
+                      class: [
+                        'autologon-verify-toast',
+                        `autologon-verify-toast--${verifyToast.tone}`,
+                      ],
+                      role: 'status',
+                      'aria-live': 'polite',
+                    },
+                    [
+                      h(
+                        'span',
+                        { class: 'autologon-verify-toast-icon' },
+                        h(
+                          icons[
+                            verifyToast.tone === 'ok'
+                              ? 'CheckCircleFilled'
+                              : 'CloseCircleFilled'
+                          ]
+                        )
+                      ),
+                      h('span', { class: 'autologon-verify-toast-text' }, verifyToast.message),
+                    ]
+                  )
+                : null,
+          }),
+        ])
+
         return h('div', { class: 'autologon-settings-page', onClick: onPageClick }, [
           h(
             ui.SectionCard,
@@ -616,6 +643,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 ),
             }
           ),
+          verifyToastNode,
         ])
       }
     },
