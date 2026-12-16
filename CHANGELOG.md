@@ -17,6 +17,7 @@
 
 ### Changed
 
+- PyPI 项目名改为 `BetterMas`（`pip install BetterMas`）；导入包与插件 ID 仍为 `autologon_tool`。
 - 移除多账户档案功能与界面（`Profiles` 配置分组、`/profiles/save`、`/profiles/delete` 与设置页档案区）。
 - 移除登录校验界面与检查项，仅保留密码校验能力（新增 `POST /verify`，提权助手改为 `verify` 动作）。
 - 更换账户且未输入密码时仍直接拒绝应用，避免把上一个账户的 LSA 密钥沿用到新账户。

@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "auto-mas-autologon-tool"
+name = "BetterMas"
 version = "0.3.0"
 description = "更好的MAS：Windows 自动登录插件，支持账户配置、账户检测、状态查看与独立工具"
 readme = { file = "README.md", content-type = "text/markdown" }
