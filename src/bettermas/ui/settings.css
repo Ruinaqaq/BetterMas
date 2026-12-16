@@ -1,4 +1,4 @@
-@keyframes autologon-save-shake {
+@keyframes bettermas-save-shake {
   0%,
   100% {
     transform: translateX(0);
@@ -21,7 +21,7 @@
 }
 
 /* 校验结果胶囊弹窗：连续曲率胶囊外形，白色底，置于窗口顶部偏下居中 */
-.autologon-verify-toast {
+.bettermas-verify-toast {
   position: fixed;
   top: 48px;
   left: 50%;
@@ -53,7 +53,7 @@
   will-change: transform, opacity;
 }
 
-.autologon-verify-toast-icon {
+.bettermas-verify-toast-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -62,19 +62,19 @@
   line-height: 1;
 }
 
-.autologon-verify-toast--ok .autologon-verify-toast-icon {
+.bettermas-verify-toast--ok .bettermas-verify-toast-icon {
   color: #22c55e;
   filter: drop-shadow(0 0 5px rgba(34, 197, 94, 0.28));
 }
 
-.autologon-verify-toast-text {
+.bettermas-verify-toast-text {
   line-height: 1.45;
   white-space: normal;
   word-break: break-word;
 }
 
 /* 未通过：红底白字，只显示未通过原因 */
-.autologon-verify-toast--fail {
+.bettermas-verify-toast--fail {
   border-color: rgba(255, 255, 255, 0.14);
   color: #fff;
   background: #e5484d;
@@ -84,43 +84,43 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
-.autologon-verify-toast--fail .autologon-verify-toast-icon {
+.bettermas-verify-toast--fail .bettermas-verify-toast-icon {
   color: #fff;
 }
 
-.autologon-toast-enter-active,
-.autologon-toast-leave-active {
+.bettermas-toast-enter-active,
+.bettermas-toast-leave-active {
   transition:
     opacity 0.22s ease,
     transform 0.32s cubic-bezier(0.22, 1.28, 0.36, 1);
 }
 
-.autologon-toast-enter-from {
+.bettermas-toast-enter-from {
   opacity: 0;
   transform: translate(-50%, -14px) scale(0.82);
 }
 
-.autologon-toast-leave-to {
+.bettermas-toast-leave-to {
   opacity: 0;
   transform: translate(-50%, -8px) scale(0.92);
 }
 
 /* 设置页标题区：隐藏默认副标题文本，仅在「更好的MAS」右下角显示版本角标 */
-.page-header-heading.autologon-header-decorated {
+.page-header-heading.bettermas-header-decorated {
   position: relative;
 }
 
 /* 设置页右上角刷新按钮：与页面标题齐平 */
-.app-page-header .autologon-header-refresh.ant-btn {
+.app-page-header .bettermas-header-refresh.ant-btn {
   flex: 0 0 auto;
   margin-left: auto;
   align-self: center;
 }
 
-.page-header-subtitle.autologon-version-badge {
+.page-header-subtitle.bettermas-version-badge {
   position: absolute;
-  top: var(--autologon-badge-top, 20px);
-  left: var(--autologon-badge-left, 0px);
+  top: var(--bettermas-badge-top, 20px);
+  left: var(--bettermas-badge-left, 0px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -141,8 +141,8 @@
   user-select: none;
 }
 
-.page-header-subtitle.autologon-version-badge::after {
-  content: "v" attr(data-autologon-version);
+.page-header-subtitle.bettermas-version-badge::after {
+  content: "v" attr(data-bettermas-version);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -155,8 +155,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-@scope (.mas-plugin-root[data-plugin-id='autologon_tool']) {
-  .autologon-settings-page {
+@scope (.mas-plugin-root[data-plugin-id='bettermas']) {
+  .bettermas-settings-page {
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -165,25 +165,25 @@
     padding-bottom: 8px;
   }
 
-  .autologon-settings-page .ui-section-card--card {
+  .bettermas-settings-page .ui-section-card--card {
     margin-bottom: 0;
   }
 
   /* 卡片头部整行都可点击展开 / 收起 */
-  .autologon-settings-card .section-header {
+  .bettermas-settings-card .section-header {
     cursor: pointer;
     user-select: none;
   }
 
   /* 卡片标题：标题文字 + 启用开关说明气泡 */
-  .autologon-card-title {
+  .bettermas-card-title {
     display: inline-flex;
     align-items: center;
     gap: 6px;
   }
 
   /* 卡片头部右侧：启用开关 + 展开按钮 */
-  .autologon-header-actions {
+  .bettermas-header-actions {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -191,21 +191,21 @@
     gap: 8px 10px;
   }
 
-  .autologon-unsaved-tag {
+  .bettermas-unsaved-tag {
     margin-inline-end: 0;
   }
 
   /* 触发未保存离开提示时：保存按钮变红并左右摇晃提醒 */
-  .autologon-save-button--shake {
-    animation: autologon-save-shake 0.65s ease-in-out;
+  .bettermas-save-button--shake {
+    animation: bettermas-save-shake 0.65s ease-in-out;
   }
 
   /* 展开按钮：无边框、无悬停底色；整个气泡区域都可点击 */
-  .autologon-settings-page .autologon-expand-button.ant-btn,
-  .autologon-settings-page .autologon-expand-button.ant-btn:hover,
-  .autologon-settings-page .autologon-expand-button.ant-btn:focus,
-  .autologon-settings-page .autologon-expand-button.ant-btn:focus-visible,
-  .autologon-settings-page .autologon-expand-button.ant-btn:active {
+  .bettermas-settings-page .bettermas-expand-button.ant-btn,
+  .bettermas-settings-page .bettermas-expand-button.ant-btn:hover,
+  .bettermas-settings-page .bettermas-expand-button.ant-btn:focus,
+  .bettermas-settings-page .bettermas-expand-button.ant-btn:focus-visible,
+  .bettermas-settings-page .bettermas-expand-button.ant-btn:active {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -222,12 +222,12 @@
     outline: none;
   }
 
-  .autologon-expand-button.ant-btn .anticon {
+  .bettermas-expand-button.ant-btn .anticon {
     pointer-events: none;
   }
 
   /* 展开内容的高度 / 透明度过渡 */
-  .autologon-expand-content {
+  .bettermas-expand-content {
     overflow: hidden;
     transition:
       height 0.26s cubic-bezier(0.4, 0, 0.2, 1),
@@ -235,7 +235,7 @@
   }
 
   /* 顶部状态条 */
-  .autologon-status-banner {
+  .bettermas-status-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -248,7 +248,7 @@
     background: var(--ant-color-fill-quaternary);
   }
 
-  .autologon-status-main {
+  .bettermas-status-main {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -256,7 +256,7 @@
     min-width: 0;
   }
 
-  .autologon-status-actions {
+  .bettermas-status-actions {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -264,7 +264,7 @@
     min-width: 0;
   }
 
-  .autologon-account-tag {
+  .bettermas-account-tag {
     display: inline-flex;
     align-items: center;
     max-width: 100%;
@@ -275,12 +275,12 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .autologon-account-tag-icon {
+  .bettermas-account-tag-icon {
     margin-inline-end: 4px;
   }
 
   /* 表单区块：横向标签布局（标签在左、控件在右） */
-  .autologon-form-panel {
+  .bettermas-form-panel {
     padding: 16px 18px;
     border: 1px solid var(--ant-color-border-secondary);
     border-radius: var(--ant-border-radius-lg);
@@ -288,13 +288,13 @@
     box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
   }
 
-  .autologon-fields {
+  .bettermas-fields {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 16px;
   }
 
-  .autologon-field {
+  .bettermas-field {
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -302,7 +302,7 @@
     min-width: 0;
   }
 
-  .autologon-field-label {
+  .bettermas-field-label {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -314,14 +314,14 @@
     white-space: nowrap;
   }
 
-  .autologon-field-control {
+  .bettermas-field-control {
     width: 100%;
     min-width: 0;
   }
 
   /* 用户名 / 域名 / 密码输入框统一尺寸与内边距 */
-  .autologon-field-control > .ant-input,
-  .autologon-field-control > .ant-input-affix-wrapper {
+  .bettermas-field-control > .ant-input,
+  .bettermas-field-control > .ant-input-affix-wrapper {
     box-sizing: border-box;
     width: 100%;
     max-width: 100%;
@@ -332,16 +332,16 @@
     padding-bottom: 0;
   }
 
-  .autologon-field-control > .ant-input {
+  .bettermas-field-control > .ant-input {
     line-height: 30px;
   }
 
-  .autologon-field-control > .ant-input-affix-wrapper {
+  .bettermas-field-control > .ant-input-affix-wrapper {
     display: inline-flex;
     align-items: center;
   }
 
-  .autologon-field-control > .ant-input-affix-wrapper > .ant-input {
+  .bettermas-field-control > .ant-input-affix-wrapper > .ant-input {
     flex: 1 1 auto;
     width: auto;
     min-width: 0;
@@ -354,13 +354,13 @@
     line-height: 30px;
   }
 
-  .autologon-field-control > .ant-input-affix-wrapper .ant-input-suffix {
+  .bettermas-field-control > .ant-input-affix-wrapper .ant-input-suffix {
     display: inline-flex;
     align-items: center;
     flex: 0 0 auto;
   }
 
-  .autologon-help-trigger {
+  .bettermas-help-trigger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -376,26 +376,26 @@
       background 0.2s ease;
   }
 
-  .autologon-help-trigger:hover,
-  .autologon-help-trigger:focus-visible {
+  .bettermas-help-trigger:hover,
+  .bettermas-help-trigger:focus-visible {
     color: var(--ant-color-primary);
     background: var(--ant-color-fill-secondary);
     outline: none;
   }
 
-  .autologon-help-content {
+  .bettermas-help-content {
     max-width: 280px;
     color: var(--ant-color-text-secondary);
     font-size: 13px;
     line-height: 1.65;
   }
 
-  .autologon-verify-button {
+  .bettermas-verify-button {
     flex: 0 0 auto;
   }
 
   /* 底部操作栏：无背景容器，左侧当前账户，右侧保存 */
-  .autologon-action-bar {
+  .bettermas-action-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -404,7 +404,7 @@
     margin-top: 12px;
   }
 
-  .autologon-form-footer-left {
+  .bettermas-form-footer-left {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -412,7 +412,7 @@
     min-width: 0;
   }
 
-  .autologon-detected {
+  .bettermas-detected {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -424,28 +424,28 @@
     text-overflow: ellipsis;
   }
 
-  .autologon-detected .anticon {
+  .bettermas-detected .anticon {
     color: var(--ant-color-primary);
   }
 
-  .autologon-fill-button {
+  .bettermas-fill-button {
     padding-inline: 4px;
     font-size: 12px;
   }
 
-  .autologon-settings-alert {
+  .bettermas-settings-alert {
     margin-top: 12px;
     border-radius: var(--ant-border-radius-lg);
   }
 
-  .autologon-security-note {
+  .bettermas-security-note {
     margin-top: 12px;
     padding-right: 10px;
     border-radius: var(--ant-border-radius-lg);
     font-size: 13px;
   }
 
-  .autologon-security-note .autologon-note-dismiss.ant-btn {
+  .bettermas-security-note .bettermas-note-dismiss.ant-btn {
     flex: none;
     width: 24px;
     min-width: 24px;
@@ -457,13 +457,13 @@
     transition: color .18s ease, background-color .18s ease;
   }
 
-  .autologon-security-note .autologon-note-dismiss.ant-btn:hover,
-  .autologon-security-note .autologon-note-dismiss.ant-btn:focus-visible {
+  .bettermas-security-note .bettermas-note-dismiss.ant-btn:hover,
+  .bettermas-security-note .bettermas-note-dismiss.ant-btn:focus-visible {
     color: var(--ant-color-text);
     background: var(--ant-color-fill-tertiary);
   }
 
-  .autologon-settings-loading {
+  .bettermas-settings-loading {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -473,24 +473,24 @@
     color: var(--ant-color-text-secondary);
   }
 
-  .autologon-settings-loading-text {
+  .bettermas-settings-loading-text {
     font-size: 13px;
   }
 
   @media (max-width: 720px) {
-    .autologon-fields {
+    .bettermas-fields {
       grid-template-columns: 1fr;
       gap: 14px;
     }
 
-    .autologon-action-bar {
+    .bettermas-action-bar {
       align-items: flex-start;
       flex-direction: column;
     }
   }
 
   @media (max-width: 560px) {
-    .autologon-status-banner {
+    .bettermas-status-banner {
       align-items: flex-start;
       flex-direction: column;
     }

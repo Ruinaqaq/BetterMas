@@ -4,7 +4,7 @@
 - 密码不写入插件配置、日志或前端状态；设置页提交后只写入本机 LSA。
 - 应用设置需要管理员权限：由内置 helper 通过 UAC 提权执行，密码放在临时 JSON
   文件中而不是命令行；helper 完成后立即删除临时目录。
-- 保留随包 AutoLogon.exe 作为独立设置工具，便于排障和离线使用。
+- 保留随包 BetterMas.exe 作为独立设置工具，便于排障和离线使用。
 """
 
 from __future__ import annotations
@@ -194,16 +194,16 @@ def _read_winlogon() -> tuple[dict[str, Any], str | None]:
 
 
 def _exe_path() -> Path | None:
-    """优先使用包内附带的 AutoLogon.exe，便于随插件一起分发。"""
+    """优先使用包内附带的 BetterMas.exe，便于随插件一起分发。"""
     try:
         from importlib.resources import files
 
-        candidate = Path(str(files("autologon_tool").joinpath("bin/AutoLogon.exe")))
+        candidate = Path(str(files("bettermas").joinpath("bin/BetterMas.exe")))
         if candidate.is_file():
             return candidate
     except Exception:
         pass
-    candidate = Path(__file__).resolve().parent / "bin" / "AutoLogon.exe"
+    candidate = Path(__file__).resolve().parent / "bin" / "BetterMas.exe"
     return candidate if candidate.is_file() else None
 
 
@@ -248,7 +248,7 @@ def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
     if pythonw.is_file():
         python = pythonw
 
-    temp_dir = Path(tempfile.mkdtemp(prefix="autologon_tool_"))
+    temp_dir = Path(tempfile.mkdtemp(prefix="bettermas_"))
     _grant_temp_dir_access(temp_dir)
     payload_path = temp_dir / "payload.json"
     result_path = temp_dir / "result.json"
@@ -393,7 +393,7 @@ async def _read_json_object(request: Any) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
-def _verify_settings_request(request: Any, plugin: "AutologonToolPlugin") -> bool:
+def _verify_settings_request(request: Any, plugin: "BetterMasPlugin") -> bool:
     """校验写请求来自当前插件的 settings 页面，避免任意本地进程改系统自动登录。"""
     from auto_mas_core import Plugin as HostPlugin
 
@@ -420,7 +420,7 @@ class SettingHintFields(ConfigGroup):
     )
 
 
-class AutologonConfig(PluginConfig):
+class BetterMasConfig(PluginConfig):
     """插件自有配置：只保留设置入口提示，账户密码仍写入 Windows LSA。"""
 
     Status: SettingHintFields = Field(
@@ -429,13 +429,13 @@ class AutologonConfig(PluginConfig):
     )
 
 
-AutologonConfig.model_rebuild()
+BetterMasConfig.model_rebuild()
 
 
-class AutologonToolPlugin(BasePlugin):
+class BetterMasPlugin(BasePlugin):
     """AUTO-MAS 工具页 + 设置页插件：状态面板、账户设置、密码校验与独立设置工具。"""
 
-    config_class = AutologonConfig
+    config_class = BetterMasConfig
 
     @plugin_route("/status")
     async def status(self) -> dict[str, Any]:
@@ -541,13 +541,13 @@ class AutologonToolPlugin(BasePlugin):
 
     @plugin_route("/open", methods=["POST"])
     async def open_tool(self) -> dict[str, Any]:
-        """以管理员权限打开随包附带的 AutoLogon.exe。"""
+        """以管理员权限打开随包附带的 BetterMas.exe。"""
         exe = _exe_path()
         if exe is None:
             return {
                 "code": 404,
                 "status": "error",
-                "message": "未找到 AutoLogon.exe，请重新安装插件",
+                "message": "未找到 BetterMas.exe，请重新安装插件",
             }
         result = _shell32.ShellExecuteW(
             None, "runas", str(exe), None, str(exe.parent), 1
@@ -567,4 +567,4 @@ class AutologonToolPlugin(BasePlugin):
         }
 
 
-__all__ = ["AutologonToolPlugin"]
+__all__ = ["BetterMasPlugin"]

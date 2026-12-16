@@ -9,7 +9,7 @@
 - **插件中心 → 已安装 → 插件设置**：填写用户名、域、密码，启用或停用自动登录。
 - **紧凑卡片**：卡片标题为「Windows自动登录」，启用开关（无文字标签，说明气泡在标题旁）和展开箭头按钮放在标题右侧，其余内容默认收起：未展开时是右箭头，展开后是下箭头。
 - **密码校验**：顶部状态条右侧的「校验」按钮会校验表单里输入的密码；密码留空时校验当前已保存的密码，只读不改设置，结果以顶部居中的胶囊弹窗提示：通过时白底显示「校验通过」，未通过时红底显示具体原因（如「密码不正确」「账户已被锁定」），两者停留时间相同。
-- **左侧工具页**：查看当前自动登录状态，或打开随包附带的独立 `AutoLogon.exe` 设置工具。
+- **左侧工具页**：查看当前自动登录状态，或打开随包附带的独立 `BetterMas.exe` 设置工具。
 - **当前账户检测**：自动读取当前 Windows 登录账户，一键填入用户名和域。
 - **三语界面**：简体中文、English、日本語。
 
@@ -50,7 +50,7 @@
 
 ### 为什么插件里有一个 `config_class`
 
-`AutologonConfig` 只声明了一个 **只读提示字段**（保证设置入口可见）。真正的账户和密码仍然由自定义设置面板处理，不写入插件配置。
+`BetterMasConfig` 只声明了一个 **只读提示字段**（保证设置入口可见）。真正的账户和密码仍然由自定义设置面板处理，不写入插件配置。
 
 ## 安全设计
 
@@ -65,20 +65,20 @@
 AUTO-MAS 的**本地源码插件**目录是：
 
 ```text
-D:\程序\AUTO-MAS\repo-b533ddeb\plugins\autologon_tool\
+D:\程序\AUTO-MAS\repo-b533ddeb\plugins\bettermas\
 ```
 
-把本仓库的 `src\autologon_tool` 内容放进去后，目录应为：
+把本仓库的 `src\bettermas` 内容放进去后，目录应为：
 
 ```text
-autologon_tool\
+bettermas\
 ├── pyproject.toml
 └── src\
-    └── autologon_tool\
+    └── bettermas\
         ├── __init__.py
         ├── plugin.py
         ├── apply_helper.py
-        ├── bin\AutoLogon.exe
+        ├── bin\BetterMas.exe
         ├── i18n\*.json
         └── ui\
             ├── manifest.json
@@ -105,13 +105,13 @@ $uv = 'D:\程序\AUTO-MAS\runtime\tools\uv\0.12.3\uv.exe'
 
 构建后检查 `dist\bettermas-<版本>-py3-none-any.whl`，确认包含：
 
-- `autologon_tool/ui/manifest.json`
-- `autologon_tool/ui/overview.js`、`overview.css`
-- `autologon_tool/ui/settings.js`、`settings.css`
-- `autologon_tool/apply_helper.py`
-- `autologon_tool/i18n/zh-CN.json`、`en-US.json`、`ja-JP.json`
-- `autologon_tool/bin/AutoLogon.exe`
-- 元数据 `Keywords` 含 `auto-mas-plugin` 和 `auto-mas-id:autologon_tool`
+- `bettermas/ui/manifest.json`
+- `bettermas/ui/overview.js`、`overview.css`
+- `bettermas/ui/settings.js`、`settings.css`
+- `bettermas/apply_helper.py`
+- `bettermas/i18n/zh-CN.json`、`en-US.json`、`ja-JP.json`
+- `bettermas/bin/BetterMas.exe`
+- 元数据 `Keywords` 含 `auto-mas-plugin` 和 `auto-mas-id:bettermas`
 
 ## 发布到 PyPI（第三方/个人插件）
 
@@ -142,21 +142,21 @@ $uv = 'D:\程序\AUTO-MAS\runtime\tools\uv\0.12.3\uv.exe'
 ## 发布前检查清单
 
 - [ ] `PLUGIN_API_VERSION = "6"`，且 `PLUGIN` 继承 `BasePlugin`。
-- [ ] `keywords` 含 `auto-mas-plugin` 和唯一的 `auto-mas-id:autologon_tool`。
+- [ ] `keywords` 含 `auto-mas-plugin` 和唯一的 `auto-mas-id:bettermas`。
 - [ ] `ui/manifest.json` 的 `pages` 同时包含 `overview` 和 `settings`，`panelApi` 为 `2`。
 - [ ] `bindings` 同时包含 `{"surface":"tools","page":"overview"}` 和 `{"surface":"settings","page":"settings"}`。
 - [ ] `config_class` 存在且至少有一个可见分组（本插件用只读提示保证设置入口）。
 - [ ] wheel 包含 `ui/*`、`i18n/*.json`、`apply_helper.py`、`bin/*.exe`。
-- [ ] 样式全部包在 `@scope (.mas-plugin-root[data-plugin-id='autologon_tool'])` 内，没有 `:root`、`body`、`*` 或裸元素选择器。
+- [ ] 样式全部包在 `@scope (.mas-plugin-root[data-plugin-id='bettermas'])` 内，没有 `:root`、`body`、`*` 或裸元素选择器。
 - [ ] 三个语言文件都有同一组 key，界面无裸 i18n key。
 - [ ] `CHANGELOG.md` 使用 `## [版本] - 日期` 格式，`[project.urls]` 有公开 `Changelog` 链接。
 - [ ] 在 Windows 10/11 上实测：插件中心出现「插件设置」，设置页能读取状态，保存会弹 UAC，密码只写入 LSA。
 
 ## 可扩展方向
 
-- 把独立 `AutoLogon.exe` 作为离线排障入口保留，主路径走插件设置页。
+- 把独立 `BetterMas.exe` 作为离线排障入口保留，主路径走插件设置页。
 - 需要多语言时，在 `i18n/*.json` 增加 key，页面用 `panel.t('settings.xxx')` 读取。
 
 ## 许可
 
-插件代码使用 MIT License。`AutoLogon.exe` 为同一作者的实现，随插件一起分发；AUTO-MAS 宿主本身使用 AGPL-3.0-or-later，插件通过 `auto-mas-core` 与其交互。
+插件代码使用 MIT License。`BetterMas.exe` 为同一作者的实现，随插件一起分发；AUTO-MAS 宿主本身使用 AGPL-3.0-or-later，插件通过 `auto-mas-core` 与其交互。

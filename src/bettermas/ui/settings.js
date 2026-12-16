@@ -6,7 +6,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
   // 安全提示告示的关闭记录：保存关闭时的插件版本。
   // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
-  const NOTICE_STORAGE_KEY = 'autologon_tool.permissionHintDismissed'
+  const NOTICE_STORAGE_KEY = 'bettermas.permissionHintDismissed'
 
   function readDismissedVersion() {
     try {
@@ -22,7 +22,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   }
 
   return defineComponent({
-    name: 'AutologonToolSettings',
+    name: 'BetterMasSettings',
     props: {
       panel: { type: Object, required: true },
     },
@@ -74,7 +74,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         domain: '',
         enabled: true,
       })
-      // 设置页标题区：隐藏宿主默认的「autologon_tool · 版本」副标题，把版本号做成标题右下角角标。
+      // 设置页标题区：隐藏宿主默认的「bettermas · 版本」副标题，把版本号做成标题右下角角标。
       let headerHeading = null
       let headerSubtitle = null
       let headerObserver = null
@@ -85,15 +85,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           headerObserver = null
         }
         if (headerSubtitle) {
-          headerSubtitle.classList.remove('autologon-version-badge')
-          delete headerSubtitle.dataset.autologonVersion
-          headerSubtitle.style.removeProperty('--autologon-badge-left')
-          headerSubtitle.style.removeProperty('--autologon-badge-top')
+          headerSubtitle.classList.remove('bettermas-version-badge')
+          delete headerSubtitle.dataset.bettermasVersion
+          headerSubtitle.style.removeProperty('--bettermas-badge-left')
+          headerSubtitle.style.removeProperty('--bettermas-badge-top')
           headerSubtitle.removeAttribute('aria-label')
           headerSubtitle = null
         }
         if (headerHeading) {
-          headerHeading.classList.remove('autologon-header-decorated')
+          headerHeading.classList.remove('bettermas-header-decorated')
           headerHeading = null
         }
       }
@@ -104,7 +104,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const subtitle = heading.querySelector('.page-header-subtitle')
         const title = heading.querySelector('.app-page-title')
         if (!subtitle || !title) return
-        const match = /^autologon_tool\s*[·•]\s*(.+)$/.exec((subtitle.textContent || '').trim())
+        const match = /^bettermas\s*[·•]\s*(.+)$/.exec((subtitle.textContent || '').trim())
         if (!match) return
         const version = match[1].trim()
         const headingRect = heading.getBoundingClientRect()
@@ -116,12 +116,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         // 紧挨标题文字右侧，并保持在同一行内（与标题行底部对齐）。
         const left = Math.max(0, titleRect.right - headingRect.left + 6)
         const top = Math.max(0, titleRect.bottom - headingRect.top - 20)
-        subtitle.dataset.autologonVersion = version
+        subtitle.dataset.bettermasVersion = version
         subtitle.setAttribute('aria-label', `版本 ${version}`)
-        subtitle.style.setProperty('--autologon-badge-left', `${Math.round(left)}px`)
-        subtitle.style.setProperty('--autologon-badge-top', `${Math.round(top)}px`)
-        subtitle.classList.add('autologon-version-badge')
-        heading.classList.add('autologon-header-decorated')
+        subtitle.style.setProperty('--bettermas-badge-left', `${Math.round(left)}px`)
+        subtitle.style.setProperty('--bettermas-badge-top', `${Math.round(top)}px`)
+        subtitle.classList.add('bettermas-version-badge')
+        heading.classList.add('bettermas-header-decorated')
         if (!headerObserver) {
           headerObserver = new MutationObserver(() => {
             if (document.querySelector('.page-header-heading') === heading) {
@@ -399,7 +399,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!target.closest('.section-header')) return
         if (
           target.closest(
-            '.ant-switch, .autologon-help-trigger, button, a, input, textarea, select, .ant-popover'
+            '.ant-switch, .bettermas-help-trigger, button, a, input, textarea, select, .ant-popover'
           )
         ) {
           return
@@ -426,7 +426,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           antd.Popover,
           {
             title: t(titleKey),
-            content: h('div', { class: 'autologon-help-content' }, t(contentKey)),
+            content: h('div', { class: 'bettermas-help-content' }, t(contentKey)),
             trigger: 'click',
             placement: 'topLeft',
           },
@@ -435,7 +435,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               h(
                 'span',
                 {
-                  class: 'autologon-help-trigger',
+                  class: 'bettermas-help-trigger',
                   role: 'button',
                   tabindex: 0,
                   'aria-label': t('settings.help'),
@@ -452,18 +452,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
 
       const label = (textKey, helpTitleKey, helpContentKey) =>
-        h('span', { class: 'autologon-field-label' }, [
+        h('span', { class: 'bettermas-field-label' }, [
           h('span', {}, t(textKey)),
           helpTitleKey && helpContentKey ? help(helpTitleKey, helpContentKey) : null,
         ])
 
 
       const headerActions = () =>
-        h('div', { class: 'autologon-header-actions' }, [
+        h('div', { class: 'bettermas-header-actions' }, [
           pendingEnable.value
             ? h(
                 antd.Tag,
-                { color: 'orange', bordered: false, class: 'autologon-unsaved-tag' },
+                { color: 'orange', bordered: false, class: 'bettermas-unsaved-tag' },
                 { default: () => t('settings.unsaved') }
               )
             : null,
@@ -477,7 +477,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }),
           h(antd.Button, {
             size: 'small',
-            class: 'autologon-expand-button',
+            class: 'bettermas-expand-button',
             icon: h(expanded.value ? icons.DownOutlined : icons.RightOutlined),
             title: t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
@@ -493,7 +493,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           antd.Button,
           {
             size: 'small',
-            class: 'autologon-verify-button',
+            class: 'bettermas-verify-button',
             icon: h(icons.SafetyCertificateOutlined),
             loading: verify.loading,
             disabled: saving.value || loading.value,
@@ -503,17 +503,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           { default: () => t('settings.verify.button') }
         )
 
-        const statusBanner = h('div', { class: 'autologon-status-banner' }, [
-          h('div', { class: 'autologon-status-main' }, [
+        const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
             h(ui.StatusChip, { tone: statusTone.value }, { default: () => statusText.value }),
           ]),
-          h('div', { class: 'autologon-status-actions' }, [
+          h('div', { class: 'bettermas-status-actions' }, [
             h(
               antd.Tag,
-              { color: 'blue', bordered: false, class: 'autologon-account-tag' },
+              { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
               {
                 default: () => [
-                  h(icons.UserOutlined, { class: 'autologon-account-tag-icon' }),
+                  h(icons.UserOutlined, { class: 'bettermas-account-tag-icon' }),
                   h('span', {}, detectedAccount.value || t('settings.empty')),
                 ],
               }
@@ -552,28 +552,28 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
 
         // 表单区块：用户名 / 域名 / 密码三栏横排。
-        const formPanel = h('div', { class: 'autologon-form-panel' }, [
-          h('div', { class: 'autologon-fields' }, [
-            h('div', { class: 'autologon-field' }, [
+        const formPanel = h('div', { class: 'bettermas-form-panel' }, [
+          h('div', { class: 'bettermas-fields' }, [
+            h('div', { class: 'bettermas-field' }, [
               label('settings.user', 'settings.user', 'settings.helpUser'),
-              h('div', { class: 'autologon-field-control' }, userNameInput),
+              h('div', { class: 'bettermas-field-control' }, userNameInput),
             ]),
-            h('div', { class: 'autologon-field' }, [
+            h('div', { class: 'bettermas-field' }, [
               label('settings.domain', 'settings.domain', 'settings.helpDomain'),
-              h('div', { class: 'autologon-field-control' }, domainInput),
+              h('div', { class: 'bettermas-field-control' }, domainInput),
             ]),
-            h('div', { class: 'autologon-field' }, [
+            h('div', { class: 'bettermas-field' }, [
               label('settings.password', 'settings.password', 'settings.helpPassword'),
-              h('div', { class: 'autologon-field-control' }, passwordInput),
+              h('div', { class: 'bettermas-field-control' }, passwordInput),
             ]),
           ]),
         ])
 
         // 底部操作栏：无背景容器，左侧当前账户信息，右侧保存。
-        const actionBar = h('div', { class: 'autologon-action-bar' }, [
-          h('div', { class: 'autologon-form-footer-left' }, [
+        const actionBar = h('div', { class: 'bettermas-action-bar' }, [
+          h('div', { class: 'bettermas-form-footer-left' }, [
             detectedAccount.value
-              ? h('span', { class: 'autologon-detected' }, [
+              ? h('span', { class: 'bettermas-detected' }, [
                   h(icons.UserOutlined),
                   h('span', {}, `${t('settings.detectedAccount')}: ${detectedAccount.value}`),
                 ])
@@ -584,7 +584,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   {
                     type: 'link',
                     size: 'small',
-                    class: 'autologon-fill-button',
+                    class: 'bettermas-fill-button',
                     onClick: fillCurrentAccount,
                   },
                   { default: () => t('settings.useCurrentAccount') }
@@ -599,8 +599,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               loading: saving.value,
               icon: h(icons.SaveOutlined),
               class: [
-                'autologon-save-button',
-                shaking.value ? 'autologon-save-button--shake' : null,
+                'bettermas-save-button',
+                shaking.value ? 'bettermas-save-button--shake' : null,
               ],
               onClick: () => void save(),
             },
@@ -613,7 +613,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ? h(antd.Alert, {
                 type: 'warning',
                 showIcon: true,
-                class: 'autologon-settings-alert',
+                class: 'bettermas-settings-alert',
                 message: t('settings.legacyWarning'),
               })
             : null,
@@ -621,7 +621,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ? h(antd.Alert, {
                 type: 'error',
                 showIcon: true,
-                class: 'autologon-settings-alert',
+                class: 'bettermas-settings-alert',
                 message: error.value,
                 action: h(
                   antd.Button,
@@ -637,7 +637,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 {
                   type: 'info',
                   showIcon: true,
-                  class: 'autologon-security-note',
+                  class: 'bettermas-security-note',
                   message: t('settings.permissionHint'),
                 },
                 {
@@ -645,7 +645,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     h(antd.Button, {
                       type: 'text',
                       size: 'small',
-                      class: 'autologon-note-dismiss',
+                      class: 'bettermas-note-dismiss',
                       icon: h(icons.CloseOutlined),
                       title: t('settings.permissionHintDismiss'),
                       'aria-label': t('settings.permissionHintDismiss'),
@@ -660,22 +660,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       return () => {
         if (loading.value && !status.value) {
-          return h('div', { class: 'autologon-settings-loading' }, [
+          return h('div', { class: 'bettermas-settings-loading' }, [
             h(antd.Spin, { size: 'small' }),
-            h('span', { class: 'autologon-settings-loading-text' }, t('settings.loading')),
+            h('span', { class: 'bettermas-settings-loading-text' }, t('settings.loading')),
           ])
         }
 
         const verifyToastNode = h(Teleport, { to: 'body' }, [
-          h(Transition, { name: 'autologon-toast' }, {
+          h(Transition, { name: 'bettermas-toast' }, {
             default: () =>
               verifyToast.visible
                 ? h(
                     'div',
                     {
                       class: [
-                        'autologon-verify-toast',
-                        `autologon-verify-toast--${verifyToast.tone}`,
+                        'bettermas-verify-toast',
+                        `bettermas-verify-toast--${verifyToast.tone}`,
                       ],
                       role: 'status',
                       'aria-live': 'polite',
@@ -683,7 +683,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     [
                       h(
                         'span',
-                        { class: 'autologon-verify-toast-icon' },
+                        { class: 'bettermas-verify-toast-icon' },
                         h(
                           icons[
                             verifyToast.tone === 'ok'
@@ -692,7 +692,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                           ]
                         )
                       ),
-                      h('span', { class: 'autologon-verify-toast-text' }, verifyToast.message),
+                      h('span', { class: 'bettermas-verify-toast-text' }, verifyToast.message),
                     ]
                   )
                 : null,
@@ -704,7 +704,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             antd.Button,
             {
               icon: h(icons.ReloadOutlined),
-              class: 'autologon-header-refresh',
+              class: 'bettermas-header-refresh',
               disabled: saving.value || loading.value,
               onClick: () => {
                 void load()
@@ -714,16 +714,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ),
         ])
 
-        return h('div', { class: 'autologon-settings-page', onClick: onPageClick }, [
+        return h('div', { class: 'bettermas-settings-page', onClick: onPageClick }, [
           h(
             ui.SectionCard,
             {
               variant: 'card',
-              class: 'autologon-settings-card',
+              class: 'bettermas-settings-card',
             },
             {
               title: () =>
-                h('span', { class: 'autologon-card-title' }, [
+                h('span', { class: 'bettermas-card-title' }, [
                   h('span', {}, t('settings.title')),
                   help('settings.enable', 'settings.helpEnable'),
                 ]),
@@ -741,7 +741,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   {
                     default: () =>
                       expanded.value
-                        ? h('div', { class: 'autologon-expand-content' }, renderBody())
+                        ? h('div', { class: 'bettermas-expand-content' }, renderBody())
                         : null,
                   }
                 ),

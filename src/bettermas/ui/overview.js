@@ -3,7 +3,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { computed, defineComponent, h, onMounted, ref } = vue
 
   return defineComponent({
-    name: 'AutologonToolOverview',
+    name: 'BetterMasOverview',
     props: {
       panel: { type: Object, required: true },
     },
@@ -63,7 +63,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ui.SettingRow,
           { label },
           {
-            default: () => h('span', { class: 'autologon-value' }, value),
+            default: () => h('span', { class: 'bettermas-value' }, value),
           }
         )
 
@@ -71,7 +71,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       return () => {
         const data = state.value
-        return h('div', { class: 'autologon-tool' }, [
+        return h('div', { class: 'bettermas-tool' }, [
           h(
             ui.SectionCard,
             { variant: 'plain', title: t('status.title') },
@@ -108,9 +108,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 ),
               default: () => {
                 if (loading.value && !data) {
-                  return h('div', { class: 'autologon-loading' }, [
+                  return h('div', { class: 'bettermas-loading' }, [
                     h(antd.Spin, { size: 'small' }),
-                    h('span', { class: 'autologon-loading-text' }, t('status.loading')),
+                    h('span', { class: 'bettermas-loading-text' }, t('status.loading')),
                   ])
                 }
                 if (error.value) {
@@ -129,7 +129,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   return h(ui.NoData, { description: t('status.loadFailed') })
                 }
                 return [
-                  h('div', { class: 'autologon-summary' }, [
+                  h('div', { class: 'bettermas-summary' }, [
                     h(
                       ui.StatusChip,
                       { tone: statusTone.value },
@@ -137,11 +137,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     ),
                     h(
                       'span',
-                      { class: 'autologon-summary-text' },
+                      { class: 'bettermas-summary-text' },
                       enabled.value ? t('status.enabledHint') : t('status.disabledHint')
                     ),
                   ]),
-                  h('div', { class: 'autologon-rows' }, [
+                  h('div', { class: 'bettermas-rows' }, [
                     row(t('status.user'), data.userName || t('status.empty')),
                     row(t('status.domain'), data.domain || t('status.empty')),
                     row(t('status.secret'), secretText.value),
@@ -151,14 +151,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                         type: 'warning',
                         showIcon: true,
                         message: t('status.legacyWarning'),
-                        class: 'autologon-alert',
+                        class: 'bettermas-alert',
                       })
                     : null,
                   h(antd.Alert, {
                     type: 'info',
                     showIcon: true,
                     message: t('status.permissionHint'),
-                    class: 'autologon-alert',
+                    class: 'bettermas-alert',
                   }),
                   data.exeExists
                     ? null
@@ -166,7 +166,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                         type: 'error',
                         showIcon: true,
                         message: t('status.exeMissing'),
-                        class: 'autologon-alert',
+                        class: 'bettermas-alert',
                       }),
                 ]
               },

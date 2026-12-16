@@ -17,7 +17,8 @@
 
 ### Changed
 
-- PyPI 项目名改为 `BetterMas`（`pip install BetterMas`）；导入包与插件 ID 仍为 `autologon_tool`。
+- 全量品牌更名：插件 ID、导入包、独立工具文件名与界面文案、样式类名、本地存储键、包内资源统一改为 `BetterMas` / `bettermas`，不再保留旧名。
+- PyPI 项目名改为 `BetterMas`（`pip install BetterMas`）；导入包与插件 ID 同步改为 `bettermas`。
 - GitHub 仓库名改为 `Ruinaqaq/BetterMas`，`[project.urls]` 与 README 中的仓库链接同步更新。
 - 移除多账户档案功能与界面（`Profiles` 配置分组、`/profiles/save`、`/profiles/delete` 与设置页档案区）。
 - 移除登录校验界面与检查项，仅保留密码校验能力（新增 `POST /verify`，提权助手改为 `verify` 动作）。
@@ -32,7 +33,7 @@
 - 展开内容排版美化：状态条、表单区块、底部操作栏分区展示；表单改为横向标签布局（用户名 / 域并排、密码独占一行），校验结果按状态着色。
 - 「校验密码」按钮移到顶部状态条（当前账户旁）并改名为「校验」；校验结果不再显示在密码框下方，改为通过 toast 提示通过或未通过。
 - 校验结果文案精简为「校验通过 / 校验未通过」；提示改为连续曲率胶囊弹窗，移除旧的多状态详细文案。
-- 设置页顶部只显示「更好的MAS」标题，移除默认的「autologon_tool · 版本」副标题文本，版本号改为标题右下角的胶囊角标。
+- 设置页顶部只显示「更好的MAS」标题，移除默认的「bettermas · 版本」副标题文本，版本号改为标题右下角的胶囊角标。
 - 校验提示弹窗改为白色底并移到窗口顶部居中；「校验通过」保持短时停留不变。「校验未通过」改为红底白字、只显示未通过原因（如密码不正确、账户已被锁定等，三语补齐原因文案），停留时间与通过时一致。
 - 文案修正：UAC 提示改为「可能弹出，取决于系统 UAC 设置」，避免在关闭 UAC 提示的系统上与实际表现不符。
 - 安全提示告示支持关闭：点「×」后不再提示；之后仅主 / 次版本更新时重新显示，热修（补丁版本）不重新弹出。
@@ -47,7 +48,7 @@
 
 ### Changed
 
-- 插件作者改为 GitHub 用户名 `Ruinaqaq`，仓库链接同步指向 `github.com/Ruinaqaq/auto-mas-autologon-tool`。
+- 插件作者改为 GitHub 用户名 `Ruinaqaq`，仓库链接同步指向 `github.com/Ruinaqaq/auto-mas-bettermas-tool`。
 
 ## [0.2.11] - 2026-12-15
 
@@ -129,7 +130,7 @@
 ### Changed
 
 - 插件设置页的「停用自动登录」会删除 LSA 密钥并关闭 `AutoAdminLogon`。
-- 工具页保留状态查看与独立 `AutoLogon.exe` 入口，作为排障备用路径。
+- 工具页保留状态查看与独立 `BetterMas.exe` 入口，作为排障备用路径。
 - 版本号升至 `0.2.1`，README 与发布检查清单同步更新。
 
 ## [0.1.0] - 2026-12-15
@@ -139,5 +140,5 @@
 - 新增 AUTO-MAS 工具页插件骨架，展示 Windows 自动登录状态。
 - 读取 Winlogon 的 `AutoAdminLogon`、`DefaultUserName`、`DefaultDomainName`，并尝试读取 LSA 机密 `DefaultPassword` 是否存在。
 - 检测旧式明文 `DefaultPassword` 注册表值并给出提醒。
-- 通过 `ShellExecuteW("runas")` 打开随包附带的 `AutoLogon.exe`，由 Windows UAC 提权。
+- 通过 `ShellExecuteW("runas")` 打开随包附带的 `BetterMas.exe`，由 Windows UAC 提权。
 - 三语界面：简体中文、English、日本語。
