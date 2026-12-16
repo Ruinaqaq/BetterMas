@@ -116,7 +116,7 @@ $uv = 'D:\程序\AUTO-MAS\runtime\tools\uv\0.12.3\uv.exe'
 ## 发布到 PyPI（第三方/个人插件）
 
 1. 确认 `pyproject.toml` 的 `name`、`authors`、`[project.urls]` 和版本号无误。
-2. 把源码推送到 GitHub 仓库 `Ruinaqaq/better-mas`。
+2. 把源码推送到 GitHub 仓库 `Ruinaqaq/BetterMas`。
 3. 在 PyPI 创建 API token，然后发布：
 
    ```powershell

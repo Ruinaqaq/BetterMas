@@ -18,10 +18,10 @@ keywords = [
 dependencies = ["auto-mas-core>=5.10.0b1,<6"]
 
 [project.urls]
-Homepage = "https://github.com/Ruinaqaq/better-mas"
-Repository = "https://github.com/Ruinaqaq/better-mas"
-Issues = "https://github.com/Ruinaqaq/better-mas/issues"
-Changelog = "https://github.com/Ruinaqaq/better-mas/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/Ruinaqaq/BetterMas"
+Repository = "https://github.com/Ruinaqaq/BetterMas"
+Issues = "https://github.com/Ruinaqaq/BetterMas/issues"
+Changelog = "https://github.com/Ruinaqaq/BetterMas/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]
