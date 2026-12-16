@@ -13,7 +13,7 @@
 - **当前账户检测**：自动读取当前 Windows 登录账户，一键填入用户名和域。
 - **三语界面**：简体中文、English、日本語。
 
-> 这是「个人发布」插件的完整参考实现。本地源码插件可直接使用；发布到 PyPI 后，插件市场会把项目 `BetterMas`（安装名 `bettermas`）收录为第三方插件。
+> 这是「个人发布」插件的完整参考实现。本地源码插件可直接使用；发布到 PyPI 后，插件市场会把项目 `AutoMas-BetterMas`（导入包与插件 ID 为 `bettermas`）收录为第三方插件。
 
 ## 插件设置页
 
@@ -103,7 +103,7 @@ $uv = 'D:\程序\AUTO-MAS\runtime\tools\uv\0.12.3\uv.exe'
 & $uv build --python $py
 ```
 
-构建后检查 `dist\bettermas-<版本>-py3-none-any.whl`，确认包含：
+构建后检查 `dist\automas_bettermas-<版本>-py3-none-any.whl`，确认包含：
 
 - `bettermas/ui/manifest.json`
 - `bettermas/ui/overview.js`、`overview.css`
@@ -134,7 +134,7 @@ $uv = 'D:\程序\AUTO-MAS\runtime\tools\uv\0.12.3\uv.exe'
 4. 在 AUTO-MAS「插件中心 → 市场」点「刷新目录」。如果刚发布、数据站目录还没收录，可以临时设置环境变量后重启后端，让客户端直接从 PyPI 补录：
 
    ```powershell
-   $env:AUTO_MAS_PLUGIN_EXTRA_PACKAGES = 'BetterMas'
+   $env:AUTO_MAS_PLUGIN_EXTRA_PACKAGES = 'AutoMas-BetterMas'
    ```
 
 5. 市场里你的插件不会显示「官方」徽标；`publisher_organization` 为空或不是 `auto-mas` 时，它就是一个第三方/个人插件。

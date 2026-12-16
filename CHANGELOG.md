@@ -18,7 +18,7 @@
 ### Changed
 
 - 全量品牌更名：插件 ID、导入包、独立工具文件名与界面文案、样式类名、本地存储键、包内资源统一改为 `BetterMas` / `bettermas`，不再保留旧名。
-- PyPI 项目名改为 `BetterMas`（`pip install BetterMas`）；导入包与插件 ID 同步改为 `bettermas`。
+- PyPI 项目名改为 `AutoMas-BetterMas`（`pip install AutoMas-BetterMas`），让包名规范化后包含 `automas` 以命中插件市场的新包发现规则；导入包与插件 ID 保持 `bettermas`。
 - GitHub 仓库名改为 `Ruinaqaq/BetterMas`，`[project.urls]` 与 README 中的仓库链接同步更新。
 - 移除多账户档案功能与界面（`Profiles` 配置分组、`/profiles/save`、`/profiles/delete` 与设置页档案区）。
 - 移除登录校验界面与检查项，仅保留密码校验能力（新增 `POST /verify`，提权助手改为 `verify` 动作）。

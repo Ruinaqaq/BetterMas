@@ -343,7 +343,7 @@ def _plugin_version() -> str:
     try:
         from importlib.metadata import version
 
-        return version("BetterMas")
+        return version("AutoMas-BetterMas")
     except Exception:
         pass
     try:
@@ -355,7 +355,7 @@ def _plugin_version() -> str:
                 continue
             data = tomllib.loads(candidate.read_text(encoding="utf-8"))
             project = data.get("project") or {}
-            if project.get("name") == "BetterMas":
+            if project.get("name") == "AutoMas-BetterMas":
                 return str(project.get("version") or "")
     except Exception:
         pass
