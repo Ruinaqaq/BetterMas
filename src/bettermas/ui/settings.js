@@ -1,6 +1,6 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
-  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition } =
+  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition, watch } =
         vue
 
 
@@ -34,7 +34,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const expanded = ref(false)
       const error = ref('')
       const status = ref(null)
+      const runtime = ref(null)
+      const behavior = reactive({
+        resolution: { enabled: false, restore: true, rules: [] },
+        ime: { lock: false, restore: true },
+      })
+      const behaviorSaving = reactive({ resolution: false, ime: false })
+      const behaviorExpanded = reactive({ resolution: true, ime: true })
+      const catalog = reactive({ presets: [], scripts: [], running: [] })
       const noteDismissed = ref(false)
+      // 当前展开的帮助气泡（按帮助项的标题 i18n key 唯一标识）；滚动时收起，避免气泡脱离问号漂移。
+      const helpOpenKey = ref('')
       const verify = reactive({
         loading: false,
       })
@@ -98,6 +108,37 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      // 测量标题文字字形墨迹的视觉底边（基线下方的实际落点），让版本角标底边与文字底线齐平，
+      // 而不是与标题盒底边齐平（盒底边还包含字体行高的下沉留白，会让角标看起来偏低几个像素）。
+      function measureTitleInkBottom(title, titleRect) {
+        try {
+          const range = document.createRange()
+          range.selectNodeContents(title)
+          const rects = range.getClientRects()
+          const lineRect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect()
+          const cs = window.getComputedStyle(title)
+          const canvas = document.createElement('canvas')
+          const ctx = canvas.getContext('2d')
+          if (!ctx || !lineRect || !lineRect.height) return titleRect.bottom
+          ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+          const metrics = ctx.measureText((title.textContent || '').trim())
+          const fontAscent = metrics.fontBoundingBoxAscent
+          const fontDescent = metrics.fontBoundingBoxDescent
+          const inkDescent = metrics.actualBoundingBoxDescent
+          if (
+            typeof fontAscent !== 'number' || typeof fontDescent !== 'number' || typeof inkDescent !== 'number' ||
+            !isFinite(fontAscent) || !isFinite(fontDescent) || !isFinite(inkDescent) ||
+            fontAscent + fontDescent <= 0
+          ) {
+            return titleRect.bottom
+          }
+          const scale = lineRect.height / (fontAscent + fontDescent)
+          return lineRect.top + (fontAscent + inkDescent) * scale
+        } catch (error) {
+          return titleRect.bottom
+        }
+      }
+
       function decorateHeaderBadge() {
         const heading = document.querySelector('.page-header-heading')
         if (!heading) return
@@ -113,13 +154,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (headerSubtitle && headerSubtitle !== subtitle) cleanupHeaderBadge()
         headerHeading = heading
         headerSubtitle = subtitle
-        // 紧挨标题文字右侧，并保持在同一行内（与标题行底部对齐）。
+        // 紧挨标题文字右侧；底边与标题文字的视觉底线（字形墨迹底部）对齐。
         const left = Math.max(0, titleRect.right - headingRect.left + 6)
-        const top = Math.max(0, titleRect.bottom - headingRect.top - 20)
+        const inkBottom = measureTitleInkBottom(title, titleRect)
+        const top = Math.max(0, inkBottom - headingRect.top - 20)
         subtitle.dataset.bettermasVersion = version
         subtitle.setAttribute('aria-label', `版本 ${version}`)
         subtitle.style.setProperty('--bettermas-badge-left', `${Math.round(left)}px`)
-        subtitle.style.setProperty('--bettermas-badge-top', `${Math.round(top)}px`)
+        subtitle.style.setProperty('--bettermas-badge-top', `${Number(top.toFixed(2))}px`)
         subtitle.classList.add('bettermas-version-badge')
         heading.classList.add('bettermas-header-decorated')
         if (!headerObserver) {
@@ -139,6 +181,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function applyStatus(data) {
         status.value = data
+        runtime.value = data?.runtime || null
+        applyBehavior()
         syncNoticeState(data?.version)
         const detectedUser = data?.currentUserName || ''
         const detectedDomain = data?.currentDomain || ''
@@ -153,6 +197,153 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         baseline.enabled = form.enabled
         leaveAlert.value = false
       }
+
+      function parseRuleLines(text) {
+        const rows = []
+        String(text || '').split(/\r?\n/).forEach(line => {
+          const raw = line.split('#')[0].trim()
+          if (!raw) return
+          const parts = raw.split(/[=＝]/)
+          if (parts.length < 2) return
+          const left = parts[0].trim()
+          const right = parts.slice(1).join('=').trim()
+          let script = left
+          let process = ''
+          const selector = left.split(/\s*(?:->|=>|→)\s*/)
+          if (selector.length >= 2) {
+            script = selector[0].trim()
+            process = selector.slice(1).join(' ').trim()
+          }
+          const match = /^(\d{2,5})\s*[xX×*]\s*(\d{2,5})(?:\s*(全屏|无边框(?:窗口)?|窗口化?|fullscreen|borderless(?:window)?|windowed|window|full|fs))?$/i.exec(
+            right
+          )
+          if (!match) return
+          const modeText = String(match[3] || '窗口').toLowerCase()
+          let mode = 'window'
+          if (/全屏|fullscreen|^full$|^fs$/.test(modeText)) mode = 'fullscreen'
+          else if (/无边框|borderless/.test(modeText)) mode = 'borderless'
+          rows.push({
+            script: script || '*',
+            process,
+            width: Number(match[1]),
+            height: Number(match[2]),
+            mode,
+          })
+        })
+        return rows
+      }
+
+      function serializeRules(rows) {
+        return rows
+          .filter(row => String(row.script || '').trim())
+          .map(row => {
+            const script = String(row.script || '').trim() || '*'
+            const process = String(row.process || '').trim()
+            const mode =
+              row.mode === 'fullscreen' ? '全屏' : row.mode === 'borderless' ? '无边框' : '窗口'
+            const width = Number(row.width) || 1920
+            const height = Number(row.height) || 1080
+            return `${script}${process ? ` -> ${process}` : ''} = ${width}x${height} ${mode}`
+          })
+          .join('\n')
+      }
+
+      function applyBehavior() {
+        const values = panel.values?.value || {}
+        const resolution = values.Resolution || {}
+        const inputMethod = values.InputMethod || {}
+        behavior.resolution.enabled = Boolean(resolution.FixedLaunch)
+        behavior.resolution.restore = resolution.RestoreAfterTask !== false
+        behavior.resolution.rules = parseRuleLines(resolution.GameResolutions || '')
+        behavior.ime.lock = Boolean(inputMethod.LockEnglish)
+        behavior.ime.restore = inputMethod.RestoreAfterTask !== false
+      }
+
+      async function refreshRuntimeSnapshot() {
+        try {
+          const result = await panel.request('GET', '/status')
+          if (result?.ok && result.data?.code === 200) {
+            runtime.value = result.data.data?.runtime || null
+          }
+        } catch {
+          // 刷新失败不影响已保存结果，下次进入设置页会重新拉取。
+        }
+      }
+
+      async function saveResolution() {
+        if (behaviorSaving.resolution) return
+        const invalid = behavior.resolution.rules.some(
+          row => !String(row.script || '').trim() || !Number(row.width) || !Number(row.height)
+        )
+        if (invalid) {
+          panel.notify('warning', t('settings.resolution.invalid'))
+          return
+        }
+        behaviorSaving.resolution = true
+        try {
+          const result = await panel.saveConfig(
+            [
+              {
+                group: 'Resolution',
+                field: 'FixedLaunch',
+                value: behavior.resolution.enabled,
+              },
+              {
+                group: 'Resolution',
+                field: 'GameResolutions',
+                value: serializeRules(behavior.resolution.rules),
+              },
+              {
+                group: 'Resolution',
+                field: 'RestoreAfterTask',
+                value: behavior.resolution.restore,
+              },
+            ],
+            'commit'
+          )
+          if (!result?.ok) {
+            throw new Error(result?.message || t('settings.behavior.saveFailed'))
+          }
+          await refreshRuntimeSnapshot()
+          panel.notify('success', t('settings.resolution.saved'))
+        } catch (exception) {
+          panel.notify('error', String(exception?.message || exception || t('settings.behavior.saveFailed')))
+        } finally {
+          behaviorSaving.resolution = false
+        }
+      }
+
+      async function saveInputMethod() {
+        if (behaviorSaving.ime) return
+        behaviorSaving.ime = true
+        try {
+          const result = await panel.saveConfig(
+            [
+              { group: 'InputMethod', field: 'LockEnglish', value: behavior.ime.lock },
+              {
+                group: 'InputMethod',
+                field: 'RestoreAfterTask',
+                value: behavior.ime.restore,
+              },
+            ],
+            'commit'
+          )
+          if (!result?.ok) {
+            throw new Error(result?.message || t('settings.behavior.saveFailed'))
+          }
+          panel.notify('success', t('settings.ime.saved'))
+        } catch (exception) {
+          panel.notify('error', String(exception?.message || exception || t('settings.behavior.saveFailed')))
+        } finally {
+          behaviorSaving.ime = false
+        }
+      }
+
+      const runtimeHooks = computed(() => runtime.value?.hooks || { attached: [], errors: [] })
+      const runtimeConflict = computed(() => {
+        const errors = runtimeHooks.value.errors || []
+        return errors.some(item => String(item).includes('其他插件接管'))
+      })
 
       function syncNoticeState(pluginVersion) {
         const dismissed = readDismissedVersion()
@@ -178,6 +369,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         noteDismissed.value = true
       }
 
+      async function loadCatalog() {
+        try {
+          const result = await panel.request('GET', '/catalog')
+          if (!result.ok || result.data?.code !== 200) return
+          const data = result.data.data || {}
+          catalog.presets = Array.isArray(data.presets) ? data.presets : []
+          catalog.scripts = Array.isArray(data.scripts) ? data.scripts : []
+          catalog.running = Array.isArray(data.running) ? data.running : []
+        } catch {
+          // 目录接口不可用时保留手动输入，不影响分辨率设置本身。
+        }
+      }
+
       async function load() {
         loading.value = true
         error.value = ''
@@ -187,6 +391,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             throw new Error(result.data?.message || t('settings.loadFailed'))
           }
           applyStatus(result.data.data)
+          await loadCatalog()
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
         } finally {
@@ -396,7 +601,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function onPageClick(event) {
         const target = event.target
         if (!(target instanceof Element)) return
-        if (!target.closest('.section-header')) return
+        const header = target.closest('.section-header')
+        if (!header) return
+        const card = header.closest('.bettermas-settings-card')
+        if (!card) return
         if (
           target.closest(
             '.ant-switch, .bettermas-help-trigger, button, a, input, textarea, select, .ant-popover'
@@ -404,18 +612,37 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ) {
           return
         }
+        const behaviorKey = card.getAttribute('data-bettermas-behavior')
+        if (behaviorKey && Object.prototype.hasOwnProperty.call(behaviorExpanded, behaviorKey)) {
+          behaviorExpanded[behaviorKey] = !behaviorExpanded[behaviorKey]
+          return
+        }
         expanded.value = !expanded.value
+      }
+
+      watch(
+        () => panel.configRevision?.value,
+        () => applyBehavior()
+      )
+
+      // 帮助气泡挂载在 body 下，页面滚动（含插件设置页内部滚动容器）时不会跟着问号移动；
+      // 滚动时直接收起当前打开的气泡，避免错位漂移。
+      function onDocumentScroll() {
+        if (helpOpenKey.value) helpOpenKey.value = ''
       }
 
       onMounted(() => {
         document.addEventListener('click', onDocumentClick, true)
+        document.addEventListener('scroll', onDocumentScroll, true)
         decorateHeaderBadge()
         window.setTimeout(decorateHeaderBadge, 60)
+        applyBehavior()
         void load()
       })
       onBeforeUnmount(() => {
         cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
+        document.removeEventListener('scroll', onDocumentScroll, true)
         if (shakeTimer) clearTimeout(shakeTimer)
         if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
         if (verifyToastTimer) clearTimeout(verifyToastTimer)
@@ -429,6 +656,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             content: h('div', { class: 'bettermas-help-content' }, t(contentKey)),
             trigger: 'click',
             placement: 'topLeft',
+            overlayClassName: 'bettermas-help-popover',
+            open: helpOpenKey.value === titleKey,
+            onOpenChange: open => {
+              if (open) helpOpenKey.value = titleKey
+              else if (helpOpenKey.value === titleKey) helpOpenKey.value = ''
+            },
           },
           {
             default: () =>
@@ -451,10 +684,35 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         )
 
+      // 展开内容里的小问号：悬停 / 聚焦显示轻量 Tooltip；卡片标题仍保留点击式 Popover（help）。
+      const inlineHelp = (titleKey, contentKey) =>
+        h(
+          antd.Tooltip,
+          {
+            title: h('div', { class: 'bettermas-help-tooltip-content' }, t(contentKey)),
+            placement: 'top',
+            trigger: ['hover', 'focus'],
+            overlayClassName: 'bettermas-help-tooltip',
+          },
+          {
+            default: () =>
+              h(
+                'span',
+                {
+                  class: 'bettermas-help-trigger',
+                  role: 'button',
+                  tabindex: 0,
+                  'aria-label': `${t(titleKey)}：${t(contentKey)}`,
+                },
+                h(icons.QuestionCircleOutlined)
+              ),
+          }
+        )
+
       const label = (textKey, helpTitleKey, helpContentKey) =>
         h('span', { class: 'bettermas-field-label' }, [
           h('span', {}, t(textKey)),
-          helpTitleKey && helpContentKey ? help(helpTitleKey, helpContentKey) : null,
+          helpTitleKey && helpContentKey ? inlineHelp(helpTitleKey, helpContentKey) : null,
         ])
 
 
@@ -487,6 +745,621 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             },
           }),
         ])
+
+      const switchRow = (titleKey, helpContentKey, checked, onChange, disabled = false) =>
+        h('div', { class: 'bettermas-switch-row' }, [
+          h('div', { class: 'bettermas-switch-text' }, [
+            h('span', { class: 'bettermas-switch-title' }, [
+              h('span', {}, t(titleKey)),
+              helpContentKey ? inlineHelp(titleKey, helpContentKey) : null,
+            ]),
+          ]),
+          h(antd.Switch, {
+            checked,
+            disabled,
+            onChange,
+          }),
+        ])
+
+      const runtimeNote = () => {
+        if (runtimeConflict.value) {
+          return h(antd.Alert, {
+            type: 'warning',
+            showIcon: true,
+            class: 'bettermas-settings-alert',
+            message: t('settings.runtime.conflict'),
+            description: (runtimeHooks.value.errors || []).join('；'),
+          })
+        }
+        return null
+      }
+
+      const COMMON_RESOLUTIONS = [
+        { width: 1280, height: 720 },
+        { width: 1600, height: 900 },
+        { width: 1920, height: 1080 },
+        { width: 2560, height: 1440 },
+        { width: 3840, height: 2160 },
+      ]
+
+      const normalize = value => String(value || '').trim().toLowerCase()
+      const configuredScript = value =>
+        catalog.scripts.find(item => normalize(item.name) === normalize(value)) || null
+      const presetByType = type =>
+        catalog.presets.find(item => item.scriptType === type) || null
+      const presetByName = value => {
+        const key = normalize(value)
+        if (!key) return null
+        return (
+          catalog.presets.find(item =>
+            [item.script, ...(item.aliases || [])].some(
+              name => normalize(name) === key
+            )
+          ) || null
+        )
+      }
+      const presetForScript = value => {
+        const configured = configuredScript(value)
+        return (
+          (configured && presetByType(configured.scriptType)) ||
+          presetByName(value) ||
+          (configured?.process ? presetForProcess(configured.process) : null) ||
+          null
+        )
+      }
+      const presetForProcess = value => {
+        const key = normalize(value)
+        if (!key) return null
+        return (
+          catalog.presets.find(item =>
+            (item.processes || []).some(process => normalize(process) === key)
+          ) || null
+        )
+      }
+      const presetForRow = row =>
+        presetForScript(row.script) || presetForProcess(row.process)
+      const recommendedSize = row => {
+        const preset = presetForRow(row)
+        return {
+          width: Number(preset?.width) || 1920,
+          height: Number(preset?.height) || 1080,
+        }
+      }
+
+      const resolutionOptions = row => {
+        const recommended = recommendedSize(row)
+        const options = COMMON_RESOLUTIONS.map(item => ({
+          value: `${item.width}x${item.height}`,
+          label: `${item.width}×${item.height}${
+            item.width === recommended.width && item.height === recommended.height
+              ? t('settings.resolution.recommended')
+              : ''
+          }`,
+        }))
+        const value = `${row.width}x${row.height}`
+        if (
+          row.width &&
+          row.height &&
+          !options.some(item => item.value === value)
+        ) {
+          options.unshift({
+            value,
+            label: `${row.width}×${row.height}${t('settings.resolution.custom')}`,
+          })
+        }
+        return options
+      }
+
+      const scriptOptions = () => {
+        const result = []
+        const seen = new Set()
+        const add = (value, label) => {
+          const key = normalize(value)
+          if (!key || seen.has(key)) return
+          seen.add(key)
+          result.push({ value, label })
+        }
+        catalog.scripts.forEach(item =>
+          add(
+            item.name,
+            `${item.name}${t('settings.resolution.configured')}${
+              item.game ? ` · ${item.game}` : ''
+            }`
+          )
+        )
+        catalog.presets.forEach(item =>
+          add(item.script, `${item.script} · ${item.game}`)
+        )
+        return result
+      }
+
+      const processOptions = row => {
+        const result = []
+        const seen = new Set()
+        const add = (value, label) => {
+          const key = normalize(value)
+          if (!key || seen.has(key)) return
+          seen.add(key)
+          result.push({ value, label })
+        }
+        catalog.running.forEach(process =>
+          add(process, `${process}${t('settings.resolution.running')}`)
+        )
+        const preset = presetForRow(row)
+        ;(preset?.processes || []).forEach(process => add(process, process))
+        catalog.presets.forEach(item => {
+          ;(item.processes || []).forEach(process =>
+            add(process, `${process} · ${item.game}`)
+          )
+        })
+        catalog.scripts.forEach(item => {
+          if (item.process) {
+            add(item.process, `${item.process}${t('settings.resolution.fromScript')}`)
+          }
+        })
+        return result
+      }
+
+      const applyScriptPreset = (row, value) => {
+        const preset = presetForScript(value)
+        if (!preset) return
+        const configured = configuredScript(value)
+        row.process =
+          configured?.process || (preset.processes || [])[0] || ''
+        row.width = Number(preset.width) || 1920
+        row.height = Number(preset.height) || 1080
+      }
+
+      const applyProcessPreset = row => {
+        const preset = presetForProcess(row.process)
+        if (!preset) return
+        const current = presetForScript(row.script)
+        const sameProcess =
+          current &&
+          (current.processes || []).some(
+            process => normalize(process) === normalize(row.process)
+          )
+        if (!sameProcess) row.script = preset.script
+        const recommended = recommendedSize(row)
+        row.width = recommended.width
+        row.height = recommended.height
+      }
+
+      const importConfiguredScripts = () => {
+        if (!catalog.scripts.length) {
+          panel.notify('warning', t('settings.resolution.importNone'))
+          return
+        }
+        let added = 0
+        let synced = 0
+        catalog.scripts.forEach(item => {
+          const preset = presetByType(item.scriptType) || presetByName(item.name)
+          const process = item.process || (preset?.processes || [])[0] || ''
+          const existing = behavior.resolution.rules.find(
+            row => normalize(row.script) === normalize(item.name)
+          )
+          if (existing) {
+            if (!existing.process && process) {
+              existing.process = process
+              synced += 1
+            }
+            return
+          }
+          behavior.resolution.rules.push({
+            script: item.name,
+            process,
+            width: Number(preset?.width) || 1920,
+            height: Number(preset?.height) || 1080,
+            mode: 'window',
+          })
+          added += 1
+        })
+        panel.notify(
+          added ? 'success' : 'info',
+          added
+            ? t('settings.resolution.imported', { count: added })
+            : t('settings.resolution.importSynced', { count: synced })
+        )
+      }
+
+      const modeOptions = () => [
+        { value: 'window', label: t('settings.resolution.mode.window') },
+        { value: 'borderless', label: t('settings.resolution.mode.borderless') },
+        { value: 'fullscreen', label: t('settings.resolution.mode.fullscreen') },
+      ]
+
+      // 「脚本 / 游戏进程」使用 AutoComplete，展开后再次点击不会自动收起；
+      // 这里在捕获阶段拦截 mousedown，用 Esc 关闭已展开的下拉列表，使其与原生 Select 的点击切换行为一致。
+      const closeRuleAutocompleteOnSecondClick = event => {
+        const target = event.target
+        const select = target && target.closest
+          ? target.closest('.bettermas-rule-script, .bettermas-rule-process')
+          : null
+        if (!select || !select.classList.contains('ant-select-open')) return
+        event.preventDefault()
+        event.stopPropagation()
+        const input = select.querySelector('input')
+        if (!input) return
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            keyCode: 27,
+            which: 27,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      }
+
+      const bindRuleList = el => {
+        if (!el || el.__bettermasToggleCloseBound) return
+        el.__bettermasToggleCloseBound = true
+        el.addEventListener('mousedown', closeRuleAutocompleteOnSecondClick, true)
+      }
+
+      const renderResolutionBody = () => {
+        const rows = behavior.resolution.rules.map((row, index) =>
+          h('div', { class: 'bettermas-rule-row', key: index }, [
+            h(antd.AutoComplete, {
+              value: row.script,
+              class: 'bettermas-rule-script',
+              options: scriptOptions(),
+              placeholder: t('settings.resolution.scriptPlaceholder'),
+              onChange: value => {
+                row.script = value || ''
+              },
+              onSelect: value => {
+                row.script = value
+                applyScriptPreset(row, value)
+              },
+            }),
+            h(antd.AutoComplete, {
+              value: row.process,
+              class: 'bettermas-rule-process',
+              options: processOptions(row),
+              placeholder: t('settings.resolution.processPlaceholder'),
+              onChange: value => {
+                row.process = value || ''
+              },
+              onSelect: value => {
+                row.process = value
+                applyProcessPreset(row)
+              },
+            }),
+            h(antd.Select, {
+              value: `${row.width}x${row.height}`,
+              class: 'bettermas-rule-resolution',
+              options: resolutionOptions(row),
+              onChange: value => {
+                const [width, height] = String(value).split('x').map(Number)
+                row.width = width || 0
+                row.height = height || 0
+              },
+            }),
+            h(antd.Select, {
+              value: row.mode,
+              class: 'bettermas-rule-mode',
+              options: modeOptions(),
+              onChange: value => {
+                row.mode = value
+              },
+            }),
+            h(
+              antd.Popconfirm,
+              {
+                title: t('settings.resolution.deleteConfirm'),
+                okText: t('settings.resolution.deleteOk'),
+                cancelText: t('settings.resolution.deleteCancel'),
+                okType: 'danger',
+                placement: 'topRight',
+                onConfirm: () => {
+                  behavior.resolution.rules.splice(index, 1)
+                },
+              },
+              {
+                default: () =>
+                  h(antd.Button, {
+                    type: 'text',
+                    danger: true,
+                    class: 'bettermas-rule-remove',
+                    icon: h(icons.DeleteOutlined),
+                    title: t('settings.resolution.remove'),
+                    'aria-label': t('settings.resolution.remove'),
+                  }),
+              }
+            ),
+          ])
+        )
+
+        const empty = behavior.resolution.rules.length
+          ? null
+          : h('div', { class: 'bettermas-rule-empty' }, t('settings.resolution.empty'))
+
+        const ruleErrors = Array.isArray(runtime.value?.config?.ruleErrors)
+          ? runtime.value.config.ruleErrors.map(item => String(item || '')).filter(Boolean)
+          : []
+        const ruleErrorAlert = ruleErrors.length
+          ? h(antd.Alert, {
+              type: 'warning',
+              showIcon: true,
+              class: 'bettermas-rule-errors',
+              message: t('settings.resolution.ruleErrorsTitle', {
+                count: ruleErrors.length,
+              }),
+              description: h(
+                'ul',
+                { class: 'bettermas-rule-errors-list' },
+                ruleErrors.map((message, index) => h('li', { key: index }, message))
+              ),
+            })
+          : null
+
+        const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(
+              ui.StatusChip,
+              { tone: behavior.resolution.enabled ? 'success' : 'neutral' },
+              {
+                default: () =>
+                  behavior.resolution.enabled
+                    ? t('settings.enabled')
+                    : t('settings.disabled'),
+              }
+            ),
+            h(
+              antd.Tag,
+              { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
+              {
+                default: () =>
+                  t('settings.behavior.rulesCount', {
+                    count: behavior.resolution.rules.length,
+                  }),
+              }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Tag,
+              {
+                color: behavior.resolution.restore ? 'green' : 'default',
+                bordered: false,
+              },
+              {
+                default: () =>
+                  behavior.resolution.restore
+                    ? t('settings.behavior.restoreOn')
+                    : t('settings.behavior.restoreOff'),
+              }
+            ),
+          ]),
+        ])
+
+        return [
+          statusBanner,
+          h('div', { class: 'bettermas-form-panel bettermas-rule-panel' }, [
+            h('div', { class: 'bettermas-rule-head' }, [
+              h('span', {}, t('settings.resolution.script')),
+              h('span', {}, t('settings.resolution.process')),
+              h(
+                'span',
+                { class: 'bettermas-rule-head-cell' },
+                [
+                  h('span', {}, t('settings.resolution.size')),
+                  inlineHelp('settings.resolution.size', 'settings.resolution.recommendedHint'),
+                ]
+              ),
+              h('span', {}, t('settings.resolution.modeLabel')),
+              h('span', {}),
+            ]),
+            h('div', { class: 'bettermas-rule-list', ref: bindRuleList }, rows),
+            empty,
+            h('div', { class: 'bettermas-rule-toolbar' }, [
+              h(
+                antd.Button,
+                {
+                  type: 'dashed',
+                  size: 'small',
+                  class: 'bettermas-rule-add',
+                  icon: h(icons.PlusOutlined),
+                  onClick: () => {
+                    behavior.resolution.rules.push({
+                      script: '',
+                      process: '',
+                      width: 1920,
+                      height: 1080,
+                      mode: 'window',
+                    })
+                  },
+                },
+                { default: () => t('settings.resolution.add') }
+              ),
+              h(
+                antd.Button,
+                {
+                  type: 'default',
+                  size: 'small',
+                  icon: h(icons.ReloadOutlined),
+                  onClick: importConfiguredScripts,
+                },
+                { default: () => t('settings.resolution.importConfigured') }
+              ),
+            ]),
+            ruleErrorAlert,
+            switchRow(
+              'settings.resolution.restore',
+              'settings.resolution.restoreDesc',
+              behavior.resolution.restore,
+              value => {
+                behavior.resolution.restore = value
+              }
+            ),
+          ]),
+          runtimeNote(),
+          h('div', { class: 'bettermas-action-bar' }, [
+            h('div', { class: 'bettermas-form-footer-left' }, [
+              h('span', { class: 'bettermas-detected' }, [
+                h(icons.InfoCircleOutlined),
+                h('span', {}, t('settings.resolution.footer')),
+              ]),
+            ]),
+            h(
+              antd.Button,
+              {
+                type: 'primary',
+                loading: behaviorSaving.resolution,
+                icon: h(icons.SaveOutlined),
+                class: 'bettermas-save-button',
+                onClick: () => void saveResolution(),
+              },
+              { default: () => t('settings.resolution.save') }
+            ),
+          ]),
+        ]
+      }
+
+      const renderImeBody = () => [
+        h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(
+              ui.StatusChip,
+              { tone: behavior.ime.lock ? 'success' : 'neutral' },
+              {
+                default: () =>
+                  behavior.ime.lock ? t('settings.enabled') : t('settings.disabled'),
+              }
+            ),
+            h(
+              antd.Tag,
+              { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
+              { default: () => t('settings.ime.english') }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Tag,
+              {
+                color: behavior.ime.restore ? 'green' : 'default',
+                bordered: false,
+              },
+              {
+                default: () =>
+                  behavior.ime.restore
+                    ? t('settings.behavior.restoreOn')
+                    : t('settings.behavior.restoreOff'),
+              }
+            ),
+          ]),
+        ]),
+        h('div', { class: 'bettermas-form-panel' }, [
+          switchRow(
+            'settings.ime.lock',
+            'settings.ime.lockDesc',
+            behavior.ime.lock,
+            value => {
+              behavior.ime.lock = value
+            }
+          ),
+          switchRow(
+            'settings.ime.restore',
+            'settings.ime.restoreDesc',
+            behavior.ime.restore,
+            value => {
+              behavior.ime.restore = value
+            }
+          ),
+        ]),
+        runtimeNote(),
+        runtime.value?.lastInput?.originalLanguage
+          ? h(
+              'div',
+              { class: 'bettermas-runtime-note' },
+              t('settings.ime.last', {
+                language: runtime.value.lastInput.originalLanguage,
+                hkl: runtime.value.lastInput.originalHkl || '',
+              })
+            )
+          : null,
+        h('div', { class: 'bettermas-action-bar' }, [
+          h('div', { class: 'bettermas-form-footer-left' }, [
+            h('span', { class: 'bettermas-detected' }, [
+              h(icons.InfoCircleOutlined),
+              h('span', {}, t('settings.ime.footer')),
+            ]),
+          ]),
+          h(
+            antd.Button,
+            {
+              type: 'primary',
+              loading: behaviorSaving.ime,
+              icon: h(icons.SaveOutlined),
+              class: 'bettermas-save-button',
+              onClick: () => void saveInputMethod(),
+            },
+            { default: () => t('settings.ime.save') }
+          ),
+        ]),
+      ]
+
+      const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle) =>
+        h(
+          ui.SectionCard,
+          {
+            variant: 'card',
+            class: ['bettermas-settings-card', 'bettermas-behavior-card'],
+            'data-bettermas-behavior': key,
+          },
+          {
+            title: () =>
+              h('span', { class: 'bettermas-card-title' }, [
+                h('span', {}, t(titleKey)),
+                help(titleKey, helpKey),
+              ]),
+            actions: () =>
+              h('div', { class: 'bettermas-header-actions' }, [
+                h(antd.Switch, {
+                  checked,
+                  disabled: behaviorSaving[key],
+                  'aria-label': t(titleKey),
+                  onChange: onToggle,
+                }),
+                h(antd.Button, {
+                  size: 'small',
+                  class: 'bettermas-expand-button',
+                  icon: h(
+                    behaviorExpanded[key] ? icons.DownOutlined : icons.RightOutlined
+                  ),
+                  title: t(
+                    behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
+                  ),
+                  'aria-label': t(
+                    behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
+                  ),
+                  'aria-expanded': behaviorExpanded[key],
+                  onClick: () => {
+                    behaviorExpanded[key] = !behaviorExpanded[key]
+                  },
+                }),
+              ]),
+            default: () =>
+              h(
+                Transition,
+                {
+                  css: false,
+                  onEnter: onExpandEnter,
+                  onAfterEnter: onExpandAfterEnter,
+                  onLeave: onExpandLeave,
+                  onAfterLeave: onExpandAfterLeave,
+                },
+                {
+                  default: () =>
+                    behaviorExpanded[key]
+                      ? h('div', { class: 'bettermas-expand-content' }, body)
+                      : null,
+                }
+              ),
+          }
+        )
 
       const renderBody = () => {
         const verifyButton = h(
@@ -745,6 +1618,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                         : null,
                   }
                 ),
+            }
+          ),
+          behaviorCard(
+            'resolution',
+            'settings.resolution.title',
+            'settings.resolution.help',
+            renderResolutionBody(),
+            behavior.resolution.enabled,
+            value => {
+              behavior.resolution.enabled = value
+            }
+          ),
+          behaviorCard(
+            'ime',
+            'settings.ime.title',
+            'settings.ime.help',
+            renderImeBody(),
+            behavior.ime.lock,
+            value => {
+              behavior.ime.lock = value
             }
           ),
           verifyToastNode,
