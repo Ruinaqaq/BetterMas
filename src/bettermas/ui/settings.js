@@ -276,7 +276,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           row => !String(row.script || '').trim() || !Number(row.width) || !Number(row.height)
         )
         if (invalid) {
-          panel.notify('warning', t('settings.resolution.invalid'))
+          showVerifyToast('fail', t('settings.resolution.invalid'))
           return
         }
         behaviorSaving.resolution = true
@@ -305,9 +305,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
           await refreshRuntimeSnapshot()
-          panel.notify('success', t('settings.resolution.saved'))
+          showVerifyToast('ok', t('settings.resolution.saved'))
         } catch (exception) {
-          panel.notify('error', String(exception?.message || exception || t('settings.behavior.saveFailed')))
+          showVerifyToast('fail', String(exception?.message || exception || t('settings.behavior.saveFailed')))
         } finally {
           behaviorSaving.resolution = false
         }
@@ -331,9 +331,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (!result?.ok) {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
-          panel.notify('success', t('settings.ime.saved'))
+          showVerifyToast('ok', t('settings.ime.saved'))
         } catch (exception) {
-          panel.notify('error', String(exception?.message || exception || t('settings.behavior.saveFailed')))
+          showVerifyToast('fail', String(exception?.message || exception || t('settings.behavior.saveFailed')))
         } finally {
           behaviorSaving.ime = false
         }
@@ -927,7 +927,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       const importConfiguredScripts = () => {
         if (!catalog.scripts.length) {
-          panel.notify('warning', t('settings.resolution.importNone'))
+          showVerifyToast('fail', t('settings.resolution.importNone'))
           return
         }
         let added = 0
@@ -954,8 +954,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })
           added += 1
         })
-        panel.notify(
-          added ? 'success' : 'info',
+        showVerifyToast(
+          'ok',
           added
             ? t('settings.resolution.imported', { count: added })
             : t('settings.resolution.importSynced', { count: synced })
