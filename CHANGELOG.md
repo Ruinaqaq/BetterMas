@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2] - 2026-12-19
+
+### Changed
+
+- 发布流程迁移到 GitHub Actions：推送 `v*` 标签后自动校验标签与版本号、构建并检查发行包，并通过 PyPI Trusted Publishing 发布到 PyPI；仓库主页右侧会记录 `pypi` 部署。
+- README 更新「发布到 PyPI」说明为 GitHub Actions 标签发布流程。
+
 ## [0.4.1] - 2026-12-19
 
 ### Fixed

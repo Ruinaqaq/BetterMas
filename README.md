@@ -221,18 +221,17 @@ uv build --python <Python 3.12 可执行文件>
 <details>
 <summary><strong>🚀 发布到 PyPI（第三方 / 个人插件）</strong></summary>
 
-1. 确认 `pyproject.toml` 的 `name`、`version`、`authors`、`[project.urls]` 无误。
-2. 推送到 GitHub 仓库 `Ruinaqaq/BetterMas`。
-3. 使用 PyPI API token 发布：
+1. 确认 `pyproject.toml` 的 `name`、`version`、`authors`、`[project.urls]` 无误，并把 `version` 改为新版本号，同步更新 `CHANGELOG.md`。
+2. 提交并推送到 `main`。
+3. 打同名标签并推送（版本 `0.4.2` 对应 `v0.4.2`）：
 
    ```powershell
-   $env:UV_PUBLISH_TOKEN = 'pypi-...'
-   uv publish dist\*
+   git tag v0.4.2
+   git push origin v0.4.2
    ```
 
-   或使用 `twine upload dist\*`。
-
-4. 在 AUTO-MAS「插件中心 → 市场」点「刷新目录」；如果新版本刚发布尚未被数据站收录，可临时设置环境变量后重启后端从 PyPI 补录：
+4. GitHub Actions 工作流 `.github/workflows/publish.yml`（「构建并发布 PyPI 包」）会自动校验标签与版本号一致、构建并检查发行包，再通过 PyPI Trusted Publishing 发布到 PyPI，无需在本机保存或填写 PyPI API token；成功后仓库主页右侧「部署」会出现 `pypi` 记录。
+5. 在 AUTO-MAS「插件中心 → 市场」点「刷新目录」；如果新版本刚发布尚未被数据站收录，可临时设置环境变量后重启后端从 PyPI 补录：
 
    ```powershell
    $env:AUTO_MAS_PLUGIN_EXTRA_PACKAGES = 'AutoMas-BetterMas'
