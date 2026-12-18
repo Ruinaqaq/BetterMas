@@ -1029,7 +1029,11 @@ class RuntimeController:
                     matched_target = candidate
                     break
             if not windows:
+                # 窗口完整消失（例如闪屏关闭、主窗口尚未出现）才重新等待稳定期
+                # 并重新开始连续失败计数；同一进程顶层窗口句柄轮换时不重置。
                 stable_since = 0.0
+                failures = 0
+                warned = False
                 continue
             win = windows[0]
             hwnd = int(win.get("hwnd") or 0)

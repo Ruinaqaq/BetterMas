@@ -197,44 +197,74 @@ def _key_variants(text: str) -> set[str]:
 # 常见模拟器厂商/管理器 → 游戏窗口进程候选。插件托管通常只提供模拟器名称、
 # 管理器路径或 emulator_type，不认识具体窗口进程；这里是按公开默认进程名做的
 # 保守映射，匹配规则里写了对应进程的规则，同时在条件允许时用于窗口校正。
-_EMULATOR_PROCESS_PATTERNS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+# (任意线索子串, 仅标识符边界匹配的短 token, 窗口进程候选)
+_EMULATOR_PROCESS_PATTERNS: tuple[
+    tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...
+] = (
     (
         ("mumu", "mumumanager", "mumuplayer", "nemuplayer", "netease", "网易"),
+        (),
         ("MuMuPlayer.exe", "MuMuPlayer-12.0.exe", "NemuPlayer.exe"),
     ),
     (
         ("ldplayer", "ldconsole", "dnplayer", "leidian", "雷电"),
+        (),
         ("dnplayer.exe", "LDPlayer9.exe"),
     ),
     (
         ("bluestacks", "bluestacks_nxt", "hd-multiinstancemanager", "hd-player", "蓝叠"),
+        (),
         ("BlueStacks_nxt.exe", "HD-Player.exe"),
     ),
-    (("nox", "noxconsole", "noxplayer", "夜神"), ("Nox.exe",)),
-    (("memu", "memuconsole", "memuplayer", "逍遥"), ("MEmu.exe",)),
+    (("noxconsole", "noxplayer", "夜神"), ("nox",), ("Nox.exe",)),
+    (("memuconsole", "memuplayer", "逍遥"), ("memu",), ("MEmu.exe",)),
 )
+
+
+def _looks_like_path_or_exe(text: str) -> bool:
+    """路径/文件名线索只允许用完整管理器名匹配，避免短 token 误命中目录名。"""
+
+    low = text.strip().lower()
+    return "\\" in low or "/" in low or ":" in low or ".exe" in low
+
+
+def _short_identifier_matches(token: str, text: str) -> bool:
+    """短 token 只匹配标识符/显示名中的完整词，例如 NoxControl / MEmuControl。"""
+
+    pattern = rf"(?<![A-Za-z0-9])(?i:{re.escape(token)})(?![a-z0-9])"
+    return re.search(pattern, text) is not None
 
 
 def emulator_process_candidates(*hints: Any) -> list[str]:
     """从模拟器适配器/配置信息推断可能的窗口进程名（按常见程度排序）。"""
 
-    parts: list[str] = []
+    texts: list[str] = []
     for hint in hints:
         if hint is None:
             continue
         if isinstance(hint, (list, tuple, set, frozenset)):
-            parts.extend(str(item) for item in hint if item)
+            for item in hint:
+                if item:
+                    text = str(item).strip()
+                    if text:
+                        texts.append(text)
         else:
             text = str(hint).strip()
             if text:
-                parts.append(text)
-    blob = " ".join(parts).casefold()
-    if not blob:
+                texts.append(text)
+    if not texts:
         return []
+    blob = " ".join(texts).casefold()
+    identifier_texts = [text for text in texts if not _looks_like_path_or_exe(text)]
     found: list[str] = []
     seen: set[str] = set()
-    for tokens, names in _EMULATOR_PROCESS_PATTERNS:
-        if not any(token in blob for token in tokens):
+    for tokens, short_tokens, names in _EMULATOR_PROCESS_PATTERNS:
+        matched = any(token in blob for token in tokens) or any(
+            _short_identifier_matches(short, text)
+            for short in short_tokens
+            for text in identifier_texts
+        )
+        if not matched:
             continue
         for name in names:
             key = name.casefold()
