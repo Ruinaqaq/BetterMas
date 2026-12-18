@@ -404,11 +404,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           applyStatus(result.data.data)
           await loadCatalog()
+          return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
+          return false
         } finally {
           loading.value = false
         }
+      }
+
+      async function refreshSettings() {
+        if (loading.value || saving.value) return
+        const ok = await load()
+        if (ok) showVerifyToast('ok', t('settings.refreshed'))
+        else showVerifyToast('fail', error.value || t('settings.loadFailed'))
       }
 
       async function save() {
@@ -1592,7 +1601,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               class: 'bettermas-header-refresh',
               disabled: saving.value || loading.value,
               onClick: () => {
-                void load()
+                void refreshSettings()
               },
             },
             { default: () => t('settings.refresh') }

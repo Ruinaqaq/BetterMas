@@ -35,6 +35,7 @@
   "plugins.bettermas.config.settings.enable": "Enable automatic sign-in",
   "plugins.bettermas.config.settings.save": "Save and apply",
   "plugins.bettermas.config.settings.refresh": "Refresh",
+  "plugins.bettermas.config.settings.refreshed": "Settings refreshed",
   "plugins.bettermas.config.settings.loading": "Reading automatic sign-in settings…",
   "plugins.bettermas.config.settings.loadFailed": "Could not read the automatic sign-in settings",
   "plugins.bettermas.config.settings.saveFailed": "Could not apply the automatic sign-in settings",

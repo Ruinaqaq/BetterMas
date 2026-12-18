@@ -110,10 +110,11 @@
   position: relative;
 }
 
-/* 设置页右上角刷新按钮：与页面标题齐平 */
+/* 设置页右上角刷新按钮：与页面标题齐平，右侧留出空间避免点击波纹被窗口边缘裁掉 */
 .app-page-header .bettermas-header-refresh.ant-btn {
   flex: 0 0 auto;
   margin-left: auto;
+  margin-right: 12px;
   align-self: center;
 }
 

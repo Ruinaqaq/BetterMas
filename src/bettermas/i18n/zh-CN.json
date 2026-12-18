@@ -35,6 +35,7 @@
   "plugins.bettermas.config.settings.enable": "启用自动登录",
   "plugins.bettermas.config.settings.save": "保存并应用",
   "plugins.bettermas.config.settings.refresh": "刷新",
+  "plugins.bettermas.config.settings.refreshed": "已刷新设置",
   "plugins.bettermas.config.settings.loading": "正在读取自动登录设置…",
   "plugins.bettermas.config.settings.loadFailed": "读取自动登录设置失败",
   "plugins.bettermas.config.settings.saveFailed": "应用自动登录设置失败",
