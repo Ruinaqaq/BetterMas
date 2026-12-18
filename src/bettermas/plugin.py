@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -30,6 +32,11 @@ from auto_mas_core import (
     ui,
 )
 from pydantic import Field
+
+from .catalog import build_catalog
+from .runtime import RuntimeController, RuntimeSettings
+
+logger = logging.getLogger("bettermas")
 
 WINLOGON_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 POLICY_GET_PRIVATE_INFORMATION = 0x00000004
@@ -420,12 +427,50 @@ class SettingHintFields(ConfigGroup):
     )
 
 
+class ResolutionFields(ConfigGroup):
+    """任务期固定游戏分辨率：用 Unity 启动参数 / 游戏窗口校正，不改系统缩放。"""
+
+    FixedLaunch: bool = Field(
+        default=False,
+        description="任务开始时按「脚本 → 游戏进程」规则固定游戏分辨率",
+    )
+    GameResolutions: str = Field(
+        default="",
+        description="每行一条：脚本 -> 游戏进程 = 宽x高 [窗口|无边框|全屏]；分辨率用固定选项，推荐值随脚本自动带出，游戏进程可留空",
+    )
+    RestoreAfterTask: bool = Field(
+        default=True,
+        description="任务结束后恢复运行前的游戏窗口尺寸与 Unity 分辨率记录",
+    )
+
+
+class InputMethodFields(ConfigGroup):
+    """任务期输入法：锁定英语（美国），结束后还原。"""
+
+    LockEnglish: bool = Field(
+        default=False,
+        description="任务运行期间把输入法固定为英语（美国）键盘",
+    )
+    RestoreAfterTask: bool = Field(
+        default=True,
+        description="任务结束后还原任务开始前的输入法",
+    )
+
+
 class BetterMasConfig(PluginConfig):
-    """插件自有配置：只保留设置入口提示，账户密码仍写入 Windows LSA。"""
+    """插件自有配置：自动登录提示 + 任务期护航设置。"""
 
     Status: SettingHintFields = Field(
         default_factory=SettingHintFields,
         description="设置说明",
+    )
+    Resolution: ResolutionFields = Field(
+        default_factory=ResolutionFields,
+        description="启动分辨率固定",
+    )
+    InputMethod: InputMethodFields = Field(
+        default_factory=InputMethodFields,
+        description="输入法固定",
     )
 
 
@@ -437,10 +482,92 @@ class BetterMasPlugin(BasePlugin):
 
     config_class = BetterMasConfig
 
+    def __init__(self, config: Any = None, record: Any = None) -> None:
+        super().__init__(config=config, record=record)
+        self._runtime: RuntimeController | None = None
+
+    # ── 生命周期：任务期护航 ────────────────────────────────────────────────
+
+    async def on_enable(self) -> None:
+        """启用时挂接任务入口，并恢复上次异常中断留下的分辨率 / 输入法改动。"""
+        try:
+            runtime = self._get_runtime()
+            runtime.attach()
+            await asyncio.to_thread(runtime.recover)
+        except Exception:
+            logger.exception("bettermas: 启动任务期护航失败（自动登录功能不受影响）")
+
+    async def on_disable(self) -> None:
+        """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
+        if self._runtime is not None:
+            try:
+                self._runtime.detach()
+            except Exception:
+                logger.exception("bettermas: 停用任务期护航失败")
+
+    def _get_runtime(self) -> RuntimeController:
+        if self._runtime is None:
+            self._runtime = RuntimeController(self._runtime_settings, self._data_dir())
+        return self._runtime
+
+    def _runtime_settings(self) -> RuntimeSettings:
+        """把宿主 PluginConfig 投影成运行期护航使用的纯数据设置。"""
+        cfg = getattr(self, "config", None)
+        resolution = getattr(cfg, "Resolution", None)
+        input_method = getattr(cfg, "InputMethod", None)
+        return RuntimeSettings(
+            fixed_resolution_enabled=bool(getattr(resolution, "FixedLaunch", False)),
+            game_resolutions=str(getattr(resolution, "GameResolutions", "") or ""),
+            restore_resolution_after_task=bool(
+                getattr(resolution, "RestoreAfterTask", True)
+            ),
+            ime_lock_english=bool(getattr(input_method, "LockEnglish", False)),
+            ime_restore_after_task=bool(
+                getattr(input_method, "RestoreAfterTask", True)
+            ),
+        )
+
+    @staticmethod
+    def _data_dir() -> Path:
+        """运行期 journal 目录：<宿主 data>/bettermas（取不到时退回系统临时目录）。"""
+        try:
+            from auto_mas_core import Config
+
+            return Path(str(Config.data_path)) / "bettermas"
+        except Exception:  # pragma: no cover - 宿主外独立运行时的兜底
+            logger.warning("bettermas: 读取宿主 Config.data_path 失败，改用临时目录")
+            return Path(tempfile.gettempdir()) / "auto-mas-bettermas"
+
+    def _runtime_status(self) -> dict[str, Any]:
+        if self._runtime is None:
+            return {
+                "active": False,
+                "hooks": {"attached": [], "errors": []},
+                "events": [],
+                "config": {},
+            }
+        try:
+            return self._runtime.snapshot()
+        except Exception as exc:
+            logger.exception("bettermas: 读取任务期护航状态失败")
+            return {"active": False, "hooks": {"attached": [], "errors": [str(exc)]}}
+
     @plugin_route("/status")
     async def status(self) -> dict[str, Any]:
         """返回当前自动登录状态；密码明文永不离开 LSA。"""
-        return {"code": 200, "status": "success", "data": _status_payload()}
+        data = _status_payload()
+        data["runtime"] = self._runtime_status()
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/catalog")
+    async def catalog(self) -> dict[str, Any]:
+        """设置页自动填充：已配置托管、常见脚本预设与运行中的游戏进程。"""
+        try:
+            data = await asyncio.to_thread(build_catalog)
+        except Exception as exc:
+            logger.exception("bettermas: 读取脚本 / 游戏进程目录失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {"code": 200, "status": "success", "data": data}
 
     @plugin_route("/apply", methods=["POST"])
     async def apply(self, request: Any) -> dict[str, Any]:

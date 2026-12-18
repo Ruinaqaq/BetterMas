@@ -1,4 +1,4 @@
-<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录","en-US":"● Windows Auto Sign-in","ja-JP":"● Windows 自動サインイン"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS"],"en-US":["Tools","AutoLogin","MAS"],"ja-JP":["ツール","自動サインイン","MAS"]}} -->
+<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录\n● 启动分辨率固定\n● 输入法固定","en-US":"● Windows Auto Sign-in\n● Startup Resolution Lock\n● Input Method Lock","ja-JP":"● Windows 自動サインイン\n● 起動解像度固定\n● 入力方式固定"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS"],"en-US":["Tools","AutoLogin","MAS"],"ja-JP":["ツール","自動サインイン","MAS"]}} -->
 
 # 更好的MAS
 
@@ -10,6 +10,8 @@
 - **紧凑卡片**：卡片标题为「Windows自动登录」，启用开关（无文字标签，说明气泡在标题旁）和展开箭头按钮放在标题右侧，其余内容默认收起：未展开时是右箭头，展开后是下箭头。
 - **密码校验**：顶部状态条右侧的「校验」按钮会校验表单里输入的密码；密码留空时校验当前已保存的密码，只读不改设置，结果以顶部居中的胶囊弹窗提示：通过时白底显示「校验通过」，未通过时红底显示具体原因（如「密码不正确」「账户已被锁定」），两者停留时间相同。
 - **左侧工具页**：查看当前自动登录状态，或打开随包附带的独立 `BetterMas.exe` 设置工具。
+- **启动分辨率固定**：任务开始时按「脚本 → 游戏进程」规则，用 Unity 启动参数固定游戏分辨率；脚本自己拉起游戏时自动校正该游戏窗口。任务结束后按 Unity 注册表快照恢复运行前分辨率，游戏未退出则等退出后还原。
+- **输入法固定**：任务运行期间把输入法固定为英语（美国）并持续纠正偏离的前台窗口，任务结束（含取消 / 异常）后还原任务开始前的输入法。
 - **当前账户检测**：自动读取当前 Windows 登录账户，一键填入用户名和域。
 - **三语界面**：简体中文、English、日本語。
 
@@ -48,9 +50,34 @@
 
 校验会通过 UAC 提权运行 `apply_helper.py`，只读、不修改任何设置；结果以顶部居中胶囊弹窗提示：通过时白底显示「校验通过」；未通过时红底只显示未通过原因（如密码不正确、账户已被锁定等），两者停留时间相同。如果账户配置了输错锁定策略请谨慎使用。
 
-### 为什么插件里有一个 `config_class`
+### 任务期护航
 
-`BetterMasConfig` 只声明了一个 **只读提示字段**（保证设置入口可见）。真正的账户和密码仍然由自定义设置面板处理，不写入插件配置。
+设置页下方新增两张卡片，配置保存在插件自己的 `bettermas.yaml`（`Resolution` / `InputMethod` 两组），不涉及密码或 LSA。
+
+**启动分辨率固定**
+
+- 标题右侧总开关控制是否启用；展开后每行一条规则：`脚本 -> 游戏进程 = 宽x高 模式`，例如：
+
+  ```text
+  BetterGI -> YuanShen.exe = 1920x1080 窗口
+  MAA -> MuMuPlayer.exe = 1280x720 无边框
+  * = 1600x900 窗口
+  ```
+
+- `脚本` 匹配托管名或脚本 exe（不区分大小写），`*` 表示任意；`游戏进程` 可留空，留空时读托管配置里的进程名。
+- 分辨率从固定选项里选：`1280×720`、`1600×900`、`1920×1080`、`2560×1440`、`3840×2160`；推荐项会按脚本自动切换（PC 端原神 / 崩铁 / 绝区零 / 鸣潮 / 异环等推荐 1920×1080，明日方舟 / 终末地 / 蔚蓝档案 / M9A 等推荐 1280×720），也可以手动改。
+- 「导入已配置托管」会读取 AUTO-MAS 里已有的托管，自动填入脚本名和游戏进程；也可以直接在下拉里选脚本或进程，插件会带出对应进程与推荐分辨率。
+- 旧配置里已有的自定义分辨率会以「（当前）」保留，不会被清掉。
+- 模式支持 `窗口` / `无边框` / `全屏`。
+- 宿主自己启动游戏（Client 类型）时，直接给游戏进程追加 `-screen-width` / `-screen-height` / `-screen-fullscreen`（无边框再加 `-popupwindow`），旧的分辨率参数会先被剔除；脚本自己拉起游戏时，任务开始后按进程名找到游戏主窗口，把客户区校正到规则尺寸，不碰脚本窗口。
+- 任务结束时还原游戏窗口尺寸，并按 Unity 的 `Screenmanager Resolution *` 注册表记录还原运行前的分辨率；游戏还没退出时先记入 journal，等进程退出后再还原。宿主崩溃后下次启用插件会按 journal 补做恢复。
+- 「任务结束后恢复运行前分辨率」可单独关闭，关闭后只固定本次启动、不做还原。
+
+**输入法固定**
+
+- 「任务期间固定英文输入法」：任务开始向所有窗口广播切换到英语（美国）键盘布局，并在任务运行期间持续纠正偏离英文的前台窗口；系统未安装英语（美国）布局时会在任务日志里提示，不会中断任务。
+- 「任务结束后还原输入法」：任务结束（含取消 / 异常）时把任务开始前前台窗口的键盘布局还原。
+- 如果另一个插件（例如「前置环境层」）已经接管任务入口，本插件会拒绝重复挂接以避免双重锁输入法 / 双重追加参数；设置页会显示冲突提示。反过来说，本插件先挂接时，「前置环境层」的同类护航会自动让位。
 
 ## 安全设计
 
@@ -77,6 +104,9 @@ bettermas\
     └── bettermas\
         ├── __init__.py
         ├── plugin.py
+        ├── runtime.py
+        ├── resolution.py
+        ├── winapi.py
         ├── apply_helper.py
         ├── bin\BetterMas.exe
         ├── i18n\*.json
@@ -145,8 +175,8 @@ $uv = 'D:\程序\AUTO-MAS\runtime\tools\uv\0.12.3\uv.exe'
 - [ ] `keywords` 含 `auto-mas-plugin` 和唯一的 `auto-mas-id:bettermas`。
 - [ ] `ui/manifest.json` 的 `pages` 同时包含 `overview` 和 `settings`，`panelApi` 为 `2`。
 - [ ] `bindings` 同时包含 `{"surface":"tools","page":"overview"}` 和 `{"surface":"settings","page":"settings"}`。
-- [ ] `config_class` 存在且至少有一个可见分组（本插件用只读提示保证设置入口）。
-- [ ] wheel 包含 `ui/*`、`i18n/*.json`、`apply_helper.py`、`bin/*.exe`。
+- [ ] `config_class` 存在且至少有一个可见分组（`Status` 只读提示 + `Resolution` / `InputMethod` 两组护航设置）。
+- [ ] wheel 包含 `ui/*`、`i18n/*.json`、`apply_helper.py`、`runtime.py`、`resolution.py`、`winapi.py`、`bin/*.exe`。
 - [ ] 样式全部包在 `@scope (.mas-plugin-root[data-plugin-id='bettermas'])` 内，没有 `:root`、`body`、`*` 或裸元素选择器。
 - [ ] 三个语言文件都有同一组 key，界面无裸 i18n key。
 - [ ] `CHANGELOG.md` 使用 `## [版本] - 日期` 格式，`[project.urls]` 有公开 `Changelog` 链接。

@@ -155,6 +155,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 设置页滚动容器始终预留滚动条槽位：展开最后一张卡片时不会因滚动条出现而把内容整体往左挤。 */
+.plugin-settings-content {
+  scrollbar-gutter: stable;
+}
+
+/* 帮助气泡挂载在 body 下（不在 .mas-plugin-root 作用域内），需要单独约束宽度与排版，否则文字不换行会把气泡撑得极宽并导致定位漂移。 */
+.bettermas-help-popover {
+  max-width: 320px;
+}
+
+.bettermas-help-popover .bettermas-help-content {
+  max-width: 288px;
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+/* 展开内容里的悬停提示（Tooltip 同样挂载在 body 下，需单独约束宽度与换行）。 */
+.bettermas-help-tooltip {
+  max-width: 320px;
+}
+
+.bettermas-help-tooltip-content {
+  max-width: 288px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
 @scope (.mas-plugin-root[data-plugin-id='bettermas']) {
   .bettermas-settings-page {
     display: flex;
@@ -477,6 +507,214 @@
     font-size: 13px;
   }
 
+  /* ── 任务期护航卡片：游戏分辨率 / 输入法 ─────────────────────────────── */
+  .bettermas-behavior-card {
+    margin-top: 16px;
+  }
+
+  .bettermas-rule-panel {
+    padding: 16px 18px 14px;
+  }
+
+  .bettermas-rule-panel .bettermas-rule-head {
+    margin-top: 0;
+  }
+
+  /* 表单面板内的开关行用分隔线，避免与面板形成两层卡片 */
+  .bettermas-form-panel > .bettermas-switch-row {
+    margin-top: 0;
+    padding: 14px 0;
+    border-top: 1px solid var(--ant-color-border-secondary);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .bettermas-form-panel > .bettermas-switch-row:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .bettermas-form-panel > .bettermas-switch-row:last-child {
+    padding-bottom: 0;
+  }
+
+  .bettermas-rule-head,
+  .bettermas-rule-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) 32px;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .bettermas-rule-head {
+    margin-top: 14px;
+    padding: 0 0 6px;
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+  }
+
+  /* 分辨率列标题旁的小问号：沿用表头的字号和颜色，不打破列表对齐。 */
+  .bettermas-rule-head-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .bettermas-rule-head-cell .bettermas-help-trigger {
+    width: 15px;
+    height: 15px;
+    font-size: 12px;
+  }
+
+  .bettermas-rule-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .bettermas-rule-row .ant-select {
+    width: 100%;
+  }
+
+  /* 脚本 / 游戏进程 支持下拉选择：补上与分辨率、模式一致的下拉箭头（autoComplete 默认没有箭头）。 */
+  .bettermas-rule-script .ant-select-selector::before,
+  .bettermas-rule-process .ant-select-selector::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    inset-inline-end: 11px;
+    width: 12px;
+    height: 12px;
+    margin-top: -6px;
+    background-color: var(--ant-color-text-quaternary, rgba(0, 0, 0, 0.25));
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='64 64 896 896'%3E%3Cpath d='M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 654.2 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3.1-12.7-6.4-12.7z'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='64 64 896 896'%3E%3Cpath d='M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 654.2 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3.1-12.7-6.4-12.7z'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
+    transition: transform 0.2s ease, background-color 0.2s ease;
+    pointer-events: none;
+  }
+
+  .bettermas-rule-script.ant-select-open .ant-select-selector::before,
+  .bettermas-rule-process.ant-select-open .ant-select-selector::before {
+    background-color: var(--ant-color-text-tertiary);
+    transform: rotate(180deg);
+  }
+
+  /* 给右侧箭头留出空间，避免输入文本压到箭头。 */
+  .bettermas-rule-row .ant-select.bettermas-rule-script .ant-select-selector .ant-select-selection-search,
+  .bettermas-rule-row .ant-select.bettermas-rule-process .ant-select-selector .ant-select-selection-search {
+    inset-inline-end: 28px;
+    right: 28px;
+  }
+
+  /* 脚本 / 游戏进程 是可输入的 AutoComplete，浏览器默认给文本输入光标（I 型）；
+     与分辨率、模式两个下拉框保持一致，悬停时显示小手。
+     antd 对可搜索 Select 的 input 有一条更高优先级规则设为 cursor: auto，这里带上 .ant-select-selector 提高优先级覆盖它。 */
+  .bettermas-rule-row .ant-select.bettermas-rule-script .ant-select-selector,
+  .bettermas-rule-row .ant-select.bettermas-rule-process .ant-select-selector,
+  .bettermas-rule-row .ant-select.bettermas-rule-script .ant-select-selector .ant-select-selection-search-input,
+  .bettermas-rule-row .ant-select.bettermas-rule-process .ant-select-selector .ant-select-selection-search-input {
+    cursor: pointer;
+  }
+
+  /* 分辨率 / 模式 使用原生 Select：给箭头补上与自动完成框一致的展开旋转动画。 */
+  .bettermas-rule-resolution .ant-select-arrow .anticon,
+  .bettermas-rule-mode .ant-select-arrow .anticon {
+    transition: transform 0.2s ease;
+  }
+
+  .bettermas-rule-resolution.ant-select-open .ant-select-arrow .anticon,
+  .bettermas-rule-mode.ant-select-open .ant-select-arrow .anticon {
+    transform: rotate(180deg);
+  }
+
+  .bettermas-rule-remove.ant-btn {
+    padding: 0;
+  }
+
+  .bettermas-rule-add {
+    margin-top: 10px;
+  }
+
+  .bettermas-rule-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .bettermas-rule-toolbar .bettermas-rule-add {
+    margin-top: 0;
+  }
+
+  .bettermas-rule-empty {
+    margin-top: 10px;
+    padding: 12px;
+    border: 1px dashed var(--ant-color-border);
+    border-radius: var(--ant-border-radius-lg);
+    color: var(--ant-color-text-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .bettermas-rule-hint {
+    margin-top: 8px;
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .bettermas-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .bettermas-switch-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .bettermas-switch-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ant-color-text);
+    font-size: 13px;
+  }
+
+  .bettermas-switch-desc {
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .bettermas-runtime-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 12px;
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .bettermas-runtime-note .anticon {
+    margin-top: 2px;
+    color: var(--ant-color-primary);
+  }
+
   @media (max-width: 720px) {
     .bettermas-fields {
       grid-template-columns: 1fr;
@@ -486,6 +724,15 @@
     .bettermas-action-bar {
       align-items: flex-start;
       flex-direction: column;
+    }
+
+    .bettermas-rule-head {
+      display: none;
+    }
+
+    .bettermas-rule-row {
+      grid-template-columns: repeat(4, minmax(96px, 1fr)) 28px;
+      gap: 6px;
     }
   }
 
