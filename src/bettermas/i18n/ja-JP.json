@@ -107,6 +107,7 @@
   "plugins.bettermas.config.settings.resolution.mode.borderless": "ボーダーレス",
   "plugins.bettermas.config.settings.resolution.mode.fullscreen": "全画面",
   "plugins.bettermas.config.settings.resolution.empty": "ルールがありません。「ルールを追加」をクリックして、例：MAA -> MuMuPlayer.exe = 1280×720 ボーダーレス のように入力してください。",
+  "plugins.bettermas.config.settings.resolution.ruleErrorsTitle": "一部のルールが無効です（{count} 件）：",
   "plugins.bettermas.config.settings.resolution.add": "ルールを追加",
   "plugins.bettermas.config.settings.resolution.remove": "このルールを削除",
   "plugins.bettermas.config.settings.resolution.deleteConfirm": "この解像度ルールを削除しますか？",

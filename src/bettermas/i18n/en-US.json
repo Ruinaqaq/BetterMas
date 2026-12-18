@@ -107,6 +107,7 @@
   "plugins.bettermas.config.settings.resolution.mode.borderless": "Borderless",
   "plugins.bettermas.config.settings.resolution.mode.fullscreen": "Fullscreen",
   "plugins.bettermas.config.settings.resolution.empty": "No rules yet. Click \"Add rule\" and write one, e.g. MAA -> MuMuPlayer.exe = 1280×720 borderless.",
+  "plugins.bettermas.config.settings.resolution.ruleErrorsTitle": "Some rules were ignored ({count}):",
   "plugins.bettermas.config.settings.resolution.add": "Add rule",
   "plugins.bettermas.config.settings.resolution.remove": "Remove this rule",
   "plugins.bettermas.config.settings.resolution.deleteConfirm": "Delete this resolution rule?",

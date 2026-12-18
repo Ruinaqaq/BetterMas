@@ -203,34 +203,55 @@ def match_script_rule(
 ) -> ResolutionRule | None:
     """为「某个脚本 + 它控制的游戏进程」匹配一条规则。
 
-    匹配顺序（先写先匹配，逐轮筛选）：
+    匹配顺序（逐轮筛选，先写先匹配；通配规则不能遮蔽专属规则）：
 
-    1. 写了游戏进程的规则：脚本命中且进程命中；
-    2. 没写游戏进程的规则：脚本命中（用托管里配好的游戏）；
-    3. 兼容旧写法：规则左侧直接写的就是游戏名 / 进程名。
+    1. 写了游戏进程的专属脚本规则：脚本命中且进程命中；
+    2. 没写游戏进程的专属脚本规则：脚本命中；
+    3. 兼容旧写法：规则左侧直接写的就是游戏名 / 进程名；
+    4. 通配脚本 + 指定游戏进程规则（``* -> 进程``）；
+    5. 通配默认规则（``*`` / ``* -> *``）。
     """
 
     script_variants = _key_variants(script_name) | _key_variants(script_exe)
     game_variants = _key_variants(game_process)
     ordered = list(rules)
 
+    def _is_wildcard(rule: ResolutionRule) -> bool:
+        return rule.key == "*"
+
+    # 1. 专属脚本 + 指定进程（优先级最高）
     for rule in ordered:
-        if not rule.process_key:
+        if _is_wildcard(rule) or not rule.process_key:
             continue
-        if rule.key != "*" and not (_key_variants(rule.key) & script_variants):
+        if not (_key_variants(rule.key) & script_variants):
             continue
         if _key_variants(rule.process_key) & game_variants:
             return rule
 
+    # 2. 专属脚本 + 未指定进程（使用托管里配好的游戏）
     for rule in ordered:
-        if rule.process_key:
+        if _is_wildcard(rule) or rule.process_key:
             continue
-        if rule.key != "*" and not (_key_variants(rule.key) & script_variants):
-            continue
-        return rule
+        if _key_variants(rule.key) & script_variants:
+            return rule
 
+    # 3. 兼容旧写法：规则左侧直接写游戏名 / 进程名
     for rule in ordered:
-        if _key_variants(rule.key) & game_variants:
+        if rule.key in ("*",) or not (_key_variants(rule.key) & game_variants):
+            continue
+        if not rule.process_key or (_key_variants(rule.process_key) & game_variants):
+            return rule
+
+    # 4. 通配脚本 + 指定进程
+    for rule in ordered:
+        if not _is_wildcard(rule) or not rule.process_key:
+            continue
+        if _key_variants(rule.process_key) & game_variants:
+            return rule
+
+    # 5. 通配默认
+    for rule in ordered:
+        if _is_wildcard(rule) and not rule.process_key:
             return rule
 
     return None

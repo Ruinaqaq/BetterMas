@@ -1,15 +1,17 @@
 """任务运行期护航：启动参数固定分辨率 + 输入法任务期锁定 / 归还 + 异常恢复。
 
-宿主没有官方的「插件任务生命周期 hook」，本模块在插件启用时对宿主的两个执行入口做
-**可逆的、进程内** 包装（不写宿主文件、不改宿主配置）：
+宿主没有官方的「插件任务生命周期 hook」，本模块在插件启用时对宿主的
+**可逆的、进程内** 任务执行入口 ``TaskBase.run`` 做一次性包装（不写宿主文件、
+不改宿主配置）。该入口覆盖全部任务层级，因此同时接管：
 
-  ``ScriptExpander._run_task``   → 任务级：进入时把输入法固定为英语（美国）并启动守护纠正，
+  ``ScriptExpander``            → 任务级：进入时把输入法固定为英语（美国）并启动守护纠正，
                                    任务结束（含被取消 / 异常）时还原任务开始前的输入法；
-  ``AutoProxyTask.main_task``    → 账号级：按「脚本 → 它控制的游戏进程」匹配分辨率规则。
+  ``AutoProxyTask`` / ``UserExpander`` → 账号级：按「脚本 → 它控制的游戏进程」匹配分辨率规则。
+                                   旧专项经 ``_LegacyExecution`` 执行桥执行，会解包到其 owner；
                                    游戏由宿主启动（``Game.Type == "Client"``）时，在
                                    ``await game_manager.open_process(...)`` 上追加
                                    ``-screen-width/-screen-height/-screen-fullscreen`` 启动参数；
-                                   游戏由脚本自己拉起时，任务开始后按进程名找到游戏主窗口，
+                                   游戏由脚本自己拉起或宿主跳过启动时，按进程名找到游戏主窗口，
                                    把客户区校正到规则尺寸（不碰脚本自己的窗口）。两种路径都会在
                                    需要时快照 Unity 注册表分辨率，任务结束后还原。
 
@@ -26,6 +28,7 @@ import importlib
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -67,10 +70,15 @@ WINDOW_FIT_MAX_ATTEMPTS = 3
 # 绝不作为分辨率目标的宿主进程（防止规则写错把 AUTO-MAS 自己改掉）
 HOST_EXE_NAMES = {"auto-mas.exe", "auto-mas updater.exe"}
 
-# (模块路径, 类名, 方法名)
-_HOOK_SPECS: tuple[tuple[str, str, str], ...] = (
-    ("app.task.script_expander", "ScriptExpander", "_run_task"),
-    ("app.task.general.AutoProxy", "AutoProxyTask", "main_task"),
+# (模块路径, 类名, 方法名, 包装类型)
+# TaskBase.run 是所有 L2/L3/L4 执行器以及旧专项 _LegacyExecution 执行桥的共同入口，
+# 包装一次即可覆盖预置脚本和各插件适配器的 AutoProxyTask / UserExpander；
+# 同时挂接直接入口作为兜底与明确覆盖（重复进入由引用计数对称配对，不会双还原）。
+_HOOK_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("app.task.lifecycle", "TaskBase", "run", "task_run"),
+    ("app.task.script_expander", "ScriptExpander", "_run_task", "task"),
+    ("app.task.general.AutoProxy", "AutoProxyTask", "main_task", "account"),
+    ("app.task.user_expander", "UserExpander", "main_task", "account"),
 )
 
 
@@ -82,6 +90,20 @@ def _now_iso(ts: float | None = None) -> str:
 
 def _hkl_text(value: int) -> str:
     return f"0x{int(value) & 0xFFFFFFFF:08X}"
+
+
+def _host_client_executable_path(owner: Any) -> str:
+    """借宿主客户端控制器提前解析本地游戏 exe 路径；非旧版/新插件配置失败时返回空。"""
+
+    if owner is None:
+        return ""
+    try:
+        from app.task.client import client_executable_path
+
+        path = client_executable_path(owner)
+    except Exception:
+        return ""
+    return str(path).strip() if path else ""
 
 
 # ── 持久化 journal ──────────────────────────────────────────────────────────
@@ -183,6 +205,7 @@ class RuntimeController:
         self._stop = threading.Event()
         self._task_session: dict[str, Any] | None = None
         self._task_depth = 0
+        self._account_sessions: dict[int, dict[str, Any]] = {}
         self._last_input: dict[str, Any] | None = None
 
     # ── 生命周期 ─────────────────────────────────────────────────────────
@@ -216,10 +239,43 @@ class RuntimeController:
                 logger.exception("bettermas runtime: 插件停用时还原输入法失败")
             self._last_input = self._public_ime(session["ime"])
 
+    def _find_foreign_owner(self) -> str | None:
+        """检查宿主核心入口是否已被其它插件（如前置环境层）接管。"""
+
+        candidates: list[tuple[str, Any]] = []
+        try:
+            from app.task.lifecycle import TaskBase
+
+            candidates.append(("TaskBase.run", getattr(TaskBase, "run", None)))
+        except Exception:
+            pass
+        for module in list(sys.modules.values()):
+            name = getattr(module, "__name__", "")
+            if not name.startswith("app.task"):
+                continue
+            for cls_name in ("ScriptExpander", "AutoProxyTask", "UserExpander"):
+                cls = getattr(module, cls_name, None)
+                if cls is None:
+                    continue
+                for method_name in ("main_task", "_run_task"):
+                    method = getattr(cls, method_name, None)
+                    if callable(method):
+                        candidates.append((f"{cls_name}.{method_name}", method))
+        for label, method in candidates:
+            if getattr(method, "__preflight_owner__", None) is not None:
+                return label
+        return None
+
     def _install_hooks(self) -> None:
         controller = self
+        foreign = self._find_foreign_owner()
+        if foreign is not None:
+            message = "任务入口已被其他插件接管，请只启用一个任务期护航插件"
+            self._attach_errors.append(f"{foreign}：{message}")
+            logger.warning("bettermas runtime: 挂接 %s 失败：%s", foreign, message)
+            return
 
-        for module_name, class_name, method_name in _HOOK_SPECS:
+        for module_name, class_name, method_name, kind in _HOOK_SPECS:
             try:
                 module = importlib.import_module(module_name)
                 cls = getattr(module, class_name)
@@ -229,10 +285,12 @@ class RuntimeController:
                 if getattr(current, "__preflight_owner__", None) is not None:
                     raise RuntimeError("任务入口已被其他插件接管，请只启用一个任务期护航插件")
                 original = getattr(current, "__bettermas_original__", current)
-                if method_name == "_run_task":
+                if kind == "task":
                     wrapper = controller._make_run_task_wrapper(original)
-                else:
+                elif kind == "account":
                     wrapper = controller._make_main_task_wrapper(original)
+                else:
+                    wrapper = controller._make_task_run_wrapper(original)
                 wrapper.__bettermas_original__ = original  # type: ignore[attr-defined]
                 wrapper.__bettermas_owner__ = id(controller)  # type: ignore[attr-defined]
                 setattr(cls, method_name, wrapper)
@@ -248,7 +306,7 @@ class RuntimeController:
                 )
 
     def _uninstall_hooks(self) -> None:
-        for module_name, class_name, method_name in _HOOK_SPECS:
+        for module_name, class_name, method_name, _kind in _HOOK_SPECS:
             try:
                 module = importlib.import_module(module_name)
                 cls = getattr(module, class_name)
@@ -264,6 +322,29 @@ class RuntimeController:
         self._attached = []
 
     # ── 宿主入口包装 ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _classify_task_run(task_obj: Any) -> tuple[str | None, Any]:
+        """判断一次 TaskBase.run 属于任务级还是账号级；覆盖旧专项执行桥。"""
+
+        cls = type(task_obj)
+        if cls.__name__ == "ScriptExpander" or cls.__module__ == "app.task.script_expander":
+            return "task", task_obj
+        if cls.__name__ == "_LegacyExecution":
+            owner = getattr(task_obj, "owner", None)
+            if owner is None:
+                return None, None
+            owner_cls = type(owner)
+            if owner_cls.__name__.endswith("AutoProxyTask") or owner_cls.__module__.endswith(
+                ".AutoProxy"
+            ):
+                return "account", owner
+            return None, None
+        if cls.__name__.endswith("AutoProxyTask") or cls.__module__.endswith(".AutoProxy"):
+            return "account", task_obj
+        if any(base.__name__ == "UserExpander" for base in cls.__mro__):
+            return "account", task_obj
+        return None, None
 
     def _make_run_task_wrapper(self, original: Callable[..., Any]) -> Callable[..., Any]:
         controller = self
@@ -289,13 +370,37 @@ class RuntimeController:
 
         return _bettermas_main_task
 
+    def _make_task_run_wrapper(self, original: Callable[..., Any]) -> Callable[..., Any]:
+        controller = self
+
+        async def _bettermas_task_run(task_obj: Any, *args: Any, **kwargs: Any) -> Any:
+            role, target = controller._classify_task_run(task_obj)
+            if role == "task":
+                session = controller._begin_task_session(target)
+                try:
+                    return await original(task_obj, *args, **kwargs)
+                finally:
+                    controller._end_task_session(session)
+            if role == "account":
+                session = controller._begin_account_session(target)
+                try:
+                    return await original(task_obj, *args, **kwargs)
+                finally:
+                    controller._end_account_session(session)
+            return await original(task_obj, *args, **kwargs)
+
+        return _bettermas_task_run
+
     # ── 任务级：输入法锁定 / 归还 ────────────────────────────────────────
 
     def _begin_task_session(self, expander: Any = None) -> dict[str, Any] | None:
         with self._lock:
             self._task_depth += 1
-            if self._task_depth > 1:
-                return None  # 嵌套进入：沿用最外层会话
+            existing = self._task_session
+            if existing is not None:
+                # 嵌套 / 并发任务共用最外层会话；每个 begin 都返回有效 session，
+                # 对应的 end 才能对称递减引用计数。
+                return existing
             settings = self._safe_settings()
             session: dict[str, Any] = {
                 "startedAt": _now_iso(),
@@ -414,10 +519,11 @@ class RuntimeController:
             except Exception:
                 pass
         restore = bool(ime.get("restoreEnabled"))
-        self.journal.update(lambda data: data.__setitem__("pendingInput", None))
         if not ime.get("switched"):
+            self.journal.update(lambda data: data.__setitem__("pendingInput", None))
             return
         if not restore:
+            self.journal.update(lambda data: data.__setitem__("pendingInput", None))
             ime["restored"] = None
             self._add_event("ime", "任务结束：未开启「结束后还原输入法」，保持英语（美国）键盘")
             return
@@ -430,6 +536,8 @@ class RuntimeController:
         ime["restoredAt"] = _now_iso()
         ime["restored"] = bool(ok)
         if ok:
+            # 只有确认恢复成功才清掉 journal 记录；失败时保留给下次启用 recover() 重试。
+            self.journal.update(lambda data: data.__setitem__("pendingInput", None))
             self._add_event(
                 "ime",
                 f"任务结束：输入法已还原为「{ime.get('originalLanguage')}」（{ime.get('originalHkl')}）",
@@ -437,7 +545,8 @@ class RuntimeController:
         else:
             self._add_event(
                 "ime",
-                f"任务结束：还原原输入法失败（{ime.get('originalLanguage')} {ime.get('originalHkl')}）",
+                f"任务结束：还原原输入法失败（{ime.get('originalLanguage')} {ime.get('originalHkl')}），"
+                "已保留恢复记录，下次启用插件时重试",
                 "warn",
             )
 
@@ -445,11 +554,15 @@ class RuntimeController:
         if session is None:
             return
         with self._lock:
-            self._task_depth = max(0, self._task_depth - 1)
+            if self._task_depth <= 0:
+                return
+            self._task_depth -= 1
             if self._task_depth > 0:
                 return
-            if self._task_session is session:
-                self._task_session = None
+            current = self._task_session
+            self._task_session = None
+        if current is not session and current is not None:
+            session = current
         ime = session.get("ime")
         if ime:
             try:
@@ -461,31 +574,80 @@ class RuntimeController:
     # ── 账号级：启动参数固定分辨率 + 运行前分辨率快照 / 还原 ─────────────
 
     def _begin_account_session(self, task: Any) -> dict[str, Any] | None:
+        task_key = id(task)
+        with self._lock:
+            existing = self._account_sessions.get(task_key)
+            if existing is not None:
+                # TaskBase.run 与具体 main_task 可能同时挂接（或异常嵌套）；
+                # 复用同一会话并计数，等所有进入点退出后再统一还原。
+                existing["_refs"] = int(existing.get("_refs") or 1) + 1
+                return existing
         settings = self._safe_settings()
         if not bool(getattr(settings, "fixed_resolution_enabled", True)):
             return None
         try:
-            script_config = task.script_config
+            script_config = getattr(task, "script_config", None)
+            if script_config is None:
+                return None
             game = getattr(script_config, "Game", None) or getattr(
                 script_config, "game", None
             )
-            script = getattr(script_config, "Script", None)
-            game_type = str(getattr(game, "Type", "") or "")
-            game_path = getattr(task, "game_path", None)
-            game_manager = getattr(task, "game_manager", None)
+            script = getattr(script_config, "Script", None) or getattr(
+                script_config, "script", None
+            )
             info = getattr(script_config, "Info", None) or getattr(
                 script_config, "info", None
             )
             script_name = str(
                 getattr(info, "Name", "") or getattr(info, "name", "") or ""
             ).strip()
-            script_exe = str(getattr(script, "ScriptPath", "") or "").strip()
+            if not script_name:
+                sinfo = getattr(getattr(task, "script_info", None), "info", None)
+                script_name = str(getattr(sinfo, "name", "") or "").strip()
+            game_type = str(
+                getattr(game, "Type", "") or getattr(game, "type", "") or ""
+            ).strip()
+            # AutoProxyTask.game_path 要到 prepare() 才赋值：先在包装器入口从
+            # 配置 / 宿主客户端控制器提前解析，保证启动参数路径能命中。
+            game_path = str(getattr(task, "game_path", None) or "").strip()
+            if not game_path:
+                # 与宿主启动逻辑一致：优先取当前选中的客户端控制器路径，
+                # 兼容新插件 ScriptEntry / GeneralConfig；测试或未接入时回退 Game.Path。
+                game_path = _host_client_executable_path(script_config)
+            if not game_path:
+                game_session = getattr(task, "game_session", None)
+                control = getattr(game_session, "control", None)
+                exe = getattr(control, "executable_path", None)
+                if exe:
+                    game_path = str(exe).strip()
+            if not game_path:
+                conf_path = getattr(game, "Path", None) or getattr(game, "path", None)
+                if conf_path:
+                    game_path = str(conf_path).strip()
+            game_manager = getattr(task, "game_manager", None)
             game_process = str(
                 getattr(game, "ProcessName", "")
                 or getattr(game, "process_name", "")
                 or ""
             ).strip()
-            game_key = game_process or str(game_path or "")
+            if not game_process and game_path:
+                game_process = Path(game_path).name
+            if not game_type and game_path:
+                game_type = "Client"
+            if not game_type:
+                game_session = getattr(task, "game_session", None)
+                control = getattr(game_session, "control", None)
+                if control is not None and (
+                    type(control).__name__.endswith("ClientControl")
+                    or type(control).__module__.endswith(".base.client")
+                ):
+                    game_type = "Client"
+            script_exe = str(
+                getattr(script, "ScriptPath", "")
+                or getattr(script, "script_path", "")
+                or ""
+            ).strip()
+            game_key = game_process or game_path
         except Exception:
             logger.debug("bettermas runtime: 读取任务信息失败", exc_info=True)
             return None
@@ -539,6 +701,8 @@ class RuntimeController:
             "startedAt": _now_iso(),
             "path": "window",
             "applied": False,
+            "launchStarted": False,
+            "launchSkipped": False,
             "launchedArgs": None,
             "window": None,
             "snapshot": None,
@@ -548,24 +712,74 @@ class RuntimeController:
         if (
             game_manager is not None
             and game_path
-            and game_type == "Client"
+            and game_type.lower() == "client"
             and Path(str(game_path)).name.lower() == target_name.lower()
         ):
             try:
                 task.game_manager = _GameLaunchProxy(self, session)
                 session["path"] = "launch"
+                # 宿主检测到游戏已在运行时不会调用 open_process；监听该情况并
+                # 回退为运行期窗口校正，避免选了启动路径后什么都不做。
+                if winapi is not None:
+                    self._start_launch_fallback(session)
             except Exception:
                 logger.warning(
                     "preflight runtime: 包装 game_manager 失败，改用游戏窗口校正", exc_info=True
                 )
+                session["path"] = "window"
         # 兜底：游戏由脚本自己拉起 → 任务开始后校正该游戏进程的窗口
         if session["path"] == "window":
             if winapi is None:
                 return None
             self._start_window_fit(session)
+        with self._lock:
+            session["_refs"] = 1
+            self._account_sessions[task_key] = session
         return session
 
     # ── 游戏窗口校正（脚本自己拉起游戏时） ────────────────────────────────
+
+    def _start_launch_fallback(self, session: dict[str, Any]) -> None:
+        """启动参数路径的兜底监听：宿主跳过启动时转成窗口校正。"""
+
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=self._launch_fallback_loop,
+            args=(session, stop),
+            name="bettermas-launch-fallback",
+            daemon=True,
+        )
+        session["_fitStop"] = stop
+        session["_fitThread"] = thread
+        thread.start()
+
+    def _launch_fallback_loop(self, session: dict[str, Any], stop: threading.Event) -> None:
+        target = session["target"]
+        deadline = time.time() + WINDOW_FIT_TIMEOUT
+        while not stop.wait(0.5) and time.time() < deadline:
+            if self._stop.is_set():
+                return
+            if session.get("launchStarted") or session.get("applied"):
+                return
+            try:
+                windows = winapi.find_process_windows(target)
+            except Exception:
+                windows = []
+            if not windows:
+                continue
+            if session.get("launchStarted") or session.get("applied"):
+                return
+            # 宿主只在检测到进程窗口已存在时跳过 open_process；此时切回窗口校正，
+            # 任务结束时按 _finalize_window 还原任务前的窗口尺寸。
+            session["path"] = "window"
+            session["launchSkipped"] = True
+            self._add_event(
+                "resolution",
+                f"{session['scriptName']}：宿主未启动游戏进程 {target}"
+                "（游戏可能已在运行），改用运行期窗口校正",
+            )
+            self._window_fit_loop(session, stop)
+            return
 
     def _start_window_fit(self, session: dict[str, Any]) -> None:
         stop = threading.Event()
@@ -586,6 +800,7 @@ class RuntimeController:
         target = session["target"]
         deadline = time.time() + WINDOW_FIT_TIMEOUT
         attempts = 0
+        failures = 0
         warned = False
         while not stop.wait(WINDOW_FIT_INTERVAL) and time.time() < deadline:
             if self._stop.is_set():
@@ -610,6 +825,7 @@ class RuntimeController:
                     continue
             state = winapi.apply_window_resolution(hwnd, rule.width, rule.height, rule.mode)
             if state.get("ok"):
+                failures = 0
                 attempts += 1
                 previous = session.get("window")
                 if previous:
@@ -628,13 +844,26 @@ class RuntimeController:
                 self._capture_snapshot_for_pid(session, int(win.get("pid") or 0))
                 if attempts >= WINDOW_FIT_MAX_ATTEMPTS:
                     return
-            elif not warned:
-                warned = True
-                self._add_event(
-                    "resolution",
-                    f"{session['scriptName']}：游戏窗口校正未生效（{state.get('message')}）",
-                    "warn",
-                )
+            else:
+                failures += 1
+                if not warned:
+                    warned = True
+                    self._add_event(
+                        "resolution",
+                        f"{session['scriptName']}：游戏窗口校正未生效（{state.get('message')}）",
+                        "warn",
+                    )
+                if failures >= WINDOW_FIT_MAX_ATTEMPTS:
+                    self._add_event(
+                        "resolution",
+                        f"{session['scriptName']}：游戏窗口校正连续 {failures} 次未生效，"
+                        f"停止重试（{state.get('message')}）",
+                        "warn",
+                    )
+                    return
+                # 退避重试：按失败次数线性拉长间隔，避免 0.8s 死循环刷 API / 日志。
+                if stop.wait(WINDOW_FIT_INTERVAL * failures):
+                    return
 
     def _capture_snapshot_for_pid(self, session: dict[str, Any], pid: int) -> None:
         """窗口路径下也能按游戏 exe 快照 Unity 运行前保存的分辨率。"""
@@ -666,6 +895,7 @@ class RuntimeController:
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> Any:
+        session["launchStarted"] = True
         rule: res_mod.ResolutionRule = session["rule"]
         orig = session["origManager"]
         exe = session["gameExe"]
@@ -708,6 +938,17 @@ class RuntimeController:
         if session is None:
             return
         task = session.get("task")
+        task_key = id(task) if task is not None else None
+        with self._lock:
+            if session.get("_finalized"):
+                return
+            refs = int(session.get("_refs") or 1) - 1
+            session["_refs"] = max(0, refs)
+            if refs > 0:
+                return
+            session["_finalized"] = True
+            if task_key is not None and self._account_sessions.get(task_key) is session:
+                self._account_sessions.pop(task_key, None)
         try:
             if task is not None and isinstance(getattr(task, "game_manager", None), _GameLaunchProxy):
                 task.game_manager = session["origManager"]
@@ -741,6 +982,16 @@ class RuntimeController:
         try:
             if path == "window":
                 self._finalize_window(session, record)
+            elif not session.get("applied") and not session.get("launchStarted"):
+                message = (
+                    f"{session['scriptName']}：宿主未调用启动流程"
+                    f"（游戏可能已在运行），且任务期间未捕获到 {session['target']} 窗口，"
+                    "未应用分辨率"
+                )
+                record["restore"] = "宿主跳过启动且未捕获到游戏窗口，未应用分辨率"
+                self._add_event("resolution", message, "warn")
+            elif not session.get("applied"):
+                record["restore"] = record.get("restore") or "启动游戏流程未完成，未应用分辨率"
             self._finalize_registry(session, record)
         except Exception:
             logger.exception("bettermas runtime: 任务结束处理分辨率恢复失败")
@@ -907,14 +1158,18 @@ class RuntimeController:
                 ok = False
                 if winapi is not None:
                     ok = winapi.broadcast_input_language(int(str(pending_input["originalHkl"]), 16))
-                self.journal.update(lambda d: d.__setitem__("pendingInput", None))
                 if ok:
+                    self.journal.update(lambda d: d.__setitem__("pendingInput", None))
                     self._add_event(
                         "recover",
                         f"上次任务异常中断：已还原输入法为「{pending_input.get('language') or pending_input['originalHkl']}」",
                     )
                 else:
-                    self._add_event("recover", "清理上次未完成的输入法还原失败：无法广播原输入法", "warn")
+                    self._add_event(
+                        "recover",
+                        "清理上次未完成的输入法还原失败：无法广播原输入法，已保留记录",
+                        "warn",
+                    )
             except Exception:
                 logger.exception("bettermas runtime: 恢复输入法记录失败")
 

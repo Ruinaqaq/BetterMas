@@ -661,6 +661,17 @@
     line-height: 1.6;
   }
 
+  .bettermas-rule-errors {
+    margin-top: 10px;
+    border-radius: var(--ant-border-radius-lg);
+  }
+
+  .bettermas-rule-errors-list {
+    margin: 0;
+    padding-left: 18px;
+    line-height: 1.6;
+  }
+
   .bettermas-rule-hint {
     margin-top: 8px;
     color: var(--ant-color-text-tertiary);

@@ -259,6 +259,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.ime.restore = inputMethod.RestoreAfterTask !== false
       }
 
+      async function refreshRuntimeSnapshot() {
+        try {
+          const result = await panel.request('GET', '/status')
+          if (result?.ok && result.data?.code === 200) {
+            runtime.value = result.data.data?.runtime || null
+          }
+        } catch {
+          // 刷新失败不影响已保存结果，下次进入设置页会重新拉取。
+        }
+      }
+
       async function saveResolution() {
         if (behaviorSaving.resolution) return
         const invalid = behavior.resolution.rules.some(
@@ -293,6 +304,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (!result?.ok) {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
+          await refreshRuntimeSnapshot()
           panel.notify('success', t('settings.resolution.saved'))
         } catch (exception) {
           panel.notify('error', String(exception?.message || exception || t('settings.behavior.saveFailed')))
@@ -1064,6 +1076,25 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ? null
           : h('div', { class: 'bettermas-rule-empty' }, t('settings.resolution.empty'))
 
+        const ruleErrors = Array.isArray(runtime.value?.config?.ruleErrors)
+          ? runtime.value.config.ruleErrors.map(item => String(item || '')).filter(Boolean)
+          : []
+        const ruleErrorAlert = ruleErrors.length
+          ? h(antd.Alert, {
+              type: 'warning',
+              showIcon: true,
+              class: 'bettermas-rule-errors',
+              message: t('settings.resolution.ruleErrorsTitle', {
+                count: ruleErrors.length,
+              }),
+              description: h(
+                'ul',
+                { class: 'bettermas-rule-errors-list' },
+                ruleErrors.map((message, index) => h('li', { key: index }, message))
+              ),
+            })
+          : null
+
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
           h('div', { class: 'bettermas-status-main' }, [
             h(
@@ -1154,6 +1185,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 { default: () => t('settings.resolution.importConfigured') }
               ),
             ]),
+            ruleErrorAlert,
             switchRow(
               'settings.resolution.restore',
               'settings.resolution.restoreDesc',

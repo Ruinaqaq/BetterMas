@@ -107,6 +107,7 @@
   "plugins.bettermas.config.settings.resolution.mode.borderless": "无边框",
   "plugins.bettermas.config.settings.resolution.mode.fullscreen": "全屏",
   "plugins.bettermas.config.settings.resolution.empty": "还没有规则。点「添加规则」写一条，例如：MAA -> MuMuPlayer.exe = 1280×720 无边框。",
+  "plugins.bettermas.config.settings.resolution.ruleErrorsTitle": "部分规则未生效（{count} 条）：",
   "plugins.bettermas.config.settings.resolution.add": "添加规则",
   "plugins.bettermas.config.settings.resolution.remove": "删除这条规则",
   "plugins.bettermas.config.settings.resolution.deleteConfirm": "确定删除这条分辨率规则？",
