@@ -271,9 +271,11 @@
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
+    box-sizing: border-box;
+    min-height: 44px;
     gap: 10px 16px;
     margin-bottom: 12px;
-    padding: 10px 14px;
+    padding: 9px 14px;
     border: 1px solid var(--ant-color-border-secondary);
     border-radius: var(--ant-border-radius-lg);
     background: var(--ant-color-fill-quaternary);
@@ -307,7 +309,10 @@
   }
 
   .bettermas-account-tag-icon {
-    margin-inline-end: 4px;
+    flex: 0 0 auto;
+    margin-inline-end: 5px;
+    font-size: 12px;
+    opacity: 0.9;
   }
 
   /* 表单区块：横向标签布局（标签在左、控件在右） */
@@ -435,6 +440,10 @@
     margin-top: 12px;
   }
 
+  .bettermas-action-bar--end {
+    justify-content: flex-end;
+  }
+
   .bettermas-form-footer-left {
     display: flex;
     align-items: center;
@@ -514,7 +523,7 @@
   }
 
   .bettermas-rule-panel {
-    padding: 16px 18px 14px;
+    padding: 16px 18px;
   }
 
   .bettermas-rule-panel .bettermas-rule-head {
@@ -524,7 +533,7 @@
   /* 表单面板内的开关行用分隔线，避免与面板形成两层卡片 */
   .bettermas-form-panel > .bettermas-switch-row {
     margin-top: 0;
-    padding: 14px 0;
+    padding: 13px 0;
     border-top: 1px solid var(--ant-color-border-secondary);
     border-radius: 0;
     background: transparent;
@@ -539,6 +548,13 @@
     padding-bottom: 0;
   }
 
+  /* 规则工具栏与下方还原开关之间用横线隔开 */
+  .bettermas-form-panel.bettermas-rule-panel > .bettermas-switch-row {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--ant-color-border);
+  }
+
   .bettermas-rule-head,
   .bettermas-rule-row {
     display: grid;
@@ -549,10 +565,11 @@
   }
 
   .bettermas-rule-head {
-    margin-top: 14px;
-    padding: 0 0 6px;
+    margin-top: 0;
+    padding: 0 10px 8px;
     color: var(--ant-color-text-tertiary);
     font-size: 12px;
+    font-weight: 500;
   }
 
   /* 分辨率列标题旁的小问号：沿用表头的字号和颜色，不打破列表对齐。 */
@@ -573,79 +590,96 @@
   .bettermas-rule-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 0;
+    box-sizing: border-box;
     overflow-x: auto;
-    padding-bottom: 2px;
+    padding: 3px 10px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: 10px;
+    background: var(--ant-color-fill-quaternary);
+    transition:
+      background-color 0.2s ease,
+      border-color 0.2s ease;
+  }
+
+  /* 没有规则时不显示灰色容器，仅保留空状态提示；新增第一条时容器同步展开。 */
+  .bettermas-rule-list--empty {
+    padding: 0;
+    border-width: 0;
+    background: transparent;
+  }
+
+  /* 规则行外层负责新增 / 删除时的高度与位移过渡（像素高度过渡比 grid 轨道更轻量）。 */
+  .bettermas-rule-item {
+    overflow: hidden;
+    transition:
+      height 0.22s cubic-bezier(0.4, 0, 0.2, 1),
+      opacity 0.18s ease,
+      transform 0.2s ease;
+  }
+
+  /* 多条规则共用同一块灰色背景，行与行之间用细分隔线区分。 */
+  .bettermas-rule-row {
+    padding: 7px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .bettermas-rule-item + .bettermas-rule-item {
+    border-top: 1px solid var(--ant-color-border-secondary);
   }
 
   .bettermas-rule-row .ant-select {
     width: 100%;
   }
 
-  /* 脚本 / 游戏进程 支持下拉选择：补上与分辨率、模式一致的下拉箭头（autoComplete 默认没有箭头）。 */
-  .bettermas-rule-script .ant-select-selector::before,
-  .bettermas-rule-process .ant-select-selector::before {
-    content: '';
-    position: absolute;
-    top: 50%;
-    inset-inline-end: 11px;
-    width: 12px;
-    height: 12px;
-    margin-top: -6px;
-    background-color: var(--ant-color-text-quaternary, rgba(0, 0, 0, 0.25));
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='64 64 896 896'%3E%3Cpath d='M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 654.2 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3.1-12.7-6.4-12.7z'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='64 64 896 896'%3E%3Cpath d='M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 654.2 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3.1-12.7-6.4-12.7z'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
-    transition: transform 0.2s ease, background-color 0.2s ease;
-    pointer-events: none;
-  }
-
-  .bettermas-rule-script.ant-select-open .ant-select-selector::before,
-  .bettermas-rule-process.ant-select-open .ant-select-selector::before {
-    background-color: var(--ant-color-text-tertiary);
-    transform: rotate(180deg);
-  }
-
-  /* 给右侧箭头留出空间，避免输入文本压到箭头。 */
-  .bettermas-rule-row .ant-select.bettermas-rule-script .ant-select-selector .ant-select-selection-search,
-  .bettermas-rule-row .ant-select.bettermas-rule-process .ant-select-selector .ant-select-selection-search {
-    inset-inline-end: 28px;
-    right: 28px;
-  }
-
-  /* 脚本 / 游戏进程 是可输入的 AutoComplete，浏览器默认给文本输入光标（I 型）；
-     与分辨率、模式两个下拉框保持一致，悬停时显示小手。
-     antd 对可搜索 Select 的 input 有一条更高优先级规则设为 cursor: auto，这里带上 .ant-select-selector 提高优先级覆盖它。 */
-  .bettermas-rule-row .ant-select.bettermas-rule-script .ant-select-selector,
-  .bettermas-rule-row .ant-select.bettermas-rule-process .ant-select-selector,
-  .bettermas-rule-row .ant-select.bettermas-rule-script .ant-select-selector .ant-select-selection-search-input,
-  .bettermas-rule-row .ant-select.bettermas-rule-process .ant-select-selector .ant-select-selection-search-input {
-    cursor: pointer;
-  }
-
-  /* 分辨率 / 模式 使用原生 Select：给箭头补上与自动完成框一致的展开旋转动画。 */
+  /* 四个下拉框统一使用原生箭头，展开时箭头旋转。 */
+  .bettermas-rule-script .ant-select-arrow .anticon,
+  .bettermas-rule-process .ant-select-arrow .anticon,
   .bettermas-rule-resolution .ant-select-arrow .anticon,
   .bettermas-rule-mode .ant-select-arrow .anticon {
     transition: transform 0.2s ease;
   }
 
+  .bettermas-rule-script.ant-select-open .ant-select-arrow .anticon,
+  .bettermas-rule-process.ant-select-open .ant-select-arrow .anticon,
   .bettermas-rule-resolution.ant-select-open .ant-select-arrow .anticon,
   .bettermas-rule-mode.ant-select-open .ant-select-arrow .anticon {
     transform: rotate(180deg);
   }
 
   .bettermas-rule-remove.ant-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
     padding: 0;
-  }
-
-  .bettermas-rule-add {
-    margin-top: 10px;
+    border-radius: 8px;
   }
 
   .bettermas-rule-toolbar {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
-    margin-top: 10px;
+    margin-top: 12px;
+  }
+
+  .bettermas-rule-toolbar .ant-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font-size: 13px;
+  }
+
+  .bettermas-rule-toolbar .ant-btn .anticon {
+    font-size: 13px;
   }
 
   .bettermas-rule-toolbar .bettermas-rule-add {
@@ -653,13 +687,15 @@
   }
 
   .bettermas-rule-empty {
-    margin-top: 10px;
-    padding: 12px;
+    margin-top: 2px;
+    padding: 18px 16px;
     border: 1px dashed var(--ant-color-border);
-    border-radius: var(--ant-border-radius-lg);
+    border-radius: 10px;
+    background: var(--ant-color-fill-quaternary);
     color: var(--ant-color-text-secondary);
     font-size: 12px;
     line-height: 1.6;
+    text-align: center;
   }
 
   .bettermas-rule-errors {
@@ -693,6 +729,7 @@
 
   .bettermas-switch-text {
     display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
@@ -704,12 +741,18 @@
     gap: 4px;
     color: var(--ant-color-text);
     font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
   }
 
   .bettermas-switch-desc {
-    color: var(--ant-color-text-tertiary);
+    color: var(--ant-color-text-secondary);
     font-size: 12px;
-    line-height: 1.5;
+    line-height: 1.55;
+  }
+
+  .bettermas-switch-row > .ant-switch {
+    flex: 0 0 auto;
   }
 
   .bettermas-runtime-note {
@@ -738,6 +781,10 @@
       flex-direction: column;
     }
 
+    .bettermas-action-bar--end {
+      align-items: flex-end;
+    }
+
     .bettermas-rule-head {
       display: none;
     }
@@ -745,6 +792,7 @@
     .bettermas-rule-row {
       grid-template-columns: repeat(4, minmax(96px, 1fr)) 28px;
       gap: 6px;
+      padding: 7px 0;
     }
   }
 

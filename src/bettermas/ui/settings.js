@@ -1,6 +1,6 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
-  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition, watch } =
+  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition, TransitionGroup, watch } =
         vue
 
 
@@ -54,6 +54,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         message: '',
       })
       let verifyToastTimer = null
+      let ruleKeySeed = 0
+      const nextRuleKey = () => ++ruleKeySeed
       // 校验通过 / 未通过统一短时停留。
       const VERIFY_TOAST_MS = 2600
       const VERIFY_REASON_STATES = new Set([
@@ -223,6 +225,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (/全屏|fullscreen|^full$|^fs$/.test(modeText)) mode = 'fullscreen'
           else if (/无边框|borderless/.test(modeText)) mode = 'borderless'
           rows.push({
+            _key: nextRuleKey(),
             script: script || '*',
             process,
             width: Number(match[1]),
@@ -565,6 +568,46 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         el.style.opacity = ''
       }
 
+      // 规则行新增 / 删除时平滑展开收起，避免新规则生硬地突然出现。
+      // 使用明确的像素高度做过渡，并在下一帧再启动，避开新行挂载 4 个 Select 的首帧卡顿。
+      const RULE_ANIM_MS = 220
+      function onRuleEnter(el, done) {
+        el.style.height = '0px'
+        el.style.opacity = '0'
+        el.style.transform = 'translateY(-4px)'
+        const targetHeight = el.scrollHeight
+        void el.offsetHeight
+        window.requestAnimationFrame(() => {
+          el.style.height = `${targetHeight}px`
+          el.style.opacity = '1'
+          el.style.transform = 'translateY(0)'
+          window.setTimeout(done, RULE_ANIM_MS + 20)
+        })
+      }
+      function onRuleAfterEnter(el) {
+        el.style.height = ''
+        el.style.opacity = ''
+        el.style.transform = ''
+      }
+      function onRuleLeave(el, done) {
+        const startHeight = el.scrollHeight
+        el.style.height = `${startHeight}px`
+        el.style.opacity = '1'
+        el.style.transform = 'translateY(0)'
+        void el.offsetHeight
+        window.requestAnimationFrame(() => {
+          el.style.height = '0px'
+          el.style.opacity = '0'
+          el.style.transform = 'translateY(-4px)'
+          window.setTimeout(done, RULE_ANIM_MS + 20)
+        })
+      }
+      function onRuleAfterLeave(el) {
+        el.style.height = ''
+        el.style.opacity = ''
+        el.style.transform = ''
+      }
+
       function showUnsavedWarning() {
         // 只在用户表现出离开意图、弹出未保存提示时才把保存按钮变红并摇晃提醒。
         expanded.value = true
@@ -871,7 +914,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return options
       }
 
-      const scriptOptions = () => {
+      const scriptOptions = row => {
         const result = []
         const seen = new Set()
         const add = (value, label) => {
@@ -880,6 +923,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           seen.add(key)
           result.push({ value, label })
         }
+        add('*', `* · ${t('settings.resolution.anyScript')}`)
         catalog.scripts.forEach(item =>
           add(
             item.name,
@@ -891,6 +935,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         catalog.presets.forEach(item =>
           add(item.script, `${item.script} · ${item.game}`)
         )
+        if (row?.script) add(row.script, `${row.script}${t('settings.resolution.custom')}`)
         return result
       }
 
@@ -918,6 +963,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             add(item.process, `${item.process}${t('settings.resolution.fromScript')}`)
           }
         })
+        if (row?.process) add(row.process, `${row.process}${t('settings.resolution.custom')}`)
         return result
       }
 
@@ -967,6 +1013,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             return
           }
           behavior.resolution.rules.push({
+            _key: nextRuleKey(),
             script: item.name,
             process,
             width: Number(preset?.width) || 1920,
@@ -989,63 +1036,32 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         { value: 'fullscreen', label: t('settings.resolution.mode.fullscreen') },
       ]
 
-      // 「脚本 / 游戏进程」使用 AutoComplete，展开后再次点击不会自动收起；
-      // 这里在捕获阶段拦截 mousedown，用 Esc 关闭已展开的下拉列表，使其与原生 Select 的点击切换行为一致。
-      const closeRuleAutocompleteOnSecondClick = event => {
-        const target = event.target
-        const select = target && target.closest
-          ? target.closest('.bettermas-rule-script, .bettermas-rule-process')
-          : null
-        if (!select || !select.classList.contains('ant-select-open')) return
-        event.preventDefault()
-        event.stopPropagation()
-        const input = select.querySelector('input')
-        if (!input) return
-        input.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            code: 'Escape',
-            keyCode: 27,
-            which: 27,
-            bubbles: true,
-            cancelable: true,
-          })
-        )
-      }
-
-      const bindRuleList = el => {
-        if (!el || el.__bettermasToggleCloseBound) return
-        el.__bettermasToggleCloseBound = true
-        el.addEventListener('mousedown', closeRuleAutocompleteOnSecondClick, true)
-      }
-
       const renderResolutionBody = () => {
         const rows = behavior.resolution.rules.map((row, index) =>
-          h('div', { class: 'bettermas-rule-row', key: index }, [
-            h(antd.AutoComplete, {
-              value: row.script,
+          h('div', { class: 'bettermas-rule-item', key: row._key ?? `rule-${index}` }, [
+            h('div', { class: 'bettermas-rule-row' }, [
+            h(antd.Select, {
+              value: row.script || undefined,
               class: 'bettermas-rule-script',
-              options: scriptOptions(),
+              options: scriptOptions(row),
               placeholder: t('settings.resolution.scriptPlaceholder'),
+              showSearch: false,
+              spellcheck: false,
               onChange: value => {
                 row.script = value || ''
-              },
-              onSelect: value => {
-                row.script = value
-                applyScriptPreset(row, value)
+                if (value) applyScriptPreset(row, value)
               },
             }),
-            h(antd.AutoComplete, {
-              value: row.process,
+            h(antd.Select, {
+              value: row.process || undefined,
               class: 'bettermas-rule-process',
               options: processOptions(row),
               placeholder: t('settings.resolution.processPlaceholder'),
+              showSearch: false,
+              spellcheck: false,
               onChange: value => {
                 row.process = value || ''
-              },
-              onSelect: value => {
-                row.process = value
-                applyProcessPreset(row)
+                if (value) applyProcessPreset(row)
               },
             }),
             h(antd.Select, {
@@ -1091,6 +1107,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               }
             ),
           ])
+        ])
         )
 
         const empty = behavior.resolution.rules.length
@@ -1132,10 +1149,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               antd.Tag,
               { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
               {
-                default: () =>
-                  t('settings.behavior.rulesCount', {
+                default: () => [
+                  h(icons.UnorderedListOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, t('settings.behavior.rulesCount', {
                     count: behavior.resolution.rules.length,
-                  }),
+                  })),
+                ],
               }
             ),
           ]),
@@ -1145,12 +1164,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               {
                 color: behavior.resolution.restore ? 'green' : 'default',
                 bordered: false,
+                class: 'bettermas-account-tag',
               },
               {
-                default: () =>
-                  behavior.resolution.restore
+                default: () => [
+                  h(icons.UndoOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, behavior.resolution.restore
                     ? t('settings.behavior.restoreOn')
-                    : t('settings.behavior.restoreOff'),
+                    : t('settings.behavior.restoreOff')),
+                ],
               }
             ),
           ]),
@@ -1173,7 +1195,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               h('span', {}, t('settings.resolution.modeLabel')),
               h('span', {}),
             ]),
-            h('div', { class: 'bettermas-rule-list', ref: bindRuleList }, rows),
+            h(
+              TransitionGroup,
+              {
+                tag: 'div',
+                class: [
+                  'bettermas-rule-list',
+                  { 'bettermas-rule-list--empty': !rows.length },
+                ],
+                onEnter: onRuleEnter,
+                onAfterEnter: onRuleAfterEnter,
+                onLeave: onRuleLeave,
+                onAfterLeave: onRuleAfterLeave,
+              },
+              { default: () => rows }
+            ),
             empty,
             h('div', { class: 'bettermas-rule-toolbar' }, [
               h(
@@ -1185,6 +1221,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   icon: h(icons.PlusOutlined),
                   onClick: () => {
                     behavior.resolution.rules.push({
+                      _key: nextRuleKey(),
                       script: '',
                       process: '',
                       width: 1920,
@@ -1217,13 +1254,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ),
           ]),
           runtimeNote(),
-          h('div', { class: 'bettermas-action-bar' }, [
-            h('div', { class: 'bettermas-form-footer-left' }, [
-              h('span', { class: 'bettermas-detected' }, [
-                h(icons.InfoCircleOutlined),
-                h('span', {}, t('settings.resolution.footer')),
-              ]),
-            ]),
+          h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
             h(
               antd.Button,
               {
@@ -1253,7 +1284,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h(
               antd.Tag,
               { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
-              { default: () => t('settings.ime.english') }
+              {
+                default: () => [
+                  h(icons.GlobalOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, t('settings.ime.english')),
+                ],
+              }
             ),
           ]),
           h('div', { class: 'bettermas-status-actions' }, [
@@ -1262,12 +1298,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               {
                 color: behavior.ime.restore ? 'green' : 'default',
                 bordered: false,
+                class: 'bettermas-account-tag',
               },
               {
-                default: () =>
-                  behavior.ime.restore
+                default: () => [
+                  h(icons.UndoOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, behavior.ime.restore
                     ? t('settings.behavior.restoreOn')
-                    : t('settings.behavior.restoreOff'),
+                    : t('settings.behavior.restoreOff')),
+                ],
               }
             ),
           ]),
@@ -1301,13 +1340,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               })
             )
           : null,
-        h('div', { class: 'bettermas-action-bar' }, [
-          h('div', { class: 'bettermas-form-footer-left' }, [
-            h('span', { class: 'bettermas-detected' }, [
-              h(icons.InfoCircleOutlined),
-              h('span', {}, t('settings.ime.footer')),
-            ]),
-          ]),
+        h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
           h(
             antd.Button,
             {
@@ -1423,6 +1456,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             : t('settings.passwordPlaceholder'),
           disabled: saving.value,
           autocomplete: 'new-password',
+          spellcheck: false,
           'onUpdate:value': value => {
             form.password = value
           },
@@ -1432,6 +1466,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           value: form.userName,
           placeholder: t('settings.userPlaceholder'),
           disabled: saving.value,
+          spellcheck: false,
           'onUpdate:value': value => {
             form.userName = value
           },
@@ -1440,6 +1475,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           value: form.domain,
           placeholder: t('settings.domainPlaceholder'),
           disabled: saving.value,
+          spellcheck: false,
           'onUpdate:value': value => {
             form.domain = value
           },
