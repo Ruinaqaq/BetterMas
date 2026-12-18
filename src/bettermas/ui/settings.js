@@ -270,6 +270,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      // 宿主 panel.saveConfig(..., 'commit') 成功后会自动弹一条 antd message（「配置已保存」）；
+      // 插件自己已经有统一的气泡弹窗，这里清掉宿主的重复提示。
+      function dismissHostMessage() {
+        try {
+          antd.message?.destroy?.()
+        } catch {
+          // 宿主未暴露 message 时忽略。
+        }
+      }
+
       async function saveResolution() {
         if (behaviorSaving.resolution) return
         const invalid = behavior.resolution.rules.some(
@@ -301,6 +311,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ],
             'commit'
           )
+          dismissHostMessage()
           if (!result?.ok) {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
@@ -328,6 +339,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ],
             'commit'
           )
+          dismissHostMessage()
           if (!result?.ok) {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
