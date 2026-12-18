@@ -66,6 +66,11 @@ PUBLIC_ACCOUNT_LIMIT = 8
 WINDOW_FIT_INTERVAL = 0.8
 WINDOW_FIT_TIMEOUT = 900.0
 WINDOW_FIT_MAX_ATTEMPTS = 3
+# 启动闪屏/加载窗期间窗口往往不允许调整：窗口稳定存在一小段时间后才开始计数；
+# 连续失败阈值放宽并指数退避，总耗时仍远小于 WINDOW_FIT_TIMEOUT。
+WINDOW_FIT_STABLE_SECONDS = 3.0
+WINDOW_FIT_MAX_FAILURES = 8
+WINDOW_FIT_FAILURE_BACKOFF_MAX = 20.0
 
 # 绝不作为分辨率目标的宿主进程（防止规则写错把 AUTO-MAS 自己改掉）
 HOST_EXE_NAMES = {"auto-mas.exe", "auto-mas updater.exe"}
@@ -92,18 +97,141 @@ def _hkl_text(value: int) -> str:
     return f"0x{int(value) & 0xFFFFFFFF:08X}"
 
 
+def _control_is_client(control: Any) -> bool:
+    """判断控制器是否为本地客户端控制器（避免把模拟器控制器的同名属性当游戏路径）。"""
+
+    if control is None:
+        return False
+    try:
+        from app.plugin.base.client import ClientControl
+
+        return isinstance(control, ClientControl)
+    except Exception:
+        return type(control).__name__.endswith("ClientControl") or type(
+            control
+        ).__module__.endswith(".base.client")
+
+
 def _host_client_executable_path(owner: Any) -> str:
-    """借宿主客户端控制器提前解析本地游戏 exe 路径；非旧版/新插件配置失败时返回空。"""
+    """借宿主客户端控制器提前解析本地游戏 exe 路径。
+
+    宿主 ``client_executable_path(owner: GameBindingOwner)`` 只接受带 ``.game``
+    绑定的脚本配置（插件 ``ScriptEntry`` / 旧专项配置）；旧版 ``GeneralConfig``
+    没有 ``.game``，只在当前任务已选定 ``ClientControl`` 时可借会话取到路径。
+    这里按宿主同一契约显式分流，避免类型不匹配的异常被静默吞掉。
+    """
 
     if owner is None:
         return ""
     try:
-        from app.task.client import client_executable_path
+        from app.models.config.game_binding import GameBindingOwner
 
-        path = client_executable_path(owner)
+        is_binding_owner = isinstance(owner, GameBindingOwner)
     except Exception:
+        is_binding_owner = hasattr(getattr(owner, "game", None), "game_id")
+    if is_binding_owner:
+        try:
+            from app.task.client import client_executable_path
+
+            path = client_executable_path(owner)
+            return str(path).strip() if path else ""
+        except Exception:
+            logger.debug("bettermas runtime: 宿主 client_executable_path 解析失败", exc_info=True)
+            return ""
+    # 旧版 GeneralConfig：不伪造 GameBindingOwner，也不调用宿主不接受该类型的入口。
+    try:
+        from app.task.game import selected_game_session
+
+        session = selected_game_session()
+        control = getattr(session, "control", None) if session is not None else None
+        if _control_is_client(control):
+            exe = getattr(control, "executable_path", None)
+            return str(exe).strip() if exe else ""
+    except Exception:
+        logger.debug("bettermas runtime: 从当前游戏会话读取客户端路径失败", exc_info=True)
+    return ""
+
+
+def _control_emulator_hints(control: Any, device_id: Any) -> list[str]:
+    """收集模拟器控制器可公开获取的厂商/实例/管理器线索。"""
+
+    if control is None:
+        return []
+    hints: list[str] = [type(control).__name__, type(control).__module__]
+    kind = getattr(control, "kind", None)
+    if kind:
+        hints.append(str(kind))
+    if device_id not in (None, "", "-"):
+        resolver = getattr(control, "resolve_device", None)
+        if callable(resolver):
+            try:
+                ref = resolver(device_id)
+            except Exception:
+                ref = None
+            if ref is not None:
+                for attr in ("emulator_type", "manager_path"):
+                    value = getattr(ref, attr, None)
+                    if value:
+                        hints.append(str(value))
+    return [item for item in hints if item]
+
+
+def _host_emulator_hints(script_config: Any, task: Any = None) -> list[str]:
+    """经插件脚本的游戏绑定读取模拟器配置名称/管理器路径/控制器类型。"""
+
+    hints: list[str] = []
+    binding = getattr(script_config, "game", None)
+    game_id = getattr(binding, "game_id", None)
+    device_id = getattr(binding, "device_id", None)
+    if game_id not in (None, "", "-"):
+        try:
+            from app.core import Config
+
+            entry = Config.GameConfig.get(game_id)
+        except Exception:
+            entry = None
+            logger.debug("bettermas runtime: 读取模拟器绑定配置失败", exc_info=True)
+        if entry is not None:
+            info = getattr(entry, "info", None) or getattr(entry, "Info", None)
+            entry_type = str(
+                getattr(info, "type", "") or getattr(info, "Type", "") or ""
+            ).strip().lower()
+            if not entry_type or entry_type == "emulator":
+                if info is not None:
+                    for attr in ("name", "Name", "path", "Path"):
+                        value = getattr(info, attr, None)
+                        if value:
+                            hints.append(str(value))
+                control = getattr(entry, "_game_control", None)
+                if control is None:
+                    try:
+                        control = getattr(entry, "_control", None)
+                    except Exception:
+                        control = None
+                hints.extend(_control_emulator_hints(control, device_id))
+    game_session = getattr(task, "game_session", None)
+    if game_session is not None:
+        if device_id in (None, "", "-"):
+            device_id = getattr(game_session, "device_uid", device_id)
+        control = getattr(game_session, "control", None)
+        if control is not None:
+            hints.extend(_control_emulator_hints(control, device_id))
+    return [item for item in dict.fromkeys(hints) if item]
+
+
+def _pick_emulator_process(candidates: list[str]) -> str:
+    """有多个模拟器进程候选时，优先当前就在运行的那个。"""
+
+    if not candidates:
         return ""
-    return str(path).strip() if path else ""
+    if winapi is not None:
+        for name in candidates:
+            try:
+                if winapi.is_process_running(name):
+                    return name
+            except Exception:
+                continue
+    return candidates[0]
 
 
 # ── 持久化 journal ──────────────────────────────────────────────────────────
@@ -201,6 +329,7 @@ class RuntimeController:
         self._account_history: deque[dict[str, Any]] = deque(maxlen=PUBLIC_ACCOUNT_LIMIT)
         self._attached: list[str] = []
         self._attach_errors: list[str] = []
+        self._attach_conflict = False
         self._active = False
         self._stop = threading.Event()
         self._task_session: dict[str, Any] | None = None
@@ -210,15 +339,28 @@ class RuntimeController:
 
     # ── 生命周期 ─────────────────────────────────────────────────────────
 
-    def attach(self) -> None:
-        """挂接宿主入口（可重复调用；热重载后旧钩子会被替换为当前实例的包装）。"""
+    def attach(self) -> bool:
+        """挂接宿主入口；返回是否至少挂接了一个入口。"""
 
         with self._lock:
             self._active = True
             self._stop.clear()
             self._attached = []
             self._attach_errors = []
+            self._attach_conflict = False
             self._install_hooks()
+            self._attach_conflict = not self._attached and bool(self._attach_errors)
+            return bool(self._attached)
+
+    def is_attached(self) -> bool:
+        with self._lock:
+            return bool(self._attached)
+
+    def has_attach_conflict(self) -> bool:
+        """入口是否被其它插件占用导致完全未挂接（例如与前置环境层互斥）。"""
+
+        with self._lock:
+            return bool(self._attach_conflict)
 
     def detach(self) -> None:
         """卸载钩子；若任务期输入法仍在锁定中，立即还原。"""
@@ -585,6 +727,7 @@ class RuntimeController:
         settings = self._safe_settings()
         if not bool(getattr(settings, "fixed_resolution_enabled", True)):
             return None
+        emulator_processes: list[str] = []
         try:
             script_config = getattr(task, "script_config", None)
             if script_config is None:
@@ -617,9 +760,10 @@ class RuntimeController:
             if not game_path:
                 game_session = getattr(task, "game_session", None)
                 control = getattr(game_session, "control", None)
-                exe = getattr(control, "executable_path", None)
-                if exe:
-                    game_path = str(exe).strip()
+                if _control_is_client(control):
+                    exe = getattr(control, "executable_path", None)
+                    if exe:
+                        game_path = str(exe).strip()
             if not game_path:
                 conf_path = getattr(game, "Path", None) or getattr(game, "path", None)
                 if conf_path:
@@ -630,6 +774,14 @@ class RuntimeController:
                 or getattr(game, "process_name", "")
                 or ""
             ).strip()
+            if not game_process and game_type.lower() != "client":
+                # 插件托管的模拟器适配器（如 MAA/M9A/MSS → MuMu/雷电）没有
+                # Game.ProcessName，只能从绑定游戏配置 / 控制器推断窗口进程候选。
+                emulator_processes = res_mod.emulator_process_candidates(
+                    *_host_emulator_hints(script_config, task)
+                )
+                if emulator_processes:
+                    game_process = _pick_emulator_process(emulator_processes)
             if not game_process and game_path:
                 game_process = Path(game_path).name
             if not game_type and game_path:
@@ -637,10 +789,7 @@ class RuntimeController:
             if not game_type:
                 game_session = getattr(task, "game_session", None)
                 control = getattr(game_session, "control", None)
-                if control is not None and (
-                    type(control).__name__.endswith("ClientControl")
-                    or type(control).__module__.endswith(".base.client")
-                ):
+                if _control_is_client(control):
                     game_type = "Client"
             script_exe = str(
                 getattr(script, "ScriptPath", "")
@@ -659,8 +808,39 @@ class RuntimeController:
             script_name=script_name,
             script_exe=script_exe,
             game_process=game_key,
+            game_processes=emulator_processes,
         )
         if rule is None:
+            # 脚本专属规则写了游戏进程、但托管是插件模拟器且拿不到进程信息时，
+            # 不要静默失败：把原因写进事件时间线，设置页能看到。
+            if script_name:
+                script_variants = res_mod._key_variants(script_name) | res_mod._key_variants(
+                    script_exe
+                )
+                unmatched = next(
+                    (
+                        item
+                        for item in rules
+                        if item.key != "*"
+                        and item.process_key
+                        and (res_mod._key_variants(item.key) & script_variants)
+                    ),
+                    None,
+                )
+                if unmatched is not None:
+                    if emulator_processes:
+                        actual = "、".join(emulator_processes[:4])
+                    elif game_key:
+                        actual = game_key
+                    else:
+                        actual = "未能从托管/模拟器配置获取"
+                    self._add_event(
+                        "resolution",
+                        f"{script_name}：规则要求游戏进程 {unmatched.process_key}，"
+                        f"但当前识别的进程为「{actual}」，规则未生效"
+                        "（请在规则里选择实际进程，或检查托管绑定的模拟器）",
+                        "warn",
+                    )
             return None
         target = res_mod.rule_target_process(
             rule, game_process=game_process, game_path=str(game_path or "")
@@ -674,6 +854,15 @@ class RuntimeController:
             )
             return None
         target_name = Path(target).name
+        targets = [target_name]
+        if not rule.process_key and emulator_processes:
+            for candidate in emulator_processes:
+                candidate_name = Path(candidate).name
+                if candidate_name and all(
+                    candidate_name.casefold() != existing.casefold()
+                    for existing in targets
+                ):
+                    targets.append(candidate_name)
         if target_name.lower() in HOST_EXE_NAMES:
             self._add_event(
                 "resolution",
@@ -695,6 +884,8 @@ class RuntimeController:
             "origManager": game_manager,
             "rule": rule,
             "target": target_name,
+            "targets": targets,
+            "matchedTarget": target_name,
             "gameExe": str(game_path or ""),
             "scriptName": script_name or target_name,
             "restoreEnabled": bool(getattr(settings, "restore_resolution_after_task", True)),
@@ -797,24 +988,48 @@ class RuntimeController:
         """等脚本把游戏拉起来，再把游戏窗口客户区校正到规则尺寸。"""
 
         rule: res_mod.ResolutionRule = session["rule"]
-        target = session["target"]
+        targets = [
+            str(item).strip()
+            for item in (session.get("targets") or [])
+            if str(item).strip()
+        ] or [session["target"]]
         deadline = time.time() + WINDOW_FIT_TIMEOUT
         attempts = 0
         failures = 0
         warned = False
+        stable_hwnd = 0
+        stable_since = 0.0
         while not stop.wait(WINDOW_FIT_INTERVAL) and time.time() < deadline:
             if self._stop.is_set():
                 return
-            try:
-                windows = winapi.find_process_windows(target)
-            except Exception:
-                windows = []
+            windows = []
+            matched_target = targets[0]
+            for candidate in targets:
+                try:
+                    found = winapi.find_process_windows(candidate)
+                except Exception:
+                    found = []
+                if found:
+                    windows = found
+                    matched_target = candidate
+                    break
             if not windows:
                 continue
             win = windows[0]
             hwnd = int(win.get("hwnd") or 0)
             if not hwnd:
                 continue
+            now = time.time()
+            if hwnd != stable_hwnd:
+                stable_hwnd = hwnd
+                stable_since = now
+                failures = 0
+                warned = False
+            # 启动闪屏 / 加载阶段的窗口常常不允许调整：等同一个窗口稳定存在
+            # 一小段时间后再开始尝试和累计失败，避免刚启动就耗尽失败次数。
+            if now - stable_since < WINDOW_FIT_STABLE_SECONDS:
+                continue
+            session["matchedTarget"] = matched_target
             current = session.get("window") or {}
             if current.get("hwnd") == hwnd and current.get("applied"):
                 expected = current.get("client") or [rule.width, rule.height]
@@ -838,7 +1053,7 @@ class RuntimeController:
                 client = state.get("client") or [rule.width, rule.height]
                 self._add_event(
                     "resolution",
-                    f"{session['scriptName']}：已把游戏进程 {target} 的窗口校正为 "
+                    f"{session['scriptName']}：已把游戏进程 {matched_target} 的窗口校正为 "
                     f"{client[0]}×{client[1]}（{rule.mode_label}）",
                 )
                 self._capture_snapshot_for_pid(session, int(win.get("pid") or 0))
@@ -853,7 +1068,7 @@ class RuntimeController:
                         f"{session['scriptName']}：游戏窗口校正未生效（{state.get('message')}）",
                         "warn",
                     )
-                if failures >= WINDOW_FIT_MAX_ATTEMPTS:
+                if failures >= WINDOW_FIT_MAX_FAILURES:
                     self._add_event(
                         "resolution",
                         f"{session['scriptName']}：游戏窗口校正连续 {failures} 次未生效，"
@@ -861,8 +1076,11 @@ class RuntimeController:
                         "warn",
                     )
                     return
-                # 退避重试：按失败次数线性拉长间隔，避免 0.8s 死循环刷 API / 日志。
-                if stop.wait(WINDOW_FIT_INTERVAL * failures):
+                # 指数退避（封顶），避免失败时高频刷 API / 日志，同时给游戏
+                # 启动后自行切分辨率留出足够时间。
+                delay = WINDOW_FIT_INTERVAL * (2 ** min(failures, 5))
+                delay = min(delay, WINDOW_FIT_FAILURE_BACKOFF_MAX)
+                if stop.wait(delay):
                     return
 
     def _capture_snapshot_for_pid(self, session: dict[str, Any], pid: int) -> None:
@@ -967,7 +1185,7 @@ class RuntimeController:
         path = "launch" if session.get("path") == "launch" else "window"
         record: dict[str, Any] = {
             "script": session["scriptName"],
-            "target": session.get("target") or "",
+            "target": session.get("matchedTarget") or session.get("target") or "",
             "path": path,
             "pathLabel": "启动参数" if path == "launch" else "运行期窗口校正",
             "exe": session.get("gameExe") or "",
@@ -1111,8 +1329,12 @@ class RuntimeController:
 
     # ── 崩溃 / 异常中断恢复 ──────────────────────────────────────────────
 
-    def recover(self) -> None:
-        """按 journal 恢复上一次异常中断留下的输入法 / 分辨率改动。"""
+    def recover(self, *, include_input: bool = True) -> None:
+        """按 journal 恢复上一次异常中断留下的输入法 / 分辨率改动。
+
+        ``include_input=False`` 用于任务入口已被其它插件接管（完全未挂接）时：
+        仍恢复分辨率记录，但保留 ``pendingInput``，避免把接管者正锁定的英文切走。
+        """
 
         data = self.journal.read()
         pending_res = data.get("pendingResolution") or {}
@@ -1154,6 +1376,13 @@ class RuntimeController:
                 logger.exception("bettermas runtime: 恢复分辨率记录失败 %s", snap_id)
         pending_input = data.get("pendingInput")
         if isinstance(pending_input, dict) and pending_input.get("originalHkl"):
+            if not include_input:
+                self._add_event(
+                    "recover",
+                    "任务入口已被其他插件接管，已跳过输入法恢复并保留恢复记录，避免干扰接管插件",
+                    "warn",
+                )
+                return
             try:
                 ok = False
                 if winapi is not None:

@@ -156,6 +156,19 @@ def _entry_name(entry: Any) -> str:
     return ""
 
 
+def _bound_emulator_process(entry: Any) -> str:
+    """插件托管绑定了模拟器时，从绑定配置推断模拟器窗口进程（如 MuMuPlayer.exe）。"""
+    try:
+        from . import resolution as res_mod
+        from .runtime import _host_emulator_hints, _pick_emulator_process
+
+        hints = _host_emulator_hints(entry)
+        candidates = res_mod.emulator_process_candidates(*hints)
+        return _pick_emulator_process(candidates)
+    except Exception:
+        return ""
+
+
 def _entry_process(entry: Any, preset: dict[str, Any] | None) -> str:
     """取托管里配置的游戏进程；通用托管读 ``Game.ProcessName``/``Game.Path``。"""
     for holder_name in ("Game", "game"):
@@ -172,6 +185,9 @@ def _entry_process(entry: Any, preset: dict[str, Any] | None) -> str:
                 name = Path(value).name
                 if name:
                     return name
+    emulator_process = _bound_emulator_process(entry)
+    if emulator_process:
+        return emulator_process
     if preset:
         processes = preset.get("processes") or ()
         if processes:

@@ -194,12 +194,63 @@ def _key_variants(text: str) -> set[str]:
     return out
 
 
+# 常见模拟器厂商/管理器 → 游戏窗口进程候选。插件托管通常只提供模拟器名称、
+# 管理器路径或 emulator_type，不认识具体窗口进程；这里是按公开默认进程名做的
+# 保守映射，匹配规则里写了对应进程的规则，同时在条件允许时用于窗口校正。
+_EMULATOR_PROCESS_PATTERNS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("mumu", "mumumanager", "mumuplayer", "nemuplayer", "netease", "网易"),
+        ("MuMuPlayer.exe", "MuMuPlayer-12.0.exe", "NemuPlayer.exe"),
+    ),
+    (
+        ("ldplayer", "ldconsole", "dnplayer", "leidian", "雷电"),
+        ("dnplayer.exe", "LDPlayer9.exe"),
+    ),
+    (
+        ("bluestacks", "bluestacks_nxt", "hd-multiinstancemanager", "hd-player", "蓝叠"),
+        ("BlueStacks_nxt.exe", "HD-Player.exe"),
+    ),
+    (("noxconsole", "noxplayer", "夜神"), ("Nox.exe",)),
+    (("memuconsole", "memuplayer", "逍遥"), ("MEmu.exe",)),
+)
+
+
+def emulator_process_candidates(*hints: Any) -> list[str]:
+    """从模拟器适配器/配置信息推断可能的窗口进程名（按常见程度排序）。"""
+
+    parts: list[str] = []
+    for hint in hints:
+        if hint is None:
+            continue
+        if isinstance(hint, (list, tuple, set, frozenset)):
+            parts.extend(str(item) for item in hint if item)
+        else:
+            text = str(hint).strip()
+            if text:
+                parts.append(text)
+    blob = " ".join(parts).casefold()
+    if not blob:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for tokens, names in _EMULATOR_PROCESS_PATTERNS:
+        if not any(token in blob for token in tokens):
+            continue
+        for name in names:
+            key = name.casefold()
+            if key not in seen:
+                seen.add(key)
+                found.append(name)
+    return found
+
+
 def match_script_rule(
     rules: Iterable[ResolutionRule],
     *,
     script_name: str = "",
     script_exe: str = "",
     game_process: str = "",
+    game_processes: Iterable[str] = (),
 ) -> ResolutionRule | None:
     """为「某个脚本 + 它控制的游戏进程」匹配一条规则。
 
@@ -210,10 +261,15 @@ def match_script_rule(
     3. 兼容旧写法：规则左侧直接写的就是游戏名 / 进程名；
     4. 通配脚本 + 指定游戏进程规则（``* -> 进程``）；
     5. 通配默认规则（``*`` / ``* -> *``）。
+
+    ``game_processes`` 用于插件托管的模拟器：配置里只能拿到模拟器厂商信息、
+    无法确定唯一窗口进程时，把候选进程名一并参与匹配。
     """
 
     script_variants = _key_variants(script_name) | _key_variants(script_exe)
     game_variants = _key_variants(game_process)
+    for candidate in game_processes:
+        game_variants |= _key_variants(candidate)
     ordered = list(rules)
 
     def _is_wildcard(rule: ResolutionRule) -> bool:

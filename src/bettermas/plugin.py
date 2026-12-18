@@ -493,7 +493,12 @@ class BetterMasPlugin(BasePlugin):
         try:
             runtime = self._get_runtime()
             runtime.attach()
-            await asyncio.to_thread(runtime.recover)
+            skip_input = runtime.has_attach_conflict() and not runtime.is_attached()
+            if skip_input:
+                logger.warning(
+                    "bettermas: 任务入口已被其他插件接管，跳过输入法恢复以免干扰接管插件"
+                )
+            await asyncio.to_thread(runtime.recover, include_input=not skip_input)
         except Exception:
             logger.exception("bettermas: 启动任务期护航失败（自动登录功能不受影响）")
 
