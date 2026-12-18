@@ -115,21 +115,30 @@ def _control_is_client(control: Any) -> bool:
 def _host_client_executable_path(owner: Any) -> str:
     """借宿主客户端控制器提前解析本地游戏 exe 路径。
 
-    宿主 ``client_executable_path(owner: GameBindingOwner)`` 只接受带 ``.game``
-    绑定的脚本配置（插件 ``ScriptEntry`` / 旧专项配置）；旧版 ``GeneralConfig``
-    没有 ``.game``，只在当前任务已选定 ``ClientControl`` 时可借会话取到路径。
-    这里按宿主同一契约显式分流，避免类型不匹配的异常被静默吞掉。
+    宿主 v5.10 中插件 ``ScriptEntry`` 与旧版 ``GeneralConfig`` 都继承
+    ``GameBindingOwner``，但旧配置的 ``game.game_id`` 默认为 ``"-"``、没有
+    具体游戏绑定。只有插件脚本或带真实 ``game_id`` 的绑定才传给宿主
+    ``client_executable_path(owner: GameBindingOwner)``；其它旧配置显式从
+    当前已选定的 ``ClientControl`` 读取，失败时由调用方回退 ``Game.Path``。
     """
 
     if owner is None:
         return ""
+    binding = getattr(owner, "game", None)
+    game_uid = getattr(binding, "game_id", None)
+    try:
+        from app.models.config.plugin_script import ScriptEntry
+
+        is_plugin_script = isinstance(owner, ScriptEntry)
+    except Exception:
+        is_plugin_script = False
     try:
         from app.models.config.game_binding import GameBindingOwner
 
         is_binding_owner = isinstance(owner, GameBindingOwner)
     except Exception:
-        is_binding_owner = hasattr(getattr(owner, "game", None), "game_id")
-    if is_binding_owner:
+        is_binding_owner = hasattr(binding, "game_id")
+    if is_binding_owner and (is_plugin_script or game_uid not in (None, "", "-")):
         try:
             from app.task.client import client_executable_path
 
@@ -138,7 +147,7 @@ def _host_client_executable_path(owner: Any) -> str:
         except Exception:
             logger.debug("bettermas runtime: 宿主 client_executable_path 解析失败", exc_info=True)
             return ""
-    # 旧版 GeneralConfig：不伪造 GameBindingOwner，也不调用宿主不接受该类型的入口。
+    # 旧配置没有具体游戏绑定：不把默认 game_id="-" 的对象交给宿主入口。
     try:
         from app.task.game import selected_game_session
 
@@ -855,8 +864,15 @@ class RuntimeController:
             return None
         target_name = Path(target).name
         targets = [target_name]
-        if not rule.process_key and emulator_processes:
-            for candidate in emulator_processes:
+        if emulator_processes:
+            # 规则里的进程名可能只是模拟器候选别名之一（例如规则写
+            # MuMuPlayer.exe，实际运行窗口是 MuMuPlayer-12.0.exe）；把当前
+            # 检出的进程与同家族候选并入窗口搜索目标，避免搜错进程而静默跳过。
+            ordered_candidates: list[str] = []
+            if game_process:
+                ordered_candidates.append(game_process)
+            ordered_candidates.extend(emulator_processes)
+            for candidate in ordered_candidates:
                 candidate_name = Path(candidate).name
                 if candidate_name and all(
                     candidate_name.casefold() != existing.casefold()
@@ -997,7 +1013,6 @@ class RuntimeController:
         attempts = 0
         failures = 0
         warned = False
-        stable_hwnd = 0
         stable_since = 0.0
         while not stop.wait(WINDOW_FIT_INTERVAL) and time.time() < deadline:
             if self._stop.is_set():
@@ -1014,19 +1029,18 @@ class RuntimeController:
                     matched_target = candidate
                     break
             if not windows:
+                stable_since = 0.0
                 continue
             win = windows[0]
             hwnd = int(win.get("hwnd") or 0)
             if not hwnd:
                 continue
             now = time.time()
-            if hwnd != stable_hwnd:
-                stable_hwnd = hwnd
+            if stable_since <= 0.0:
                 stable_since = now
-                failures = 0
-                warned = False
-            # 启动闪屏 / 加载阶段的窗口常常不允许调整：等同一个窗口稳定存在
-            # 一小段时间后再开始尝试和累计失败，避免刚启动就耗尽失败次数。
+            # 启动闪屏 / 加载阶段的窗口常常不允许调整：等目标进程窗口稳定存在
+            # 一小段时间后再开始尝试和累计失败。按「进程窗口是否持续存在」计时，
+            # 同一进程多个顶层窗口句柄轮换时不重置，避免整个任务周期零尝试。
             if now - stable_since < WINDOW_FIT_STABLE_SECONDS:
                 continue
             session["matchedTarget"] = matched_target

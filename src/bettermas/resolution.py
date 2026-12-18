@@ -210,8 +210,8 @@ _EMULATOR_PROCESS_PATTERNS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] 
         ("bluestacks", "bluestacks_nxt", "hd-multiinstancemanager", "hd-player", "蓝叠"),
         ("BlueStacks_nxt.exe", "HD-Player.exe"),
     ),
-    (("noxconsole", "noxplayer", "夜神"), ("Nox.exe",)),
-    (("memuconsole", "memuplayer", "逍遥"), ("MEmu.exe",)),
+    (("nox", "noxconsole", "noxplayer", "夜神"), ("Nox.exe",)),
+    (("memu", "memuconsole", "memuplayer", "逍遥"), ("MEmu.exe",)),
 )
 
 
