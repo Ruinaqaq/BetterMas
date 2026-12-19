@@ -3,7 +3,8 @@
 数据来源：
 - AUTO-MAS 已配置托管（通用脚本 ``Script.LogPath`` / ``Script.LogPathFormat`` / ``Info.RootPath``；
   MaaEnd ``Info.Path``；HSR ``Info.M7APath`` / ``Info.SRAPath``；BAAH ``Script.BAAHPath.parent``；
-  MaaFW / M9A / MSS 的宿主内嵌托管视图 ``data/mfw/<script_id前12位>/``）；
+  MaaFW / M9A / MSS 的宿主内嵌托管视图 ``data/mfw/<script_id前12位>/``，其中 M9A 业务日志位于
+  ``debug/custom/*.log``）；
 - 常见软件安装目录与运行中进程路径的自动发现（BetterGI、三月七小助手、MAA、M9A 等）。
 
 解析后的记录按「文件 + 内容签名」去重后持久化到
@@ -144,7 +145,15 @@ def _default_dirs(kind: str, root: Path) -> list[Path]:
         return [root / "userdata" / "logs", root / "logs"]
     if kind == "baah":
         return [root / "DATA" / "LOGS", root / "debug", root / "logs", root / "log"]
-    if kind in {"maa", "maaend", "m9a", "baah", "mss", "aalc", "maafgo"}:
+    if kind in {"m9a", "mss"}:
+        # M9A / MSS 的项目业务日志写在 <项目根>/debug/custom/*.log，需优先扫描该子目录。
+        return [
+            root / "debug" / "custom",
+            root / "debug",
+            root / "logs",
+            root / "log",
+        ]
+    if kind in {"maa", "maaend", "aalc", "maafgo"}:
         return [root / "debug", root / "logs", root / "log"]
     return [root / "log", root / "logs"]
 
@@ -515,6 +524,7 @@ def discover_sources(
         preset = _preset_for_script(row["scriptType"], row["name"])
         log_path = Path(row["logPath"]) if row["logPath"] else None
         roots: list[Path] = []
+        embedded_roots: list[Path] = []
         if row["rootPath"]:
             roots.append(Path(row["rootPath"]))
         if type_key == "maaendconfig":
@@ -535,16 +545,31 @@ def discover_sources(
                 roots.append(Path(baah_path).parent)
         elif type_key in {"maafwconfig", "m9aconfig", "mssconfig"}:
             # Info.Path 只是导入来源；实际运行与落盘都在宿主内嵌视图 data/mfw/<script_id前12位>/。
-            roots.extend(_embedded_mfw_view_dirs(row.get("id") or "", host_data))
+            embedded_roots = _embedded_mfw_view_dirs(row.get("id") or "", host_data)
+            roots.extend(embedded_roots)
+        else:
+            embedded_roots = []
 
         dirs: list[Path] = []
         if log_path is not None:
             dirs.append(log_path.parent)
         for root in roots:
-            dirs.extend(_default_dirs(kind, root))
-            if type_key == "maafwconfig":
-                # MaaFWConfig 归类为 general，但原生日志固定落在 <项目根>/debug/maafw.log。
-                dirs.append(root / "debug")
+            if type_key == "m9aconfig" and root in embedded_roots:
+                # M9A 业务奖励在 <view>/debug/custom/*.log；宿主 debug/maafw.log 是 MaaFW 框架原生日志，
+                # 不再扫描顶层 debug 目录，避免同一批奖励行从两份日志重复计入。
+                dirs.extend(
+                    [
+                        root / "debug" / "custom",
+                        root / "logs",
+                        root / "log",
+                    ]
+                )
+            else:
+                dirs.extend(_default_dirs(kind, root))
+                if type_key == "maafwconfig":
+                    # MaaFWConfig 归类为 general，但原生日志固定落在 <项目根>/debug/maafw.log，
+                    # 项目自身日志可能写在 debug/custom/*.log。
+                    dirs.extend([root / "debug" / "custom", root / "debug"])
             if log_path is not None:
                 try:
                     rel_parent = log_path.parent.name.lower()
@@ -567,16 +592,16 @@ def discover_sources(
             }
         )
 
-    # 已配置来源先算出实际文件，同时确认哪些来源拥有有效目录 / 文件：
-    # 只有真正能定位到本机目录或日志的已配置来源才压制同类型自动发现，
-    # 避免路径留空或内嵌视图尚未生成时把可自动发现的日志源一起屏蔽。
+    # 已配置来源先算出实际文件。只有真正发现日志文件的已配置来源才压制同类型自动发现：
+    # 即使视图目录存在（例如只有框架 debug/maafw.log、没有业务日志），也允许兜底扫描其他安装目录，
+    # 避免空配置 / 无日志窗口的来源把可自动发现的 M9A / MAA 日志一起屏蔽。
     configured_kinds: set[str] = set()
     configured_dirs: set[str] = set()
     for item in raw:
         item["files"] = _collect_source_files(item["dirs"], item["patterns"], cutoff)
         for directory in item["dirs"]:
             configured_dirs.add(os.path.normcase(directory))
-        if item["files"] or any(Path(directory).is_dir() for directory in item["dirs"]):
+        if item["files"]:
             configured_kinds.add(item["software"])
 
     # 兜底发现：只在该软件没有任何有效已配置来源时加入，避免重复读取同一批日志

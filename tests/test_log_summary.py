@@ -289,19 +289,20 @@ def test_discover_sources_reads_host_config_paths(tmp_path, monkeypatch, log_sum
     baah_root = tmp_path / "baah"
     baah_log = _write_log(baah_root / "DATA" / "LOGS" / "log_20261220.txt")
 
-    # MaaFW / M9A / MSS: 宿主内嵌视图 <data>/mfw/<script_id 前 12 位>/debug/maafw.log
+    # MaaFW / M9A / MSS: 宿主内嵌视图 <data>/mfw/<script_id 前 12 位>/
+    # M9A 业务日志在 debug/custom/*.log；debug/maafw.log 是框架原生日志，不能被 M9A 重复扫描。
     mfw_id = "11111111-1111-1111-1111-111111111111"
     m9a_id = "22222222-2222-2222-2222-222222222222"
     mss_id = "33333333-3333-3333-3333-333333333333"
-    mfw_log = _write_log(
-        tmp_path / "data" / "mfw" / "111111111111" / "debug" / "maafw.log"
-    )
-    m9a_log = _write_log(
-        tmp_path / "data" / "mfw" / "222222222222" / "debug" / "maafw.log"
-    )
-    mss_log = _write_log(
-        tmp_path / "data" / "mfw" / "333333333333" / "debug" / "maafw.log"
-    )
+    mfw_view = tmp_path / "data" / "mfw" / "111111111111" / "debug"
+    mfw_log = _write_log(mfw_view / "maafw.log")
+    m9a_view = tmp_path / "data" / "mfw" / "222222222222" / "debug"
+    m9a_custom_log = _write_log(m9a_view / "custom" / "maa_2026-12-20.log")
+    # 框架原生日志存在时也不应被 M9A 来源扫描（M9A 只读取 debug/custom 业务日志）。
+    _write_log(m9a_view / "maafw.log", "框架原生日志\n")
+    mss_view = tmp_path / "data" / "mfw" / "333333333333" / "debug"
+    mss_custom_log = _write_log(mss_view / "custom" / "maa_2026-12-20.log")
+    mss_log = _write_log(mss_view / "maafw.log")
 
     _install_fake_host(
         monkeypatch,
@@ -359,11 +360,11 @@ def test_discover_sources_reads_host_config_paths(tmp_path, monkeypatch, log_sum
 
     m9a = by_name["M9A 托管"]
     assert m9a["software"] == "m9a"
-    assert m9a["files"] == [str(m9a_log)]
+    assert m9a["files"] == [str(m9a_custom_log)]
 
     mss = by_name["MSS 托管"]
     assert mss["software"] == "mss"
-    assert mss["files"] == [str(mss_log)]
+    assert set(mss["files"]) == {str(mss_custom_log), str(mss_log)}
 
 
 def test_discover_sources_empty_configured_source_does_not_suppress_autodiscovery(
@@ -441,5 +442,87 @@ def test_discover_sources_configured_active_source_suppresses_same_kind(
     )
 
     sources = log_summary.discover_sources(7)
-    assert any(source["configured"] and source["files"] == [str(configured_log)] for source in sources)
-    assert not any(not source["configured"] and source["software"] == "m9a" for source in sources)
+    assert any(
+        source["configured"] and source["files"] == [str(configured_log)]
+        for source in sources
+    )
+    assert not any(
+        not source["configured"] and source["software"] == "m9a" for source in sources
+    )
+
+
+def test_discover_and_scan_m9a_custom_logs(tmp_path, monkeypatch, log_summary):
+    _stub_item_icons(monkeypatch, log_summary)
+    monkeypatch.setattr(log_summary, "_scan_common_install_roots", lambda: [])
+    monkeypatch.setattr(log_summary, "_scan_process_roots", lambda: [])
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    m9a_id = "44444444-4444-4444-4444-444444444444"
+    view = tmp_path / "data" / "mfw" / "444444444444" / "debug"
+    reward_text = (
+        "[05:09:57] [提示] 掉落统计\n"
+        "[05:09:58] [提示] 利齿子儿 × 100\n"
+        "[05:09:59] [提示] 微尘 × 10\n"
+    )
+    custom_log = _write_log(view / "custom" / f"maa_{today}.log", reward_text)
+    # 宿主框架日志即使出现同样文本，M9A 也只扫描 debug/custom 业务日志，避免重复入库。
+    _write_log(view / "maafw.log", reward_text)
+
+    _install_fake_host(
+        monkeypatch,
+        tmp_path,
+        {
+            m9a_id: _make_script_entry(
+                "M9AConfig",
+                info={"Name": "M9A 业务日志", "Path": str(tmp_path / "source-m9a")},
+            )
+        },
+    )
+
+    sources = log_summary.discover_sources(7)
+    m9a_sources = [source for source in sources if source["name"] == "M9A 业务日志"]
+    assert len(m9a_sources) == 1
+    assert m9a_sources[0]["files"] == [str(custom_log)]
+
+    payload = log_summary.scan_logs(tmp_path / "data", days=7, sources=sources)
+    assert payload["totals"] == {"entries": 1, "materials": 2, "qty": 110}
+
+
+def test_discover_sources_m9a_view_without_business_logs_still_allows_autodiscovery(
+    tmp_path, monkeypatch, log_summary
+):
+    m9a_id = "55555555-5555-5555-5555-555555555555"
+    view = tmp_path / "data" / "mfw" / "555555555555" / "debug"
+    _write_log(view / "maafw.log", "普通框架日志\n")
+
+    auto_root = tmp_path / "M9A-auto"
+    auto_log = _write_log(auto_root / "debug" / "maa.log")
+    monkeypatch.setattr(
+        log_summary, "_scan_common_install_roots", lambda: [("m9a", auto_root)]
+    )
+    monkeypatch.setattr(log_summary, "_scan_process_roots", lambda: [])
+
+    _install_fake_host(
+        monkeypatch,
+        tmp_path,
+        {
+            m9a_id: _make_script_entry(
+                "M9AConfig", info={"Name": "M9A 无业务日志", "Path": str(tmp_path / "source")}
+            )
+        },
+    )
+
+    sources = log_summary.discover_sources(7)
+    configured_m9a = [
+        source
+        for source in sources
+        if source["configured"] and source["name"] == "M9A 无业务日志"
+    ]
+    assert len(configured_m9a) == 1
+    assert configured_m9a[0]["files"] == []
+    assert any(
+        not source["configured"]
+        and source["software"] == "m9a"
+        and source["files"] == [str(auto_log)]
+        for source in sources
+    )

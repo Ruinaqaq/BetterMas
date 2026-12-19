@@ -19,7 +19,8 @@
 
 ### Fixed
 
-- 修复日志汇总无法读到多数 AUTO-MAS 内置托管日志的问题：按宿主真实配置字段读取 MaaEnd `Info.Path`、HSR `Info.M7APath` / `Info.SRAPath`、BAAH `Script.BAAHPath.parent`，并解析 MaaFW / M9A / MSS 的内嵌托管视图 `data/mfw/<script_id 前 12 位>/` 与 `debug/maafw.log`；按配置类型精确分类（`HSRConfig -> m7a`、`MaaFWConfig -> general`，不再误判为 MAA），BAAH 补全 `DATA/LOGS`、HSR 兼容旧版 `logs` 目录；只有拥有有效目录或文件的已配置来源才压制同类型自动发现，避免空配置来源屏蔽可自动发现的日志。补充覆盖宿主配置结构的 `discover_sources` 回归测试。
+- 修复 M9A 已配置托管时读不到真实业务奖励日志的问题：宿主内嵌视图 `data/mfw/<script_id 前 12 位>/` 的 M9A 业务日志在 `debug/custom/*.log`，现优先扫描该子目录并跳过顶层框架原生日志 `debug/maafw.log`，避免同一批奖励行被两份日志重复计入；MaaFW / MSS 同步支持扫描 `debug/custom`。已配置来源只有实际发现日志文件时才压制同类型自动发现，视图目录存在但没有业务日志时仍允许自动发现兜底。补充 M9A `debug/custom/*.log` 的 `discover_sources()` 与 `scan_logs()` 回归测试。
+- 修复日志汇总无法读到多数 AUTO-MAS 内置托管日志的问题：按宿主真实配置字段读取 MaaEnd `Info.Path`、HSR `Info.M7APath` / `Info.SRAPath`、BAAH `Script.BAAHPath.parent`，并解析 MaaFW / M9A / MSS 的内嵌托管视图 `data/mfw/<script_id 前 12 位>/`（MaaFW 原生 `debug/maafw.log`、M9A 业务 `debug/custom/*.log`、MSS `debug/custom` 与 `debug`）；按配置类型精确分类（`HSRConfig -> m7a`、`MaaFWConfig -> general`，不再误判为 MAA），BAAH 补全 `DATA/LOGS`、HSR 兼容旧版 `logs` 目录；只有实际发现日志文件的已配置来源才压制同类型自动发现，避免空配置来源屏蔽可自动发现的日志。补充覆盖宿主配置结构的 `discover_sources` 回归测试。
 - 收紧 BetterGI「交互或拾取」识别边界：仅匹配行首或 `]` 之后的消息，避免说明文案里的同名词组被误识别为拾取材料。
 - 修复 BetterGI「交互或拾取」在真实日志带 `[HH:mm:ss.fff] [LEVEL]` 前缀或 OCR 文本使用 `「」` 等中文引号时无法解析、怪物掉落材料漏记的问题：改为非锚定搜索并清理外层引号。
 - 修复不同目录下同名日志（如 `run1/0.log` 与 `run2/0.log`）被按文件名错误去重、数量少算及截断清理误删其他文件记录的问题：去重键、记录 `file` 标识和清理匹配改用规范化完整路径，解析规则版本升级到 5（旧缓存与旧记录自动重建）。
