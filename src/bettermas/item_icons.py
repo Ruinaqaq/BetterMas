@@ -1,8 +1,9 @@
 """材料图标：内置原神物品名 → 图标 ID 映射，运行时按需下载并缓存到插件数据目录。
 
-图标素材来自公开的 Enka.Network UI 资源（``UI_ItemIcon_*.png`` / ``UI_AnimalIcon_*.png``）。
-下载过的原图与缩略图会缓存在 ``<data_dir>/icons`` 下，后续读取不再联网；
-拿不到图标（无映射或网络不可用）时由调用方显示文字占位，不影响汇总功能。
+图标素材优先来自 Snap.Hutao 公开静态资源站（``api.snaphutaorp.org/static/raw``，
+覆盖较新的 6.x 物品），拿不到时回退到 Enka.Network UI 资源（``UI_ItemIcon_*.png``
+/ ``UI_AnimalIcon_*.png``）。下载过的原图与缩略图会缓存在 ``<data_dir>/icons`` 下，
+后续读取不再联网；拿不到图标（无映射或网络不可用）时由调用方显示文字占位，不影响汇总功能。
 """
 
 from __future__ import annotations
@@ -19,14 +20,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
-_ICON_BASE_URL = "https://enka.network/ui/{icon_id}.png"
+_HUTAO_ITEM_ICON_URL = "https://api.snaphutaorp.org/static/raw/ItemIcon/{icon_id}.png"
+_ENKA_UI_URL = "https://enka.network/ui/{icon_id}.png"
 _MAP_FILE = Path(__file__).with_name("item_icons.json")
 _MAP_LOCK = threading.Lock()
 _MAP: dict[str, str] | None = None
 _ABORT = threading.Event()
 # 批量下载时的总时限，超时后剩余材料先用文字占位，下次读取再补
-_PREFETCH_BUDGET_SECONDS = 25.0
+_PREFETCH_BUDGET_SECONDS = 30.0
 _MISSING_TTL_SECONDS = 7 * 24 * 3600
+# 增加新图标源后递增，旧的 missing 标记自动失效，便于补回之前 404 的图标
+_MISSING_MARKER_VERSION = 2
 _TRADITIONAL_SWAP = str.maketrans("毀橫殘師", "毁横残师")
 
 
@@ -83,7 +87,11 @@ def thumb_path(data_dir: str | os.PathLike[str], name: str) -> Path | None:
 
 
 def _missing_marker(data_dir: str | os.PathLike[str], icon_id: str) -> Path:
-    return _icons_root(data_dir) / "missing" / f"{icon_id}.missing"
+    return (
+        _icons_root(data_dir)
+        / "missing"
+        / f"{icon_id}.v{_MISSING_MARKER_VERSION}.missing"
+    )
 
 
 def _is_recently_missing(data_dir: str | os.PathLike[str], icon_id: str) -> bool:
@@ -103,33 +111,66 @@ def _mark_missing(data_dir: str | os.PathLike[str], icon_id: str) -> None:
         pass
 
 
-def _fetch_icon(target: Path, icon_id: str, timeout: float = 6.0) -> str:
-    """下载单个图标：返回 ok / missing（资源站没有这张图）/ error（网络等问题）。"""
-    try:
-        request = urllib.request.Request(
-            _ICON_BASE_URL.format(icon_id=icon_id),
-            headers={"User-Agent": "Mozilla/5.0 (BetterMas log summary)"},
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = response.read(4 * 1024 * 1024)
-        if len(data) < 64 or not data.startswith(b"\x89PNG"):
-            return "missing"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_suffix(target.suffix + f".{threading.get_ident()}.tmp")
-        temp.write_bytes(data)
-        os.replace(temp, target)
-        return "ok"
-    except urllib.error.HTTPError as exc:
-        return "missing" if exc.code in (403, 404, 410) else "error"
-    except Exception:
-        return "error"
+def _icon_urls(icon_id: str) -> tuple[str, ...]:
+    """按优先级返回图标下载地址：物品图标先查胡桃静态资源，再回退 Enka。"""
+    enka = _ENKA_UI_URL.format(icon_id=icon_id)
+    if icon_id.startswith("UI_ItemIcon_"):
+        return (_HUTAO_ITEM_ICON_URL.format(icon_id=icon_id), enka)
+    return (enka,)
+
+
+def _is_timeout_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return isinstance(exc, TimeoutError) or "timed out" in text or "timeout" in text
+
+
+def _fetch_icon(target: Path, icon_id: str, timeout: float = 10.0) -> str:
+    """下载单个图标：返回 ok / missing（所有源都没有）/ error（网络等问题）。"""
+    saw_missing = False
+    saw_error = False
+    for url in _icon_urls(icon_id):
+        for attempt in range(2):
+            try:
+                request = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "Mozilla/5.0 (BetterMas log summary)"},
+                )
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    data = response.read(4 * 1024 * 1024)
+                if len(data) < 64 or not data.startswith(b"\x89PNG"):
+                    saw_missing = True
+                    break
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temp = target.with_suffix(
+                    target.suffix + f".{threading.get_ident()}.tmp"
+                )
+                temp.write_bytes(data)
+                os.replace(temp, target)
+                return "ok"
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 404, 410):
+                    saw_missing = True
+                    break
+                saw_error = True
+                if exc.code >= 500 and attempt == 0:
+                    time.sleep(0.3)
+                    continue
+                break
+            except Exception as exc:
+                saw_error = True
+                # Cloudflare / CDN 偶发读取超时，重试一次通常就能拿到
+                if _is_timeout_error(exc) and attempt == 0:
+                    continue
+                break
+    # 一个源明确没有、另一个源网络失败时按 error 处理，避免把可能存在的图标长期标成缺失
+    return "missing" if saw_missing and not saw_error else "error"
 
 
 def ensure_icon(
     data_dir: str | os.PathLike[str],
     name: str,
     *,
-    timeout: float = 6.0,
+    timeout: float = 10.0,
     allow_download: bool = True,
 ) -> Path | None:
     """返回缓存的原图路径；缓存缺失且允许联网时下载一次。"""
@@ -194,7 +235,7 @@ def prefetch_icons(
     data_dir: str | os.PathLike[str],
     names: Iterable[str],
     *,
-    max_workers: int = 16,
+    max_workers: int = 10,
     budget_seconds: float = _PREFETCH_BUDGET_SECONDS,
 ) -> int:
     """批量补齐缺失图标；首次下载失败（断网 / 被拦截）时立刻放弃，避免拖慢读取。"""
@@ -227,7 +268,7 @@ def prefetch_icons(
         raw, icon_id = pair
         if _ABORT.is_set() or time.monotonic() > deadline:
             return
-        status = _fetch_icon(raw, icon_id, timeout=6.0)
+        status = _fetch_icon(raw, icon_id, timeout=10.0)
         with lock:
             if status == "ok":
                 downloaded += 1
