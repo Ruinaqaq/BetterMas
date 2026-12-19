@@ -37,10 +37,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const runtime = ref(null)
       const behavior = reactive({
         resolution: { enabled: false, restore: true, rules: [] },
-        ime: { lock: false, restore: true },
+        ime: { enabled: false, lock: false, restore: true },
+        log: { enabled: true, autoAfterTask: true, days: 7 },
       })
-      const behaviorSaving = reactive({ resolution: false, ime: false })
-      const behaviorExpanded = reactive({ resolution: true, ime: true })
+      const behaviorSaving = reactive({ resolution: false, ime: false, log: false })
+      // 已启用的「启动分辨率固定 / 输入法固定」卡片默认收起，未启用时展开；
+      // 首次拿到已保存配置后按启用状态决定初始展开，之后不再因保存或刷新自动改变。
+      const behaviorExpanded = reactive({ resolution: true, ime: true, log: true })
+      let behaviorExpandedReady = false
+      const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
+      const logSummary = reactive({
+        loaded: false,
+        scanning: false,
+        clearing: false,
+        data: null,
+      })
       const catalog = reactive({ presets: [], scripts: [], running: [] })
       const noteDismissed = ref(false)
       // 当前展开的帮助气泡（按帮助项的标题 i18n key 唯一标识）；滚动时收起，避免气泡脱离问号漂移。
@@ -90,11 +101,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let headerHeading = null
       let headerSubtitle = null
       let headerObserver = null
+      let headerResizeHandler = null
 
       function cleanupHeaderBadge() {
         if (headerObserver) {
           headerObserver.disconnect()
           headerObserver = null
+        }
+        if (headerResizeHandler) {
+          window.removeEventListener('resize', headerResizeHandler)
+          headerResizeHandler = null
         }
         if (headerSubtitle) {
           headerSubtitle.classList.remove('bettermas-version-badge')
@@ -149,7 +165,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!subtitle || !title) return
         const match = /^bettermas\s*[·•]\s*(.+)$/.exec((subtitle.textContent || '').trim())
         if (!match) return
-        const version = match[1].trim()
+        // 版本号统一不带前导 v：角标 CSS 的 ::after 会自己补 "v"。
+        const version = match[1].trim().replace(/^[vV]/, '')
         const headingRect = heading.getBoundingClientRect()
         const titleRect = title.getBoundingClientRect()
         if (!headingRect.width || !titleRect.width) return
@@ -161,7 +178,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const inkBottom = measureTitleInkBottom(title, titleRect)
         const top = Math.max(0, inkBottom - headingRect.top - 20)
         subtitle.dataset.bettermasVersion = version
-        subtitle.setAttribute('aria-label', `版本 ${version}`)
+        subtitle.setAttribute('aria-label', `版本 v${version}`)
         subtitle.style.setProperty('--bettermas-badge-left', `${Math.round(left)}px`)
         subtitle.style.setProperty('--bettermas-badge-top', `${Number(top.toFixed(2))}px`)
         subtitle.classList.add('bettermas-version-badge')
@@ -173,6 +190,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             }
           })
           headerObserver.observe(heading, { childList: true, characterData: true, subtree: true })
+        }
+        if (!headerResizeHandler) {
+          // 窗口宽度变化会改变标题落点，重新测量角标位置。
+          headerResizeHandler = () => {
+            if (headerHeading) decorateHeaderBadge()
+          }
+          window.addEventListener('resize', headerResizeHandler)
         }
       }
 
@@ -251,15 +275,142 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           .join('\n')
       }
 
+      // 首次拿到已保存的配置时，已启用的护航卡片默认收起，未启用的展开。
+      function initBehaviorExpansion(values) {
+        if (behaviorExpandedReady) return
+        if (!values || typeof values !== 'object') return
+        const hasSaved = ['Resolution', 'InputMethod', 'LogSummary'].some(
+          key => values[key] && typeof values[key] === 'object'
+        )
+        if (!hasSaved) return
+        behaviorExpanded.resolution = !behavior.resolution.enabled
+        behaviorExpanded.ime = !behavior.ime.enabled
+        behaviorExpandedReady = true
+      }
+
       function applyBehavior() {
         const values = panel.values?.value || {}
         const resolution = values.Resolution || {}
         const inputMethod = values.InputMethod || {}
+        const logValues = values.LogSummary || {}
         behavior.resolution.enabled = Boolean(resolution.FixedLaunch)
         behavior.resolution.restore = resolution.RestoreAfterTask !== false
         behavior.resolution.rules = parseRuleLines(resolution.GameResolutions || '')
+        // 总开关 Enabled 与「任务期间固定英文输入法」LockEnglish 各自独立；
+        // 旧配置没有 Enabled 时按 LockEnglish 兜底（后端也会做同样的迁移）。
+        behavior.ime.enabled = Boolean(
+          inputMethod.Enabled !== undefined ? inputMethod.Enabled : inputMethod.LockEnglish
+        )
         behavior.ime.lock = Boolean(inputMethod.LockEnglish)
         behavior.ime.restore = inputMethod.RestoreAfterTask !== false
+        behavior.log.enabled = logValues.Enabled !== false
+        behavior.log.autoAfterTask = logValues.AutoAfterTask !== false
+        const savedDays = Number(logValues.Days)
+        behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
+        initBehaviorExpansion(panel.values?.value)
+      }
+
+      function formatLogTime(isoText) {
+        if (!isoText) return ''
+        const date = new Date(isoText)
+        if (Number.isNaN(date.getTime())) return String(isoText)
+        const pad = value => String(value).padStart(2, '0')
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+      }
+
+      async function loadLogSummary() {
+        try {
+          const result = await panel.request('GET', '/log_summary')
+          if (result?.ok && result.data?.code === 200) {
+            logSummary.data = result.data.data || null
+            logSummary.loaded = true
+          }
+        } catch {
+          // 日志汇总读取失败不影响设置页其他功能，下次进入或点「读取日志」时重试。
+        }
+      }
+
+      async function scanLogSummary() {
+        if (logSummary.scanning) return
+        logSummary.scanning = true
+        try {
+          const result = await panel.request('POST', '/log_summary/scan', {
+            days: behavior.log.days,
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.log.scanFailed'))
+          }
+          logSummary.data = result.data.data || null
+          logSummary.loaded = true
+          const data = logSummary.data || {}
+          const files = (data.sources || []).reduce(
+            (sum, source) => sum + (Number(source.files) || 0),
+            0
+          )
+          const entries = Number(data.totals?.entries) || 0
+          if (!files && !entries) {
+            showVerifyToast('fail', t('settings.log.scanNone'))
+          } else {
+            showVerifyToast('ok', t('settings.log.scanDone', { files, entries }))
+          }
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.log.scanFailed'))
+          )
+        } finally {
+          logSummary.scanning = false
+        }
+      }
+
+      async function clearLogSummary() {
+        if (logSummary.clearing) return
+        logSummary.clearing = true
+        try {
+          const result = await panel.request('POST', '/log_summary/clear', {})
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.log.clearFailed'))
+          }
+          logSummary.data = result.data.data || null
+          logSummary.loaded = true
+          showVerifyToast('ok', t('settings.log.cleared'))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.log.clearFailed'))
+          )
+        } finally {
+          logSummary.clearing = false
+        }
+      }
+
+      async function saveLogSummary() {
+        if (behaviorSaving.log) return
+        behaviorSaving.log = true
+        try {
+          const result = await panel.saveConfig(
+            [
+              { group: 'LogSummary', field: 'Enabled', value: behavior.log.enabled },
+              { group: 'LogSummary', field: 'AutoAfterTask', value: behavior.log.autoAfterTask },
+              { group: 'LogSummary', field: 'Days', value: behavior.log.days },
+            ],
+            'commit'
+          )
+          dismissHostMessage()
+          if (!result?.ok) {
+            throw new Error(result?.message || t('settings.behavior.saveFailed'))
+          }
+          await refreshRuntimeSnapshot()
+          await loadLogSummary()
+          showVerifyToast('ok', t('settings.log.saved'))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.behavior.saveFailed'))
+          )
+        } finally {
+          behaviorSaving.log = false
+        }
       }
 
       async function refreshRuntimeSnapshot() {
@@ -292,6 +443,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           showVerifyToast('fail', t('settings.resolution.invalid'))
           return
         }
+        const wasEnabled = Boolean(panel.values?.value?.Resolution?.FixedLaunch)
         behaviorSaving.resolution = true
         try {
           const result = await panel.saveConfig(
@@ -319,6 +471,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
           await refreshRuntimeSnapshot()
+          // 本次保存把功能从关闭切换为启用：卡片自动收起；重新进入设置页时也保持收起。
+          if (behavior.resolution.enabled && !wasEnabled) {
+            behaviorExpanded.resolution = false
+          }
           showVerifyToast('ok', t('settings.resolution.saved'))
         } catch (exception) {
           showVerifyToast('fail', String(exception?.message || exception || t('settings.behavior.saveFailed')))
@@ -329,10 +485,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       async function saveInputMethod() {
         if (behaviorSaving.ime) return
+        const savedIme = panel.values?.value?.InputMethod || {}
+        const wasEnabled = Boolean(
+          savedIme.Enabled !== undefined ? savedIme.Enabled : savedIme.LockEnglish
+        )
         behaviorSaving.ime = true
         try {
           const result = await panel.saveConfig(
             [
+              { group: 'InputMethod', field: 'Enabled', value: behavior.ime.enabled },
               { group: 'InputMethod', field: 'LockEnglish', value: behavior.ime.lock },
               {
                 group: 'InputMethod',
@@ -345,6 +506,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           dismissHostMessage()
           if (!result?.ok) {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
+          }
+          if (behavior.ime.enabled && !wasEnabled) {
+            behaviorExpanded.ime = false
           }
           showVerifyToast('ok', t('settings.ime.saved'))
         } catch (exception) {
@@ -407,6 +571,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           applyStatus(result.data.data)
           await loadCatalog()
+          await loadLogSummary()
+          if (!behaviorExpandedReady) {
+            behaviorExpanded.resolution = !behavior.resolution.enabled
+            behaviorExpanded.ime = !behavior.ime.enabled
+            behaviorExpandedReady = true
+          }
           return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
@@ -700,6 +870,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         document.addEventListener('scroll', onDocumentScroll, true)
         decorateHeaderBadge()
         window.setTimeout(decorateHeaderBadge, 60)
+        if (document.fonts?.ready?.then) {
+          // 字体加载完成后标题宽度可能变化，重新测量一次角标位置。
+          document.fonts.ready.then(() => decorateHeaderBadge()).catch(() => {})
+        }
         applyBehavior()
         void load()
       })
@@ -1275,10 +1449,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h('div', { class: 'bettermas-status-main' }, [
             h(
               ui.StatusChip,
-              { tone: behavior.ime.lock ? 'success' : 'neutral' },
+              { tone: behavior.ime.enabled && behavior.ime.lock ? 'success' : 'neutral' },
               {
                 default: () =>
-                  behavior.ime.lock ? t('settings.enabled') : t('settings.disabled'),
+                  behavior.ime.enabled && behavior.ime.lock
+                    ? t('settings.enabled')
+                    : t('settings.disabled'),
               }
             ),
             h(
@@ -1354,6 +1530,291 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ),
         ]),
       ]
+
+      const renderLogSummaryBody = () => {
+        const data = logSummary.data || {}
+        const materials = Array.isArray(data.materials) ? data.materials : []
+        const sources = Array.isArray(data.sources) ? data.sources : []
+        const entries = Array.isArray(data.entries) ? data.entries : []
+        const totalEntries = Number(data.totals?.entries) || 0
+        const totalMaterials = Number(data.totals?.materials) || 0
+        const numberText = value => Number(value || 0).toLocaleString('en-US')
+
+        const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(
+              ui.StatusChip,
+              { tone: behavior.log.enabled ? 'success' : 'neutral' },
+              {
+                default: () =>
+                  behavior.log.enabled ? t('settings.enabled') : t('settings.disabled'),
+              }
+            ),
+            h(
+              antd.Tag,
+              { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
+              {
+                default: () => [
+                  h(icons.FileTextOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, t('settings.log.entriesTag', {
+                    entries: totalEntries,
+                    materials: totalMaterials,
+                  })),
+                ],
+              }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Tag,
+              {
+                color: data.lastScanAt ? 'green' : 'default',
+                bordered: false,
+                class: 'bettermas-account-tag',
+              },
+              {
+                default: () => [
+                  h(icons.ClockCircleOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, data.lastScanAt
+                    ? t('settings.log.lastScan', { time: formatLogTime(data.lastScanAt) })
+                    : t('settings.log.neverScanned')),
+                ],
+              }
+            ),
+          ]),
+        ])
+
+        const materialsPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
+          h('div', { class: 'bettermas-log-section-title' }, [
+            h(icons.ContainerOutlined, { class: 'bettermas-log-section-icon' }),
+            h('span', {}, t('settings.log.materials')),
+          ]),
+          materials.length
+            ? h(
+                'div',
+                { class: 'bettermas-material-grid' },
+                materials.map(material =>
+                  h(
+                    'div',
+                    {
+                      class: 'bettermas-material-card',
+                      key: material.name,
+                      title: Array.isArray(material.scripts)
+                        ? material.scripts.join(' · ')
+                        : '',
+                    },
+                    [
+                      h('div', { class: 'bettermas-material-name' }, material.name),
+                      h('div', { class: 'bettermas-material-qty' }, `×${numberText(material.qty)}`),
+                      Array.isArray(material.scripts) && material.scripts.length
+                        ? h('div', { class: 'bettermas-material-source' }, material.scripts.join(' · '))
+                        : null,
+                    ]
+                  )
+                )
+              )
+            : h('div', { class: 'bettermas-log-empty' }, t('settings.log.materialsEmpty')),
+        ])
+
+        const sourcesPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
+          h('div', { class: 'bettermas-log-section-title' }, [
+            h(icons.FolderOpenOutlined, { class: 'bettermas-log-section-icon' }),
+            h('span', {}, t('settings.log.sources')),
+          ]),
+          sources.length
+            ? h(
+                'div',
+                { class: 'bettermas-log-sources' },
+                sources.map((source, index) =>
+                  h(
+                    'div',
+                    {
+                      class: 'bettermas-log-source',
+                      key: `${source.name || 'source'}-${index}`,
+                      title: Array.isArray(source.dirs) ? source.dirs.join('\n') : '',
+                    },
+                    [
+                      h('div', { class: 'bettermas-log-source-head' }, [
+                        h('span', { class: 'bettermas-log-source-name' }, source.name || ''),
+                        h(
+                          'span',
+                          { class: 'bettermas-log-source-kind' },
+                          source.configured
+                            ? t('settings.log.sourceConfigured')
+                            : t('settings.log.sourceAuto')
+                        ),
+                      ]),
+                      h('div', { class: 'bettermas-log-source-meta' }, source.found
+                        ? t('settings.log.sourceFiles', {
+                            files: Number(source.files) || 0,
+                            entries: Number(source.entries) || 0,
+                          })
+                        : t('settings.log.sourceNoFiles')),
+                    ]
+                  )
+                )
+              )
+            : h('div', { class: 'bettermas-log-empty' }, t('settings.log.scanNone')),
+        ])
+
+        const recentPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
+          h('div', { class: 'bettermas-log-section-title' }, [
+            h(icons.HistoryOutlined, { class: 'bettermas-log-section-icon' }),
+            h('span', {}, t('settings.log.recent')),
+          ]),
+          entries.length
+            ? h(
+                'div',
+                { class: 'bettermas-log-list' },
+                entries.map((entry, index) => {
+                  const items = Array.isArray(entry.items) ? entry.items : []
+                  const notes = Array.isArray(entry.notes) ? entry.notes : []
+                  return h(
+                    'div',
+                    { class: 'bettermas-log-entry', key: entry.key || index },
+                    [
+                      h('div', { class: 'bettermas-log-entry-head' }, [
+                        h('span', { class: 'bettermas-log-date' }, entry.date || '—'),
+                        h(
+                          'span',
+                          { class: 'bettermas-log-script' },
+                          entry.script || entry.software || ''
+                        ),
+                        entry.title
+                          ? h('span', { class: 'bettermas-log-title' }, entry.title)
+                          : null,
+                      ]),
+                      items.length || notes.length
+                        ? h('div', { class: 'bettermas-log-entry-body' }, [
+                            ...items.map((item, itemIndex) =>
+                              h(
+                                'span',
+                                { class: 'bettermas-log-item', key: `i${itemIndex}` },
+                                `${item.name} ×${numberText(item.qty)}`
+                              )
+                            ),
+                            ...notes.map((note, noteIndex) =>
+                              h(
+                                'span',
+                                { class: 'bettermas-log-note', key: `n${noteIndex}` },
+                                String(note)
+                              )
+                            ),
+                          ])
+                        : null,
+                    ]
+                  )
+                })
+              )
+            : h('div', { class: 'bettermas-log-empty' }, t('settings.log.recentEmpty')),
+        ])
+
+        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
+          switchRow(
+            'settings.log.auto',
+            'settings.log.autoDesc',
+            behavior.log.autoAfterTask,
+            value => {
+              behavior.log.autoAfterTask = value
+            }
+          ),
+          h('div', { class: 'bettermas-switch-row' }, [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t('settings.log.days')),
+                inlineHelp('settings.log.days', 'settings.log.daysDesc'),
+              ]),
+            ]),
+            h(antd.Select, {
+              value: behavior.log.days,
+              class: 'bettermas-log-days-select',
+              options: LOG_DAYS_OPTIONS.map(days => ({
+                value: days,
+                label: t('settings.log.daysValue', { days }),
+              })),
+              onChange: value => {
+                behavior.log.days = Number(value) || 7
+              },
+            }),
+          ]),
+        ])
+
+        const canClear = totalEntries > 0 || Boolean(data.lastScanAt)
+        const actionBar = h('div', { class: 'bettermas-action-bar' }, [
+          h('div', { class: 'bettermas-form-footer-left' }, [
+            h(
+              antd.Popconfirm,
+              {
+                title: t('settings.log.clearConfirmTitle'),
+                description: t('settings.log.clearConfirmDesc'),
+                okText: t('settings.log.clearOk'),
+                cancelText: t('settings.log.clearCancel'),
+                okType: 'danger',
+                placement: 'topLeft',
+                disabled: logSummary.clearing || !canClear,
+                onConfirm: () => {
+                  void clearLogSummary()
+                },
+              },
+              {
+                default: () =>
+                  h(
+                    antd.Button,
+                    {
+                      type: 'text',
+                      size: 'small',
+                      danger: true,
+                      class: 'bettermas-log-clear',
+                      icon: h(icons.DeleteOutlined),
+                      disabled: logSummary.clearing || !canClear,
+                    },
+                    { default: () => t('settings.log.clear') }
+                  ),
+              }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Button,
+              {
+                type: 'default',
+                loading: logSummary.scanning,
+                icon: h(icons.ReloadOutlined),
+                onClick: () => {
+                  void scanLogSummary()
+                },
+              },
+              {
+                default: () =>
+                  logSummary.scanning ? t('settings.log.scanning') : t('settings.log.scan'),
+              }
+            ),
+            h(
+              antd.Button,
+              {
+                type: 'primary',
+                loading: behaviorSaving.log,
+                icon: h(icons.SaveOutlined),
+                class: 'bettermas-save-button',
+                onClick: () => {
+                  void saveLogSummary()
+                },
+              },
+              { default: () => t('settings.log.save') }
+            ),
+          ]),
+        ])
+
+        return [
+          statusBanner,
+          materialsPanel,
+          sourcesPanel,
+          recentPanel,
+          settingsPanel,
+          runtimeNote(),
+          actionBar,
+        ]
+      }
 
       const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle) =>
         h(
@@ -1685,6 +2146,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behavior.resolution.enabled,
             value => {
               behavior.resolution.enabled = value
+              // 关闭总开关后展开卡片，方便修改规则并保存。
+              if (!value) behaviorExpanded.resolution = true
             }
           ),
           behaviorCard(
@@ -1692,9 +2155,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             'settings.ime.title',
             'settings.ime.help',
             renderImeBody(),
-            behavior.ime.lock,
+            behavior.ime.enabled,
             value => {
-              behavior.ime.lock = value
+              behavior.ime.enabled = value
+              if (!value) behaviorExpanded.ime = true
+            }
+          ),
+          behaviorCard(
+            'log',
+            'settings.log.title',
+            'settings.log.help',
+            renderLogSummaryBody(),
+            behavior.log.enabled,
+            value => {
+              behavior.log.enabled = value
             }
           ),
           verifyToastNode,

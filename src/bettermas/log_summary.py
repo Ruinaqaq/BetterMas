@@ -1,0 +1,914 @@
+"""日志汇总：读取各软件日志，提取「收尾汇总」式的材料 / 奖励记录并累计收集。
+
+数据来源：
+- AUTO-MAS 已配置托管（``Script.LogPath`` / ``Script.LogPathFormat`` / ``Info.RootPath``）；
+- 常见软件安装目录与运行中进程路径的自动发现（BetterGI、三月七小助手、MAA 等）。
+
+解析后的记录按「文件 + 内容签名」去重后持久化到
+``<宿主 data>/bettermas/log_summary.json``，重复读取不会重复计数；
+日志继续追加或新增当日日志时只增量更新变化的文件。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterable
+
+from .catalog import GAME_PRESETS
+
+STORE_FILE = "log_summary.json"
+STORE_SCHEMA = 1
+DEFAULT_DAYS = 7
+MAX_DAYS = 30
+MAX_ENTRIES = 3000
+MAX_FILE_BYTES = 32 * 1024 * 1024
+PUBLIC_ENTRY_LIMIT = 12
+PUBLIC_SOURCE_LIMIT = 12
+
+_STORE_LOCK = threading.RLock()
+
+_DATE_RE = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
+
+
+def _now_iso(ts: float | None = None) -> str:
+    return datetime.fromtimestamp(ts if ts is not None else time.time()).astimezone().isoformat(
+        timespec="seconds"
+    )
+
+
+def _clamp_days(days: Any) -> int:
+    try:
+        value = int(days)
+    except (TypeError, ValueError):
+        value = DEFAULT_DAYS
+    return max(1, min(MAX_DAYS, value))
+
+
+# ── 软件类型识别 ─────────────────────────────────────────────────────────────
+
+
+def _software_kind(script_type: str, name: str, log_path: str = "") -> str:
+    """按配置类型 / 托管名 / 日志路径判断软件类型。"""
+    haystack = f"{script_type} {name} {log_path}".lower()
+    if "bettergi" in haystack or "better-genshin-impact" in haystack:
+        return "bettergi"
+    if "march7th" in haystack or "三月七" in haystack or "m7a" in haystack:
+        return "m7a"
+    if "m9a" in haystack or "1999" in haystack:
+        return "m9a"
+    if "maa" in haystack:
+        return "maa"
+    return "general"
+
+
+_SOFTWARE_LABEL = {
+    "bettergi": "BetterGI",
+    "m7a": "三月七小助手",
+    "maa": "MAA",
+    "m9a": "M9A",
+    "general": "通用脚本",
+}
+
+
+def _preset_for_script(script_type: str, name: str) -> dict[str, Any] | None:
+    for preset in GAME_PRESETS:
+        if preset.get("scriptType") == script_type:
+            return preset
+    key = name.strip().lower()
+    if not key:
+        return None
+    for preset in GAME_PRESETS:
+        names = [str(preset.get("script") or ""), *[str(a) for a in (preset.get("aliases") or ())]]
+        if any(item.strip().lower() == key for item in names if item):
+            return preset
+    return None
+
+
+def _default_patterns(kind: str) -> list[str]:
+    if kind == "bettergi":
+        return [r"better-genshin-impact.*\.log"]
+    if kind == "m7a":
+        return [r"\d{4}-\d{2}-\d{2}\.log"]
+    if kind == "maa":
+        return [r".*\.log"]
+    return [r".*\.(?:log|txt)"]
+
+
+def _default_dirs(kind: str, root: Path) -> list[Path]:
+    if kind == "bettergi":
+        return [root / "log", root / "logs"]
+    if kind == "m7a":
+        return [root / "userdata" / "logs"]
+    if kind == "maa":
+        return [root / "debug", root / "logs"]
+    return [root / "log", root / "logs"]
+
+
+def _format_to_regex(fmt: str) -> str:
+    """把 strptime 风格的文件名格式（如 ``%Y%m%d``）转成文件名匹配正则。"""
+    tokens = {
+        "%Y": r"\d{4}",
+        "%y": r"\d{2}",
+        "%m": r"\d{1,2}",
+        "%d": r"\d{1,2}",
+        "%H": r"\d{2}",
+        "%M": r"\d{2}",
+        "%S": r"\d{2}",
+        "%j": r"\d{3}",
+    }
+    out: list[str] = []
+    index = 0
+    while index < len(fmt):
+        char = fmt[index]
+        if char == "%" and index + 1 < len(fmt):
+            directive = fmt[index : index + 2]
+            out.append(tokens.get(directive, r".+?"))
+            index += 2
+            continue
+        out.append(re.escape(char))
+        index += 1
+    return "".join(out)
+
+
+def _log_patterns(software: str, log_path: Path | None, log_format: str) -> list[str]:
+    """由 LogPath / LogPathFormat 推导日志文件名正则；推不出来时退回内置规则。"""
+    patterns: list[str] = []
+    suffix = log_path.suffix if log_path and log_path.suffix else ".log"
+    fmt = (log_format or "").strip()
+    if fmt:
+        patterns.append(_format_to_regex(fmt) + re.escape(suffix))
+        # LogPathFormat 未带日期占位时也按裸格式名匹配
+        if "%" not in fmt:
+            patterns.append(re.escape(fmt) + re.escape(suffix))
+    if log_path and log_path.name:
+        # 同一目录下同前缀、同后缀的轮转日志（例如 better-genshin-impact20261219.log）
+        stem = log_path.stem
+        prefix = stem
+        for index, char in enumerate(stem):
+            if char.isdigit():
+                prefix = stem[:index]
+                break
+        if prefix and prefix != stem:
+            patterns.append(re.escape(prefix) + r".*" + re.escape(suffix))
+        patterns.append(re.escape(log_path.name))
+    for pattern in _default_patterns(software):
+        if pattern not in patterns:
+            patterns.append(pattern)
+    # 去重保序
+    return list(dict.fromkeys(pattern for pattern in patterns if pattern))
+
+
+def _attr_holder(entry: Any, *names: str) -> Any:
+    for name in names:
+        holder = getattr(entry, name, None)
+        if holder is not None:
+            return holder
+    return None
+
+
+def _attr_text(holder: Any, *names: str) -> str:
+    if holder is None:
+        return ""
+    for name in names:
+        value = getattr(holder, name, None)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _entry_name(entry: Any) -> str:
+    holder = _attr_holder(entry, "Info", "info")
+    return _attr_text(holder, "Name", "name")
+
+
+def _configured_script_rows() -> list[dict[str, Any]]:
+    """读取 AUTO-MAS 已配置托管的日志配置；宿主外调用时返回空列表。"""
+    try:
+        from auto_mas_core import Config
+
+        items: Iterable[tuple[Any, Any]] = Config.ScriptConfig.items()
+    except Exception:
+        return []
+    rows: list[dict[str, Any]] = []
+    for uid, entry in items:
+        try:
+            name = _entry_name(entry)
+            if not name:
+                continue
+            type_name = type(entry).__name__
+            info = _attr_holder(entry, "Info", "info")
+            script = _attr_holder(entry, "Script", "script")
+            rows.append(
+                {
+                    "id": str(uid),
+                    "name": name,
+                    "scriptType": type_name,
+                    "rootPath": _attr_text(info, "RootPath", "root_path"),
+                    "logPath": _attr_text(script, "LogPath", "log_path"),
+                    "logPathFormat": _attr_text(script, "LogPathFormat", "log_path_format"),
+                }
+            )
+        except Exception:
+            continue
+    return rows
+
+
+# ── 日志来源发现 ─────────────────────────────────────────────────────────────
+
+_COMMON_DIR_NAMES = ("程序", "Program Files", "Program Files (x86)", "Games", "apps", "Apps", "软件")
+
+
+def _scan_common_install_roots() -> list[tuple[str, Path]]:
+    """在常见安装根目录的一级子目录里找已知软件（仅列目录，不做递归搜索）。"""
+    roots: list[Path] = []
+    for env_name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(env_name)
+        if not base:
+            continue
+        path = Path(base)
+        roots.append(path / "Programs" if env_name == "LOCALAPPDATA" else path)
+    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        drive = Path(f"{letter}:\\")
+        if not drive.exists():
+            continue
+        for sub in _COMMON_DIR_NAMES:
+            roots.append(drive / sub)
+
+    found: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            with os.scandir(root) as entries:
+                for child in entries:
+                    try:
+                        if not child.is_dir(follow_symlinks=False):
+                            continue
+                        lower = child.name.lower()
+                        kind = ""
+                        if "bettergi" in lower:
+                            kind = "bettergi"
+                        elif "march7th" in lower:
+                            kind = "m7a"
+                        elif lower in {"maa", "maaassistantarknights", "maaassistant"}:
+                            kind = "maa"
+                        elif "m9a" in lower:
+                            kind = "m9a"
+                        if not kind:
+                            continue
+                        key = f"{kind}|{os.path.normcase(child.path)}"
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        found.append((kind, Path(child.path)))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return found
+
+
+def _scan_process_roots() -> list[tuple[str, Path]]:
+    """从正在运行的软件进程可执行文件路径推断安装目录。"""
+    try:
+        import psutil  # type: ignore
+
+        processes = psutil.process_iter(["name", "exe"])
+    except Exception:
+        return []
+    found: list[tuple[str, Path]] = []
+    for proc in processes:
+        try:
+            info = proc.info or {}
+            name = str(info.get("name") or "").lower()
+            exe = str(info.get("exe") or "").strip()
+            if not exe:
+                continue
+            kind = ""
+            if name.startswith("bettergi"):
+                kind = "bettergi"
+            elif "march7th" in name:
+                kind = "m7a"
+            elif name in {"maa.exe", "maaassistantarknights.exe"}:
+                kind = "maa"
+            if kind:
+                found.append((kind, Path(exe).parent))
+        except Exception:
+            continue
+    return found
+
+
+def _existing_files(directory: Path, patterns: list[re.Pattern[str]], cutoff: float) -> list[Path]:
+    """列出目录内匹配文件名模式且在时间窗口内的日志文件。"""
+    result: list[Path] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_file():
+                        continue
+                    if not any(pattern.fullmatch(entry.name) for pattern in patterns):
+                        continue
+                    stat = entry.stat()
+                    if stat.st_mtime < cutoff:
+                        continue
+                    result.append(Path(entry.path))
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    return result
+
+
+def _window_cutoff(days: int) -> float:
+    """时间窗口起点：从今天 0 点往前推 N 天的 0 点（「最近 N 天」按自然日算）。"""
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    return (midnight - timedelta(days=days)).timestamp()
+
+
+def discover_sources(days: int = DEFAULT_DAYS) -> list[dict[str, Any]]:
+    """组装日志来源：已配置托管优先，再用常见安装目录 / 进程做兜底发现。"""
+    days = _clamp_days(days)
+    cutoff = _window_cutoff(days)
+    raw: list[dict[str, Any]] = []
+
+    for row in _configured_script_rows():
+        kind = _software_kind(row["scriptType"], row["name"], row["logPath"])
+        preset = _preset_for_script(row["scriptType"], row["name"])
+        log_path = Path(row["logPath"]) if row["logPath"] else None
+        root = Path(row["rootPath"]) if row["rootPath"] else None
+        dirs: list[Path] = []
+        if log_path is not None:
+            dirs.append(log_path.parent)
+        if root is not None:
+            dirs.extend(_default_dirs(kind, root))
+            if log_path is not None:
+                try:
+                    rel_parent = log_path.parent.name.lower()
+                    if rel_parent and (root / rel_parent).is_dir():
+                        dirs.append(root / rel_parent)
+                except Exception:
+                    pass
+        patterns = _log_patterns(kind, log_path, row["logPathFormat"])
+        raw.append(
+            {
+                "name": row["name"],
+                "software": kind,
+                "scriptType": row["scriptType"],
+                "game": str((preset or {}).get("game") or ""),
+                "configured": True,
+                "dirs": [str(d) for d in dict.fromkeys(dirs)],
+                "patterns": patterns,
+            }
+        )
+
+    # 兜底发现：只在该软件没有任何已配置来源时加入，避免重复读取同一批日志
+    configured_kinds = {item["software"] for item in raw if item.get("configured")}
+    configured_dirs = {os.path.normcase(d) for item in raw for d in item["dirs"]}
+    discovered: dict[str, dict[str, Any]] = {}
+    for kind, root in [*_scan_common_install_roots(), *_scan_process_roots()]:
+        if kind in configured_kinds:
+            continue
+        patterns = [re.compile(p) for p in _default_patterns(kind)]
+        for directory in _default_dirs(kind, root):
+            try:
+                norm = os.path.normcase(str(directory))
+            except Exception:
+                continue
+            if norm in configured_dirs or norm in discovered:
+                continue
+            if not _existing_files(directory, patterns, cutoff):
+                continue
+            entry = discovered.get(norm)
+            if entry is None:
+                entry = {
+                    "name": _SOFTWARE_LABEL.get(kind, root.name),
+                    "software": kind,
+                    "scriptType": "",
+                    "game": "",
+                    "configured": False,
+                    "dirs": [],
+                    "patterns": _default_patterns(kind),
+                }
+                discovered[norm] = entry
+                raw.append(entry)
+            entry["dirs"].append(str(directory))
+
+    sources: list[dict[str, Any]] = []
+    for item in raw:
+        compiled = []
+        for pattern in item["patterns"]:
+            try:
+                compiled.append(re.compile(pattern))
+            except re.error:
+                continue
+        files: list[Path] = []
+        for directory in item["dirs"]:
+            files.extend(_existing_files(Path(directory), compiled, cutoff))
+        # 去重（同文件可能命中多个目录）
+        unique_files = list(dict.fromkeys(str(path) for path in files))
+        if not item.get("configured") and not unique_files:
+            continue
+        item["files"] = unique_files
+        sources.append(item)
+    return sources
+
+
+# ── 日志解析 ─────────────────────────────────────────────────────────────────
+
+_SUMMARY_NOTIFY_RE = re.compile(
+    r"通知发送成功\s*[:：]\s*日期\s*[:：]?\s*(?P<date>\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[，,]\s*(?P<rest>.+)$"
+)
+_GAIN_LINE_RE = re.compile(r"获取(?P<name>[\u4e00-\u9fa5A-Za-z]{2,8})\s*[:：]\s*(?P<qty>\d+)")
+_ONEDRAGON_SUMMARY_RE = re.compile(r"一条龙结束汇总\s*[:：]\s*[\"“]?(?P<body>.+?)[\"”]?\s*$")
+_NOTIFY_SUMMARY_RE = re.compile(r"汇总通知\s*[:：]\s*(?P<body>.+?)\s*$")
+_M7A_CODE_RE = re.compile(r"兑换码使用成功\s*[:：]\s*(?P<code>[A-Za-z0-9]+)")
+_M7A_STEP_RE = re.compile(r"^\|\s*(?P<title>[^|]+?)\s*\|$")
+_GENERIC_GAIN_RE = re.compile(
+    r"(?:获得|获取|领取|收取|掉落|奖励|结算)\s*[:：]?\s*"
+    r"(?P<name>[\u4e00-\u9fa5A-Za-z·]{2,12})\s*(?:[×xX*]|[:：]|数量\s*[:：]?)\s*(?P<qty>\d+)"
+)
+_GENERIC_TIMES_RE = re.compile(
+    r"(?P<name>[\u4e00-\u9fa5A-Za-z·]{2,12})\s*[×xX*]\s*(?P<qty>\d+)"
+)
+_GENERIC_KEYWORDS = ("获得", "获取", "领取", "掉落", "奖励", "结算")
+_M7A_KEYWORDS = ("兑换码", "|", "领取", "获得", "奖励")
+_BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取")
+
+
+def _normalize_date(text: str) -> str:
+    match = _DATE_RE.search(str(text or ""))
+    if not match:
+        return ""
+    year, month, day = (int(part) for part in match.groups())
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
+def _date_from_filename(name: str) -> str:
+    # 常见文件名日期：20261219（BetterGI）或 2026-12-12（三月七小助手）
+    for pattern in (r"(\d{4})(\d{2})(\d{2})", r"(\d{4})-(\d{1,2})-(\d{1,2})"):
+        match = re.search(pattern, name)
+        if not match:
+            continue
+        year, month, day = (int(part) for part in match.groups())
+        if 2000 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return ""
+
+
+def _date_from_line(line: str) -> str:
+    match = re.match(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T]", line)
+    if match:
+        year, month, day = (int(part) for part in match.groups())
+        if 2000 <= year <= 2100:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return ""
+
+
+def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
+    summary_records: list[dict[str, Any]] = []
+    gain_records: list[dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or not any(keyword in line for keyword in _BETTERGI_KEYWORDS):
+            continue
+        match = _SUMMARY_NOTIFY_RE.search(line)
+        if match:
+            date = _normalize_date(match.group("date")) or file_date
+            parts = [part.strip() for part in re.split(r"[，,]", match.group("rest")) if part.strip()]
+            title = ""
+            items: list[dict[str, Any]] = []
+            notes: list[str] = []
+            for index, part in enumerate(parts):
+                item_match = re.match(r"^(?P<name>[^\d]+?)\s*(?P<qty>\d+)\s*$", part)
+                if item_match:
+                    qty = int(item_match.group("qty"))
+                    if qty > 0:
+                        items.append({"name": item_match.group("name").strip(), "qty": qty})
+                        continue
+                if index == 0 and not title:
+                    title = part
+                else:
+                    notes.append(part)
+            summary_records.append(
+                {
+                    "date": date,
+                    "title": title or "收尾路线汇总",
+                    "items": items,
+                    "notes": notes,
+                }
+            )
+            continue
+        match = _GAIN_LINE_RE.search(line)
+        if match:
+            qty = int(match.group("qty"))
+            if qty > 0:
+                gain_records.append(
+                    {
+                        "date": file_date,
+                        "title": "路线获取",
+                        "items": [{"name": match.group("name").strip(), "qty": qty}],
+                        "notes": [],
+                    }
+                )
+
+    # 已有收尾汇总通知时，单条「获取」行是同一批收益的拆分，跳过以避免重复计数
+    has_summary_items = any(record["items"] for record in summary_records)
+    records = summary_records + ([] if has_summary_items else gain_records)
+
+    notes_by_title: list[dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _ONEDRAGON_SUMMARY_RE.search(line)
+        if match:
+            body = match.group("body").strip().strip('"“”')
+            clauses = [part.strip() for part in re.split(r"[；;]", body) if part.strip()]
+            notes_by_title.append(
+                {
+                    "date": file_date,
+                    "title": "一条龙结束汇总",
+                    "items": [],
+                    "notes": clauses or [body],
+                }
+            )
+            continue
+        match = _NOTIFY_SUMMARY_RE.search(line)
+        if match and "一条龙" not in line:
+            body = match.group("body").strip()
+            if body:
+                notes_by_title.append(
+                    {"date": file_date, "title": "汇总通知", "items": [], "notes": [body]}
+                )
+    return records + notes_by_title
+
+
+def _parse_m7a(text: str, file_date: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    steps: list[str] = []
+    seen_steps: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        date = _date_from_line(line) or file_date
+        match = _M7A_CODE_RE.search(line)
+        if match:
+            code = match.group("code")
+            records.append(
+                {
+                    "date": date,
+                    "title": "兑换码",
+                    "items": [{"name": "兑换码", "qty": 1}],
+                    "notes": [f"已使用兑换码 {code}"],
+                }
+            )
+            continue
+        if "|" in line:
+            match = _M7A_STEP_RE.match(line)
+            if match:
+                title = match.group("title").strip()
+                if (
+                    2 <= len(title) <= 30
+                    and title not in seen_steps
+                    and title not in {"完成", "开始运行"}
+                ):
+                    seen_steps.add(title)
+                    steps.append(title)
+        if any(keyword in line for keyword in ("获得", "奖励", "领取")):
+            for match in _GENERIC_GAIN_RE.finditer(line):
+                qty = int(match.group("qty"))
+                if qty > 0:
+                    records.append(
+                        {
+                            "date": date,
+                            "title": "奖励记录",
+                            "items": [{"name": match.group("name").strip(), "qty": qty}],
+                            "notes": [],
+                        }
+                    )
+    for title in steps:
+        records.append(
+            {"date": file_date, "title": title, "items": [], "notes": ["日志记录的步骤"]}
+        )
+    return records
+
+
+def _parse_general(text: str, file_date: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or not any(keyword in line for keyword in _GENERIC_KEYWORDS):
+            continue
+        date = _date_from_line(line) or file_date
+        matched = False
+        for match in _GENERIC_GAIN_RE.finditer(line):
+            qty = int(match.group("qty"))
+            if qty <= 0:
+                continue
+            records.append(
+                {
+                    "date": date,
+                    "title": "奖励记录",
+                    "items": [{"name": match.group("name").strip(), "qty": qty}],
+                    "notes": [],
+                }
+            )
+            matched = True
+        if matched:
+            continue
+        for match in _GENERIC_TIMES_RE.finditer(line):
+            qty = int(match.group("qty"))
+            if qty > 0:
+                records.append(
+                    {
+                        "date": date,
+                        "title": "奖励记录",
+                        "items": [{"name": match.group("name").strip(), "qty": qty}],
+                        "notes": [],
+                    }
+                )
+    return records
+
+
+def parse_log_file(software: str, path: Path, file_date: str) -> list[dict[str, Any]]:
+    """读取单个日志文件并返回原始记录（未去重）。"""
+    try:
+        size = path.stat().st_size
+        if size <= 0 or size > MAX_FILE_BYTES:
+            return []
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    if software == "bettergi":
+        return _parse_bettergi(text, file_date)
+    if software == "m7a":
+        return _parse_m7a(text, file_date)
+    return _parse_general(text, file_date)
+
+
+def _file_date(path: Path) -> str:
+    date = _date_from_filename(path.name)
+    if date:
+        return date
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+    except OSError:
+        return datetime.now().strftime("%Y-%m-%d")
+
+
+def _entry_key(software: str, script: str, filename: str, record: dict[str, Any], index: int) -> str:
+    payload = json.dumps(
+        {
+            "software": software,
+            "script": script,
+            "file": filename,
+            "date": record.get("date", ""),
+            "title": record.get("title", ""),
+            "items": record.get("items", []),
+            "notes": record.get("notes", []),
+            "n": index,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+# ── 存储与扫描 ───────────────────────────────────────────────────────────────
+
+
+def _store_path(data_dir: str | os.PathLike[str]) -> Path:
+    return Path(data_dir) / STORE_FILE
+
+
+def _empty_store() -> dict[str, Any]:
+    return {
+        "schema": STORE_SCHEMA,
+        "scannedAt": "",
+        "entries": {},
+        "files": {},
+    }
+
+
+def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
+    path = _store_path(data_dir)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return _empty_store()
+    if not isinstance(raw, dict) or raw.get("schema") != STORE_SCHEMA:
+        return _empty_store()
+    entries = raw.get("entries")
+    files = raw.get("files")
+    return {
+        "schema": STORE_SCHEMA,
+        "scannedAt": str(raw.get("scannedAt") or ""),
+        "entries": entries if isinstance(entries, dict) else {},
+        "files": files if isinstance(files, dict) else {},
+    }
+
+
+def _save_store(data_dir: str | os.PathLike[str], store: dict[str, Any]) -> None:
+    path = _store_path(data_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(json.dumps(store, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        pass
+
+
+def clear_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
+    """清空已收集的汇总记录（保留文件缓存以免重复解析未变化日志）。"""
+    with _STORE_LOCK:
+        store = load_store(data_dir)
+        store["entries"] = {}
+        store["files"] = {}
+        store["scannedAt"] = ""
+        _save_store(data_dir, store)
+    return store
+
+
+def _trim_entries(store: dict[str, Any]) -> None:
+    entries: dict[str, Any] = store["entries"]
+    if len(entries) <= MAX_ENTRIES:
+        return
+    ordered = sorted(
+        entries.items(),
+        key=lambda pair: (str(pair[1].get("date") or ""), str(pair[1].get("collectedAt") or "")),
+    )
+    for key, _ in ordered[: len(entries) - MAX_ENTRIES]:
+        entries.pop(key, None)
+        for file_info in store["files"].values():
+            keys = file_info.get("keys")
+            if isinstance(keys, list) and key in keys:
+                keys.remove(key)
+
+
+def _source_summary(source: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": source.get("name") or "",
+        "software": source.get("software") or "general",
+        "scriptType": source.get("scriptType") or "",
+        "game": source.get("game") or "",
+        "configured": bool(source.get("configured")),
+        "dirs": list(source.get("dirs") or [])[:4],
+    }
+
+
+def scan_logs(
+    data_dir: str | os.PathLike[str],
+    days: int = DEFAULT_DAYS,
+    sources: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """扫描各软件日志并累计到存储；返回最新汇总数据。"""
+    days = _clamp_days(days)
+    discovered = sources if sources is not None else discover_sources(days)
+    now_iso = _now_iso()
+
+    with _STORE_LOCK:
+        store = load_store(data_dir)
+        entries: dict[str, Any] = store["entries"]
+        file_cache: dict[str, Any] = store["files"]
+        source_rows: list[dict[str, Any]] = []
+        for source in discovered:
+            software = str(source.get("software") or "general")
+            script = str(source.get("name") or "")
+            files = [Path(path) for path in (source.get("files") or [])]
+            source_entry_keys: set[str] = set()
+            for path in files:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                cache_key = str(path)
+                cached = file_cache.get(cache_key) if isinstance(file_cache.get(cache_key), dict) else {}
+                cached_keys = [k for k in (cached.get("keys") or []) if k in entries]
+                if (
+                    cached
+                    and cached.get("mtime") == stat.st_mtime
+                    and cached.get("size") == stat.st_size
+                    and len(cached_keys) == len(cached.get("keys") or [])
+                ):
+                    source_entry_keys.update(cached_keys)
+                    continue
+                raw_records = parse_log_file(software, path, _file_date(path))
+                seen: dict[str, int] = {}
+                new_keys: list[str] = []
+                for record in raw_records:
+                    signature = _entry_key(software, script, path.name, record, 0)
+                    occurrence = seen.get(signature, 0) + 1
+                    seen[signature] = occurrence
+                    key = _entry_key(software, script, path.name, record, occurrence)
+                    new_keys.append(key)
+                    existing = entries.get(key)
+                    if existing is not None:
+                        continue
+                    entries[key] = {
+                        "key": key,
+                        "software": software,
+                        "script": script,
+                        "scriptType": source.get("scriptType") or "",
+                        "date": record.get("date") or "",
+                        "title": record.get("title") or "",
+                        "items": record.get("items") or [],
+                        "notes": record.get("notes") or [],
+                        "file": path.name,
+                        "collectedAt": now_iso,
+                    }
+                # 同一文件重新解析后，移除已经不存在于该文件的旧记录（例如日志被截断）
+                old_keys = cached.get("keys") if isinstance(cached.get("keys"), list) else []
+                new_key_set = set(new_keys)
+                for old_key in old_keys:
+                    if old_key not in new_key_set and entries.get(old_key, {}).get("file") == path.name:
+                        entries.pop(old_key, None)
+                file_cache[cache_key] = {
+                    "mtime": stat.st_mtime,
+                    "size": stat.st_size,
+                    "keys": new_keys,
+                    "scannedAt": now_iso,
+                }
+                source_entry_keys.update(new_keys)
+
+            row = _source_summary(source)
+            row["files"] = len(files)
+            row["entries"] = len(source_entry_keys)
+            row["found"] = bool(files)
+            source_rows.append(row)
+
+        _trim_entries(store)
+        store["scannedAt"] = now_iso
+        store["sources"] = source_rows
+        _save_store(data_dir, store)
+    return build_payload(store, days=days)
+
+
+def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    totals: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        script = str(entry.get("script") or "")
+        date = str(entry.get("date") or "")
+        for item in entry.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            try:
+                qty = int(item.get("qty") or 0)
+            except (TypeError, ValueError):
+                qty = 0
+            if not name or qty <= 0:
+                continue
+            material = totals.get(name)
+            if material is None:
+                material = {"name": name, "qty": 0, "count": 0, "scripts": {}, "lastDate": ""}
+                totals[name] = material
+            material["qty"] += qty
+            material["count"] += 1
+            if script:
+                material["scripts"][script] = material["scripts"].get(script, 0) + qty
+            if date and date > material["lastDate"]:
+                material["lastDate"] = date
+    materials = sorted(totals.values(), key=lambda item: (-item["qty"], item["name"]))
+    for material in materials:
+        material["scripts"] = sorted(material["scripts"].keys())
+    return materials
+
+
+def build_payload(
+    store: dict[str, Any],
+    *,
+    days: int = DEFAULT_DAYS,
+    enabled: bool = True,
+    auto_after_task: bool = True,
+) -> dict[str, Any]:
+    entries = [entry for entry in store.get("entries", {}).values() if isinstance(entry, dict)]
+    entries.sort(key=lambda entry: (str(entry.get("date") or ""), str(entry.get("collectedAt") or "")), reverse=True)
+    materials = _aggregate_materials(entries)
+    sources = store.get("sources")
+    if not isinstance(sources, list):
+        sources = []
+    return {
+        "enabled": bool(enabled),
+        "autoAfterTask": bool(auto_after_task),
+        "days": _clamp_days(days),
+        "lastScanAt": str(store.get("scannedAt") or ""),
+        "totals": {
+            "entries": len(entries),
+            "materials": len(materials),
+            "qty": sum(int(item.get("qty") or 0) for item in materials),
+        },
+        "sources": sources[:PUBLIC_SOURCE_LIMIT],
+        "materials": materials[:30],
+        "entries": entries[:PUBLIC_ENTRY_LIMIT],
+    }

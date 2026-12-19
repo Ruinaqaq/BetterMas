@@ -31,8 +31,9 @@ from auto_mas_core import (
     plugin_route,
     ui,
 )
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from . import log_summary
 from .catalog import build_catalog
 from .runtime import RuntimeController, RuntimeSettings
 
@@ -447,6 +448,10 @@ class ResolutionFields(ConfigGroup):
 class InputMethodFields(ConfigGroup):
     """任务期输入法：锁定英语（美国），结束后还原。"""
 
+    Enabled: bool = Field(
+        default=False,
+        description="输入法固定总开关：任务运行期间启用输入法护航",
+    )
     LockEnglish: bool = Field(
         default=False,
         description="任务运行期间把输入法固定为英语（美国）键盘",
@@ -454,6 +459,33 @@ class InputMethodFields(ConfigGroup):
     RestoreAfterTask: bool = Field(
         default=True,
         description="任务结束后还原任务开始前的输入法",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_enabled(cls, data: Any) -> Any:
+        """旧配置没有 Enabled：沿用 LockEnglish 作为总开关，避免升级后功能悄悄失效。"""
+        if isinstance(data, dict) and "Enabled" not in data:
+            return {**data, "Enabled": bool(data.get("LockEnglish", False))}
+        return data
+
+
+class LogSummaryFields(ConfigGroup):
+    """日志汇总：读取各软件日志并按材料累计收集。"""
+
+    Enabled: bool = Field(
+        default=True,
+        description="启用日志汇总：任务结束后自动读取各软件日志并收集材料",
+    )
+    AutoAfterTask: bool = Field(
+        default=True,
+        description="任务结束后自动读取一次日志",
+    )
+    Days: int = Field(
+        default=log_summary.DEFAULT_DAYS,
+        ge=1,
+        le=log_summary.MAX_DAYS,
+        description="读取最近几天的日志",
     )
 
 
@@ -471,6 +503,10 @@ class BetterMasConfig(PluginConfig):
     InputMethod: InputMethodFields = Field(
         default_factory=InputMethodFields,
         description="输入法固定",
+    )
+    LogSummary: LogSummaryFields = Field(
+        default_factory=LogSummaryFields,
+        description="日志汇总",
     )
 
 
@@ -520,17 +556,63 @@ class BetterMasPlugin(BasePlugin):
         cfg = getattr(self, "config", None)
         resolution = getattr(cfg, "Resolution", None)
         input_method = getattr(cfg, "InputMethod", None)
+        log_summary_cfg = getattr(cfg, "LogSummary", None)
         return RuntimeSettings(
             fixed_resolution_enabled=bool(getattr(resolution, "FixedLaunch", False)),
             game_resolutions=str(getattr(resolution, "GameResolutions", "") or ""),
             restore_resolution_after_task=bool(
                 getattr(resolution, "RestoreAfterTask", True)
             ),
+            ime_enabled=bool(
+                getattr(input_method, "Enabled", getattr(input_method, "LockEnglish", False))
+            ),
             ime_lock_english=bool(getattr(input_method, "LockEnglish", False)),
             ime_restore_after_task=bool(
                 getattr(input_method, "RestoreAfterTask", True)
             ),
+            log_summary_enabled=bool(getattr(log_summary_cfg, "Enabled", True)),
+            log_summary_auto_after_task=bool(
+                getattr(log_summary_cfg, "AutoAfterTask", True)
+            ),
+            log_summary_days=int(
+                getattr(log_summary_cfg, "Days", log_summary.DEFAULT_DAYS)
+                or log_summary.DEFAULT_DAYS
+            ),
         )
+
+    def _log_summary_settings(self) -> tuple[bool, bool, int]:
+        """当前日志汇总配置：启用、任务结束后自动读取、读取天数。"""
+        settings = self._runtime_settings()
+        return (
+            bool(settings.log_summary_enabled),
+            bool(settings.log_summary_auto_after_task),
+            log_summary._clamp_days(settings.log_summary_days),
+        )
+
+    def _log_summary_payload(self) -> dict[str, Any]:
+        enabled, auto_after_task, days = self._log_summary_settings()
+        store = log_summary.load_store(self._data_dir())
+        payload = log_summary.build_payload(
+            store, days=days, enabled=enabled, auto_after_task=auto_after_task
+        )
+        if not payload["sources"]:
+            # 还没有扫描过：给出当前可发现的日志来源，让用户知道会读取哪些软件
+            try:
+                sources = []
+                for source in log_summary.discover_sources(days):
+                    row = log_summary._source_summary(source)
+                    row.update(
+                        {
+                            "files": len(source.get("files") or []),
+                            "entries": 0,
+                            "found": bool(source.get("files")),
+                        }
+                    )
+                    sources.append(row)
+                payload["sources"] = sources[: log_summary.PUBLIC_SOURCE_LIMIT]
+            except Exception:
+                logger.debug("bettermas: 预发现日志来源失败", exc_info=True)
+        return payload
 
     @staticmethod
     def _data_dir() -> Path:
@@ -571,6 +653,58 @@ class BetterMasPlugin(BasePlugin):
             data = await asyncio.to_thread(build_catalog)
         except Exception as exc:
             logger.exception("bettermas: 读取脚本 / 游戏进程目录失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/log_summary")
+    async def log_summary_state(self) -> dict[str, Any]:
+        """读取已收集的日志汇总（材料累计、来源与最近记录）。"""
+        try:
+            data = await asyncio.to_thread(self._log_summary_payload)
+        except Exception as exc:
+            logger.exception("bettermas: 读取日志汇总失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/log_summary/scan", methods=["POST"])
+    async def log_summary_scan(self, request: Any) -> dict[str, Any]:
+        """读取各软件最近几天的日志并汇总材料。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权读取日志汇总"}
+
+        body = await _read_json_object(request)
+        if body is None:
+            return {"code": 400, "status": "error", "message": "请求格式不正确"}
+
+        enabled, auto_after_task, configured_days = self._log_summary_settings()
+        days = log_summary._clamp_days(body.get("days", configured_days))
+        try:
+            data = await asyncio.to_thread(
+                lambda: log_summary.scan_logs(self._data_dir(), days=days)
+            )
+        except Exception as exc:
+            logger.exception("bettermas: 读取日志汇总失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        data.update(
+            {
+                "enabled": enabled,
+                "autoAfterTask": auto_after_task,
+                "days": days,
+            }
+        )
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/log_summary/clear", methods=["POST"])
+    async def log_summary_clear(self, request: Any) -> dict[str, Any]:
+        """清空已收集的日志汇总记录。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权清空日志汇总"}
+
+        try:
+            await asyncio.to_thread(log_summary.clear_store, self._data_dir())
+            data = await asyncio.to_thread(self._log_summary_payload)
+        except Exception as exc:
+            logger.exception("bettermas: 清空日志汇总失败")
             return {"code": 500, "status": "error", "message": str(exc)}
         return {"code": 200, "status": "success", "data": data}
 

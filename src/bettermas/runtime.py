@@ -54,8 +54,12 @@ class RuntimeSettings:
     fixed_resolution_enabled: bool = False
     game_resolutions: str = ""
     restore_resolution_after_task: bool = True
+    ime_enabled: bool = True
     ime_lock_english: bool = False
     ime_restore_after_task: bool = True
+    log_summary_enabled: bool = False
+    log_summary_auto_after_task: bool = True
+    log_summary_days: int = 7
 
 JOURNAL_SCHEMA = 1
 EVENT_LIMIT = 40
@@ -559,7 +563,7 @@ class RuntimeController:
                     getattr(getattr(expander, "task_info", None), "task_id", "") or ""
                 ),
                 "ime": None,
-                "imeLockEnabled": bool(settings.ime_lock_english),
+                "imeLockEnabled": bool(settings.ime_enabled and settings.ime_lock_english),
                 "imeRestoreEnabled": bool(settings.ime_restore_after_task),
             }
             self._task_session = session
@@ -721,6 +725,38 @@ class RuntimeController:
             except Exception:
                 logger.exception("bettermas runtime: 任务结束还原输入法失败")
             self._last_input = self._public_ime(ime)
+        # 收尾汇总：任务结束后按配置读取各软件日志并累计材料（后台线程，不阻塞任务收尾）
+        self._schedule_log_summary_scan()
+
+    def _schedule_log_summary_scan(self) -> None:
+        """任务结束后自动读取一次各软件日志并汇总材料。"""
+        try:
+            settings = self._safe_settings()
+            if not (
+                bool(getattr(settings, "log_summary_enabled", False))
+                and bool(getattr(settings, "log_summary_auto_after_task", True))
+            ):
+                return
+            days = int(getattr(settings, "log_summary_days", 7) or 7)
+        except Exception:
+            logger.debug("bettermas runtime: 读取日志汇总设置失败", exc_info=True)
+            return
+
+        def _run() -> None:
+            try:
+                from . import log_summary
+
+                log_summary.scan_logs(self.data_dir, days=days)
+                self._add_event("log", "任务结束：已自动读取各软件日志并汇总材料")
+            except Exception:
+                logger.exception("bettermas runtime: 任务结束后自动汇总日志失败")
+
+        try:
+            threading.Thread(
+                target=_run, name="bettermas-log-summary", daemon=True
+            ).start()
+        except Exception:
+            logger.exception("bettermas runtime: 启动日志汇总线程失败")
 
     # ── 账号级：启动参数固定分辨率 + 运行前分辨率快照 / 还原 ─────────────
 
@@ -1475,8 +1511,17 @@ class RuntimeController:
                 "restoreResolutionAfterTask": bool(
                     getattr(settings, "restore_resolution_after_task", True)
                 ),
-                "imeLockEnglish": bool(getattr(settings, "ime_lock_english", True)),
+                "imeEnabled": bool(getattr(settings, "ime_enabled", True)),
+                "imeLockEnglish": bool(
+                    getattr(settings, "ime_enabled", True)
+                    and getattr(settings, "ime_lock_english", True)
+                ),
                 "imeRestoreAfterTask": bool(getattr(settings, "ime_restore_after_task", True)),
+                "logSummaryEnabled": bool(getattr(settings, "log_summary_enabled", False)),
+                "logSummaryAutoAfterTask": bool(
+                    getattr(settings, "log_summary_auto_after_task", True)
+                ),
+                "logSummaryDays": int(getattr(settings, "log_summary_days", 7) or 7),
             },
             "journalPath": str(self.journal.path),
         }
