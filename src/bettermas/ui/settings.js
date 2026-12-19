@@ -41,9 +41,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
       })
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false })
-      // 启动分辨率固定 / 输入法固定卡片每次进入设置页都默认收起（无论是否启用）；
-// 日志汇总卡片承载汇总看板，默认展开。
-      const behaviorExpanded = reactive({ resolution: false, ime: false, log: true })
+      // 启动分辨率固定 / 输入法固定 / 日志汇总卡片每次进入设置页都默认收起（无论是否启用）。
+      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false })
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
       const logSummary = reactive({
         loaded: false,
@@ -403,6 +402,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       async function saveLogSummary() {
         if (behaviorSaving.log) return
+        const wasEnabled = panel.values?.value?.LogSummary?.Enabled !== false
         behaviorSaving.log = true
         try {
           const saved = await panel.saveConfig(
@@ -424,6 +424,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           await refreshRuntimeSnapshot()
           await loadLogSummary()
+          // 本次保存把功能从关闭切换为启用：卡片自动收起。
+          if (behavior.log.enabled && !wasEnabled) {
+            behaviorExpanded.log = false
+          }
           showVerifyToast('ok', t('settings.log.saved'))
         } catch (exception) {
           showVerifyToast(
