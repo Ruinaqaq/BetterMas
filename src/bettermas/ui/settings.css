@@ -229,6 +229,52 @@
     margin-inline-end: 0;
   }
 
+  /* 自动保存状态：等待 / 保存中 / 已保存 / 失败 */
+  .bettermas-autosave-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--ant-color-text-secondary, #8c8c8c);
+  }
+
+  .bettermas-autosave-status::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.8;
+  }
+
+  .bettermas-autosave-status--saved {
+    color: var(--ant-color-success, #52c41a);
+  }
+
+  .bettermas-autosave-status--saving {
+    color: var(--ant-color-primary, #1677ff);
+  }
+
+  .bettermas-autosave-status--saving::before {
+    animation: bettermas-autosave-pulse 0.9s ease-in-out infinite;
+  }
+
+  .bettermas-autosave-status--pending {
+    color: var(--ant-color-warning, #faad14);
+  }
+
+  .bettermas-autosave-status--error {
+    color: var(--ant-color-error, #ff4d4f);
+  }
+
+  @keyframes bettermas-autosave-pulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+  }
+
   /* 触发未保存离开提示时：保存按钮变红并左右摇晃提醒 */
   .bettermas-save-button--shake {
     animation: bettermas-save-shake 0.65s ease-in-out;

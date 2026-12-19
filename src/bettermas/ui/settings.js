@@ -46,8 +46,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       // 下面三张功能卡片各自的已保存快照，用于判断是否存在未保存修改。
       const behaviorBaseline = reactive({ resolution: '', ime: '', log: '' })
       const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false })
-      const behaviorShaking = reactive({ resolution: false, ime: false, log: false })
-      const behaviorShakeTimers = { resolution: null, ime: null, log: null }
+      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '' })
+      const behaviorSavePromises = { resolution: null, ime: null, log: null }
+      const BEHAVIOR_AUTO_SAVE_DELAY = 600
+      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null }
+      let behaviorSaveChain = Promise.resolve()
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
       const logSummary = reactive({
         loaded: false,
@@ -336,6 +339,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behaviorLeaveAlert.resolution = false
         behaviorLeaveAlert.ime = false
         behaviorLeaveAlert.log = false
+        behaviorAutoError.resolution = ''
+        behaviorAutoError.ime = ''
+        behaviorAutoError.log = ''
+        Object.keys(behaviorAutoSaveTimers).forEach(key => {
+          if (behaviorAutoSaveTimers[key]) {
+            clearTimeout(behaviorAutoSaveTimers[key])
+            behaviorAutoSaveTimers[key] = null
+          }
+        })
       }
 
       function formatLogTime(isoText) {
@@ -443,10 +455,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       async function saveLogSummary() {
-        if (behaviorSaving.log) return
-        const wasEnabled = panel.values?.value?.LogSummary?.Enabled !== false
         const savedSnapshot = logSnapshot()
         behaviorSaving.log = true
+        behaviorAutoError.log = ''
         try {
           const saved = await panel.saveConfig(
             [
@@ -469,16 +480,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await loadLogSummary()
           behaviorBaseline.log = savedSnapshot
           behaviorLeaveAlert.log = false
-          // 本次保存把功能从关闭切换为启用：卡片自动收起。
-          if (behavior.log.enabled && !wasEnabled) {
-            behaviorExpanded.log = false
-          }
-          showVerifyToast('ok', t('settings.log.saved'))
+          return true
         } catch (exception) {
-          showVerifyToast(
-            'fail',
-            String(exception?.message || exception || t('settings.behavior.saveFailed'))
+          const message = String(
+            exception?.message || exception || t('settings.behavior.saveFailed')
           )
+          behaviorAutoError.log = message
+          showVerifyToast('fail', message)
+          return false
         } finally {
           behaviorSaving.log = false
         }
@@ -505,18 +514,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      function resolutionRulesInvalid() {
+        return behavior.resolution.rules.some(row => {
+          const width = Number(row.width)
+          const height = Number(row.height)
+          return (
+            !String(row.script || '').trim() ||
+            !Number.isFinite(width) || width < 320 || width > 16384 ||
+            !Number.isFinite(height) || height < 320 || height > 16384
+          )
+        })
+      }
+
       async function saveResolution() {
-        if (behaviorSaving.resolution) return
-        const invalid = behavior.resolution.rules.some(
-          row => !String(row.script || '').trim() || !Number(row.width) || !Number(row.height)
-        )
-        if (invalid) {
-          showVerifyToast('fail', t('settings.resolution.invalid'))
-          return
+        if (resolutionRulesInvalid()) {
+          behaviorAutoError.resolution = t('settings.resolution.invalid')
+          return false
         }
-        const wasEnabled = Boolean(panel.values?.value?.Resolution?.FixedLaunch)
         const savedSnapshot = resolutionSnapshot()
         behaviorSaving.resolution = true
+        behaviorAutoError.resolution = ''
         try {
           const result = await panel.saveConfig(
             [
@@ -545,26 +562,23 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await refreshRuntimeSnapshot()
           behaviorBaseline.resolution = savedSnapshot
           behaviorLeaveAlert.resolution = false
-          // 本次保存把功能从关闭切换为启用：卡片自动收起。
-          if (behavior.resolution.enabled && !wasEnabled) {
-            behaviorExpanded.resolution = false
-          }
-          showVerifyToast('ok', t('settings.resolution.saved'))
+          return true
         } catch (exception) {
-          showVerifyToast('fail', String(exception?.message || exception || t('settings.behavior.saveFailed')))
+          const message = String(
+            exception?.message || exception || t('settings.behavior.saveFailed')
+          )
+          behaviorAutoError.resolution = message
+          showVerifyToast('fail', message)
+          return false
         } finally {
           behaviorSaving.resolution = false
         }
       }
 
       async function saveInputMethod() {
-        if (behaviorSaving.ime) return
-        const savedIme = panel.values?.value?.InputMethod || {}
-        const wasEnabled = Boolean(
-          savedIme.Enabled !== undefined ? savedIme.Enabled : savedIme.LockEnglish
-        )
         const savedSnapshot = imeSnapshot()
         behaviorSaving.ime = true
+        behaviorAutoError.ime = ''
         try {
           const result = await panel.saveConfig(
             [
@@ -582,14 +596,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (!result?.ok) {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
+          await refreshRuntimeSnapshot()
           behaviorBaseline.ime = savedSnapshot
           behaviorLeaveAlert.ime = false
-          if (behavior.ime.enabled && !wasEnabled) {
-            behaviorExpanded.ime = false
-          }
-          showVerifyToast('ok', t('settings.ime.saved'))
+          return true
         } catch (exception) {
-          showVerifyToast('fail', String(exception?.message || exception || t('settings.behavior.saveFailed')))
+          const message = String(
+            exception?.message || exception || t('settings.behavior.saveFailed')
+          )
+          behaviorAutoError.ime = message
+          showVerifyToast('fail', message)
+          return false
         } finally {
           behaviorSaving.ime = false
         }
@@ -795,16 +812,91 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
       }
 
-      function triggerBehaviorShake(key) {
-        if (behaviorShakeTimers[key]) clearTimeout(behaviorShakeTimers[key])
-        behaviorShaking[key] = false
-        requestAnimationFrame(() => {
-          behaviorShaking[key] = true
-          behaviorShakeTimers[key] = setTimeout(() => {
-            behaviorShaking[key] = false
-            behaviorShakeTimers[key] = null
-          }, 700)
+      function autoSaveStatus(key) {
+        const state = behaviorSaving[key]
+          ? 'saving'
+          : behaviorAutoError[key]
+            ? 'error'
+            : behaviorDirty[key].value
+              ? 'pending'
+              : 'saved'
+        const text =
+          state === 'saving'
+            ? t('settings.autoSave.saving')
+            : state === 'error'
+              ? behaviorAutoError[key]
+              : state === 'pending'
+                ? t('settings.autoSave.pending')
+                : t('settings.autoSave.saved')
+        return h(
+          'span',
+          {
+            class: `bettermas-autosave-status bettermas-autosave-status--${state}`,
+            role: 'status',
+          },
+          text
+        )
+      }
+
+      function handleBehaviorSnapshotChange(key) {
+        if (behaviorAutoSaveTimers[key]) {
+          clearTimeout(behaviorAutoSaveTimers[key])
+          behaviorAutoSaveTimers[key] = null
+        }
+        behaviorAutoError[key] = ''
+        if (!behaviorDirty[key].value) return
+        behaviorAutoSaveTimers[key] = setTimeout(() => {
+          behaviorAutoSaveTimers[key] = null
+          void autoSaveBehavior(key)
+        }, BEHAVIOR_AUTO_SAVE_DELAY)
+      }
+
+      async function autoSaveBehavior(key) {
+        if (behaviorAutoSaveTimers[key]) {
+          clearTimeout(behaviorAutoSaveTimers[key])
+          behaviorAutoSaveTimers[key] = null
+        }
+        if (behaviorSavePromises[key]) {
+          try {
+            await behaviorSavePromises[key]
+          } catch {
+            // 上一次保存失败时下面会按最新状态重新尝试。
+          }
+          if (!behaviorDirty[key].value) return true
+        }
+        if (!behaviorDirty[key].value) return true
+        const runner =
+          key === 'resolution'
+            ? saveResolution
+            : key === 'ime'
+              ? saveInputMethod
+              : saveLogSummary
+        // 串行写入配置，避免分辨率 / 输入法 / 日志汇总几乎同时保存时互相覆盖宿主配置。
+        const promise = behaviorSaveChain.then(runner, runner)
+        behaviorSaveChain = promise.catch(() => false)
+        behaviorSavePromises[key] = promise
+        try {
+          return await promise
+        } finally {
+          if (behaviorSavePromises[key] === promise) behaviorSavePromises[key] = null
+        }
+      }
+
+      async function flushBehaviorAutoSave() {
+        Object.keys(behaviorAutoSaveTimers).forEach(key => {
+          if (behaviorAutoSaveTimers[key]) {
+            clearTimeout(behaviorAutoSaveTimers[key])
+            behaviorAutoSaveTimers[key] = null
+          }
         })
+        let ok = true
+        for (const key of ['resolution', 'ime', 'log']) {
+          if (behaviorDirty[key].value || behaviorSavePromises[key]) {
+            const saved = await autoSaveBehavior(key)
+            if (!saved) ok = false
+          }
+        }
+        return ok
       }
 
       // 展开 / 收起时的平滑高度动画
@@ -874,8 +966,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         el.style.transform = ''
       }
 
-      function showUnsavedWarning() {
-        // 只在用户表现出离开意图、弹出未保存提示时才把对应卡片的保存按钮变红并摇晃提醒。
+      function showUnsavedWarning(autoOnly = false) {
+        // 只有自动登录卡片是手动保存；下面三张卡片尽量先自动保存，仅在规则不完整 / 保存失败时弹窗。
         const dirtyBehaviorKeys = ['resolution', 'ime', 'log'].filter(
           key => behaviorDirty[key].value
         )
@@ -889,7 +981,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         dirtyBehaviorKeys.forEach(key => {
           behaviorExpanded[key] = true
           behaviorLeaveAlert[key] = true
-          triggerBehaviorShake(key)
         })
         const clearAlert = () => {
           leaveAlert.value = false
@@ -897,9 +988,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behaviorLeaveAlert[key] = false
           })
         }
+        const content = t(
+          autoOnly && !dirty.value ? 'settings.unsavedLeaveAuto' : 'settings.unsavedLeave'
+        )
         const options = {
           title: t('settings.unsavedLeaveTitle'),
-          content: t('settings.unsavedLeave'),
+          content,
           okText: t('settings.unsavedLeaveOk'),
           centered: true,
           onOk: clearAlert,
@@ -908,7 +1002,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (antd.Modal && typeof antd.Modal.warning === 'function') {
           antd.Modal.warning(options)
         } else {
-          panel.notify('warning', t('settings.unsavedLeave'))
+          panel.notify('warning', content)
           leaveAlertTimer = setTimeout(() => {
             clearAlert()
             leaveAlertTimer = null
@@ -916,8 +1010,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 有未保存修改时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
+      let autoNavBypass = false
+      let autoNavBusy = false
+
+      // 未保存修改时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
+      // 下面三张卡片会先立即自动保存，保存成功后自动继续跳转；规则不完整或失败才提示。
       function onDocumentClick(event) {
+        if (autoNavBypass) return
         if (!anyDirty.value) return
         const target = event.target
         if (!(target instanceof Element)) return
@@ -928,7 +1027,33 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
-        showUnsavedWarning()
+        if (dirty.value) {
+          void flushBehaviorAutoSave()
+          showUnsavedWarning(false)
+          return
+        }
+        if (autoNavBusy) return
+        autoNavBusy = true
+        void (async () => {
+          let ok = false
+          try {
+            ok = await flushBehaviorAutoSave()
+          } finally {
+            autoNavBusy = false
+          }
+          if (ok && !anyDirty.value) {
+            autoNavBypass = true
+            try {
+              if (nav.isConnected && typeof nav.click === 'function') nav.click()
+            } finally {
+              window.setTimeout(() => {
+                autoNavBypass = false
+              }, 0)
+            }
+            return
+          }
+          showUnsavedWarning(true)
+        })()
       }
 
       function fillCurrentAccount() {
@@ -963,8 +1088,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       watch(
         () => panel.configRevision?.value,
-        () => applyBehavior()
+        () => {
+          // 自动保存进行中或用户还有草稿时，避免宿主配置回写覆盖正在编辑的内容。
+          if (behaviorSaving.resolution || behaviorSaving.ime || behaviorSaving.log) return
+          if (resolutionDirty.value || imeDirty.value || logDirty.value) return
+          applyBehavior()
+        }
       )
+
+      watch(resolutionSnapshot, () => handleBehaviorSnapshotChange('resolution'))
+      watch(imeSnapshot, () => handleBehaviorSnapshotChange('ime'))
+      watch(logSnapshot, () => handleBehaviorSnapshotChange('log'))
 
       // 帮助气泡挂载在 body 下，页面滚动（含插件设置页内部滚动容器）时不会跟着问号移动；
       // 滚动时直接收起当前打开的气泡，避免错位漂移。
@@ -991,8 +1125,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (shakeTimer) clearTimeout(shakeTimer)
         if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
         if (verifyToastTimer) clearTimeout(verifyToastTimer)
-        Object.keys(behaviorShakeTimers).forEach(key => {
-          if (behaviorShakeTimers[key]) clearTimeout(behaviorShakeTimers[key])
+        Object.keys(behaviorAutoSaveTimers).forEach(key => {
+          if (behaviorAutoSaveTimers[key]) {
+            clearTimeout(behaviorAutoSaveTimers[key])
+            behaviorAutoSaveTimers[key] = null
+          }
         })
       })
 
@@ -1539,21 +1676,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
           runtimeNote(),
           h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
-            h(
-              antd.Button,
-              {
-                type: 'primary',
-                danger: behaviorLeaveAlert.resolution,
-                loading: behaviorSaving.resolution,
-                icon: h(icons.SaveOutlined),
-                class: [
-                  'bettermas-save-button',
-                  behaviorShaking.resolution ? 'bettermas-save-button--shake' : null,
-                ],
-                onClick: () => void saveResolution(),
-              },
-              { default: () => t('settings.resolution.save') }
-            ),
+            autoSaveStatus('resolution'),
           ]),
         ]
       }
@@ -1631,21 +1754,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             )
           : null,
         h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
-          h(
-            antd.Button,
-            {
-              type: 'primary',
-              danger: behaviorLeaveAlert.ime,
-              loading: behaviorSaving.ime,
-              icon: h(icons.SaveOutlined),
-              class: [
-                'bettermas-save-button',
-                behaviorShaking.ime ? 'bettermas-save-button--shake' : null,
-              ],
-              onClick: () => void saveInputMethod(),
-            },
-            { default: () => t('settings.ime.save') }
-          ),
+          autoSaveStatus('ime'),
         ]),
       ]
 
@@ -1893,23 +2002,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   logSummary.notifying ? t('settings.log.notifying') : t('settings.log.notify'),
               }
             ),
-            h(
-              antd.Button,
-              {
-                type: 'primary',
-                danger: behaviorLeaveAlert.log,
-                loading: behaviorSaving.log,
-                icon: h(icons.SaveOutlined),
-                class: [
-                  'bettermas-save-button',
-                  behaviorShaking.log ? 'bettermas-save-button--shake' : null,
-                ],
-                onClick: () => {
-                  void saveLogSummary()
-                },
-              },
-              { default: () => t('settings.log.save') }
-            ),
+            autoSaveStatus('log'),
           ]),
         ])
 
