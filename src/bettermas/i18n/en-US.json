@@ -160,6 +160,7 @@
   "plugins.bettermas.config.settings.log.neverScanned": "Not read yet",
   "plugins.bettermas.config.settings.log.materials": "Materials",
   "plugins.bettermas.config.settings.log.materialsEmpty": "No materials collected yet. Click \"Read logs\" to start.",
+    "plugins.bettermas.config.settings.log.groupMeta": "{materials} materials · {qty} total",
   "plugins.bettermas.config.settings.log.sources": "Log sources",
   "plugins.bettermas.config.settings.log.sourceFiles": "{files} logs · {entries} records",
   "plugins.bettermas.config.settings.log.sourceNoFiles": "No logs found",

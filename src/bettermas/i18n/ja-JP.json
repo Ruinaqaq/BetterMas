@@ -160,6 +160,7 @@
   "plugins.bettermas.config.settings.log.neverScanned": "未読み取り",
   "plugins.bettermas.config.settings.log.materials": "材料集計",
   "plugins.bettermas.config.settings.log.materialsEmpty": "まだ材料が収集されていません。「ログを読み取る」をクリックして開始してください。",
+    "plugins.bettermas.config.settings.log.groupMeta": "{materials} 種の素材 · 合計 {qty}",
   "plugins.bettermas.config.settings.log.sources": "ログ元",
   "plugins.bettermas.config.settings.log.sourceFiles": "{files} 件のログ · {entries} 件の記録",
   "plugins.bettermas.config.settings.log.sourceNoFiles": "ログが見つかりません",

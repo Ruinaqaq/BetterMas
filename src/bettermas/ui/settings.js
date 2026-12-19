@@ -52,6 +52,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null }
       let behaviorSaveChain = Promise.resolve()
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
+      const LOG_SOFTWARE_GAME_LABELS = {
+        bettergi: '原神',
+        m7a: '崩坏：星穹铁道',
+        maa: '明日方舟',
+        maaend: '明日方舟：终末地',
+        m9a: '重返未来：1999',
+        baah: '蔚蓝档案',
+        mss: '星塔旅人',
+        aalc: '边狱巴士',
+        maafgo: 'FGO',
+      }
       const logSummary = reactive({
         loaded: false,
         scanning: false,
@@ -1761,10 +1772,50 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const renderLogSummaryBody = () => {
         const data = logSummary.data || {}
         const materials = Array.isArray(data.materials) ? data.materials : []
+        const rawMaterialGroups = Array.isArray(data.materialGroups) ? data.materialGroups : []
         const sources = Array.isArray(data.sources) ? data.sources : []
         const totalEntries = Number(data.totals?.entries) || 0
         const totalMaterials = Number(data.totals?.materials) || 0
+        const canClear = totalEntries > 0 || Boolean(data.lastScanAt)
         const numberText = value => Number(value || 0).toLocaleString('en-US')
+        const materialGroups = rawMaterialGroups.length
+          ? rawMaterialGroups
+              .map((group, index) => {
+                const list = Array.isArray(group.materials) ? group.materials : []
+                const software = group.software || ''
+                return {
+                  key: `${software || group.game || 'group'}-${index}`,
+                  software,
+                  game: group.game || LOG_SOFTWARE_GAME_LABELS[software] || software || t('settings.log.materials'),
+                  materials: list,
+                  materialCount: Number(group.materialCount) || list.length,
+                  qty: Number(group.qty) || list.reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
+                }
+              })
+              .filter(group => group.materials.length)
+          : (() => {
+              // 兼容旧版后端返回的扁平 materials：按 software 拆分展示，避免不同游戏混在一起。
+              const grouped = new Map()
+              for (const material of materials) {
+                const software = (Array.isArray(material.software) && material.software[0]) || 'other'
+                let group = grouped.get(software)
+                if (!group) {
+                  group = {
+                    key: software,
+                    software,
+                    game: LOG_SOFTWARE_GAME_LABELS[software] || software,
+                    materials: [],
+                    materialCount: 0,
+                    qty: 0,
+                  }
+                  grouped.set(software, group)
+                }
+                group.materials.push(material)
+                group.materialCount += 1
+                group.qty += Number(material.qty) || 0
+              }
+              return Array.from(grouped.values())
+            })()
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
           h('div', { class: 'bettermas-status-main' }, [
@@ -1810,51 +1861,149 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
+        const renderMaterialCard = material =>
+          h(
+            'div',
+            {
+              class: 'bettermas-material-card',
+              key: material.name,
+              title: Array.isArray(material.scripts) ? material.scripts.join(' · ') : '',
+            },
+            [
+              material.icon
+                ? h('img', {
+                    class: 'bettermas-material-icon',
+                    src: material.icon,
+                    alt: '',
+                    loading: 'lazy',
+                    draggable: false,
+                  })
+                : h(
+                    'span',
+                    { class: 'bettermas-material-icon bettermas-material-icon-fallback' },
+                    String(material.name || '?').slice(0, 1)
+                  ),
+              h('div', { class: 'bettermas-material-text' }, [
+                h('div', { class: 'bettermas-material-name' }, material.name),
+                h('div', { class: 'bettermas-material-qty' }, `×${numberText(material.qty)}`),
+                Array.isArray(material.scripts) && material.scripts.length
+                  ? h('div', { class: 'bettermas-material-source' }, material.scripts.join(' · '))
+                  : null,
+              ]),
+            ]
+          )
+
+        const materialActions = h(
+          'div',
+          { class: 'bettermas-action-bar bettermas-log-material-actions' },
+          [
+            h('div', { class: 'bettermas-form-footer-left' }, [
+              h(
+                antd.Popconfirm,
+                {
+                  title: t('settings.log.clearConfirmTitle'),
+                  description: t('settings.log.clearConfirmDesc'),
+                  okText: t('settings.log.clearOk'),
+                  cancelText: t('settings.log.clearCancel'),
+                  okType: 'danger',
+                  placement: 'topLeft',
+                  disabled: logSummary.clearing || !canClear,
+                  onConfirm: () => {
+                    void clearLogSummary()
+                  },
+                },
+                {
+                  default: () =>
+                    h(
+                      antd.Button,
+                      {
+                        type: 'text',
+                        size: 'small',
+                        danger: true,
+                        class: 'bettermas-log-clear',
+                        icon: h(icons.DeleteOutlined),
+                        disabled: logSummary.clearing || !canClear,
+                      },
+                      { default: () => t('settings.log.clear') }
+                    ),
+                }
+              ),
+            ]),
+            h('div', { class: 'bettermas-status-actions' }, [
+              h(
+                antd.Button,
+                {
+                  type: 'default',
+                  loading: logSummary.scanning,
+                  icon: h(icons.ReloadOutlined),
+                  onClick: () => {
+                    void scanLogSummary()
+                  },
+                },
+                {
+                  default: () =>
+                    logSummary.scanning ? t('settings.log.scanning') : t('settings.log.scan'),
+                }
+              ),
+              h(
+                antd.Button,
+                {
+                  type: 'default',
+                  loading: logSummary.notifying,
+                  icon: h(icons.SendOutlined),
+                  disabled: logSummary.scanning,
+                  onClick: () => {
+                    void notifyLogSummary()
+                  },
+                },
+                {
+                  default: () =>
+                    logSummary.notifying ? t('settings.log.notifying') : t('settings.log.notify'),
+                }
+              ),
+            ]),
+          ]
+        )
+
         const materialsPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
           h('div', { class: 'bettermas-log-section-title' }, [
             h(icons.ContainerOutlined, { class: 'bettermas-log-section-icon' }),
             h('span', {}, t('settings.log.materials')),
           ]),
-          materials.length
+          materialGroups.length
             ? h(
                 'div',
-                { class: 'bettermas-material-grid' },
-                materials.map(material =>
+                { class: 'bettermas-material-groups' },
+                materialGroups.map(group =>
                   h(
                     'div',
                     {
-                      class: 'bettermas-material-card',
-                      key: material.name,
-                      title: Array.isArray(material.scripts)
-                        ? material.scripts.join(' · ')
-                        : '',
+                      class: 'bettermas-material-group',
+                      key: group.key,
                     },
                     [
-                      material.icon
-                        ? h('img', {
-                            class: 'bettermas-material-icon',
-                            src: material.icon,
-                            alt: '',
-                            loading: 'lazy',
-                            draggable: false,
+                      h('div', { class: 'bettermas-material-group-head' }, [
+                        h('span', { class: 'bettermas-material-group-title' }, group.game),
+                        h(
+                          'span',
+                          { class: 'bettermas-material-group-meta' },
+                          t('settings.log.groupMeta', {
+                            materials: group.materialCount,
+                            qty: numberText(group.qty),
                           })
-                        : h(
-                            'span',
-                            { class: 'bettermas-material-icon bettermas-material-icon-fallback' },
-                            String(material.name || '?').slice(0, 1)
-                          ),
-                      h('div', { class: 'bettermas-material-text' }, [
-                        h('div', { class: 'bettermas-material-name' }, material.name),
-                        h('div', { class: 'bettermas-material-qty' }, `×${numberText(material.qty)}`),
-                        Array.isArray(material.scripts) && material.scripts.length
-                          ? h('div', { class: 'bettermas-material-source' }, material.scripts.join(' · '))
-                          : null,
+                        ),
                       ]),
+                      h(
+                        'div',
+                        { class: 'bettermas-material-grid' },
+                        group.materials.map(renderMaterialCard)
+                      ),
                     ]
                   )
                 )
               )
             : h('div', { class: 'bettermas-log-empty' }, t('settings.log.materialsEmpty')),
+          materialActions,
         ])
 
         const sourcesPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
@@ -1936,74 +2085,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
-        const canClear = totalEntries > 0 || Boolean(data.lastScanAt)
-        const actionBar = h('div', { class: 'bettermas-action-bar' }, [
-          h('div', { class: 'bettermas-form-footer-left' }, [
-            h(
-              antd.Popconfirm,
-              {
-                title: t('settings.log.clearConfirmTitle'),
-                description: t('settings.log.clearConfirmDesc'),
-                okText: t('settings.log.clearOk'),
-                cancelText: t('settings.log.clearCancel'),
-                okType: 'danger',
-                placement: 'topLeft',
-                disabled: logSummary.clearing || !canClear,
-                onConfirm: () => {
-                  void clearLogSummary()
-                },
-              },
-              {
-                default: () =>
-                  h(
-                    antd.Button,
-                    {
-                      type: 'text',
-                      size: 'small',
-                      danger: true,
-                      class: 'bettermas-log-clear',
-                      icon: h(icons.DeleteOutlined),
-                      disabled: logSummary.clearing || !canClear,
-                    },
-                    { default: () => t('settings.log.clear') }
-                  ),
-              }
-            ),
-          ]),
-          h('div', { class: 'bettermas-status-actions' }, [
-            h(
-              antd.Button,
-              {
-                type: 'default',
-                loading: logSummary.scanning,
-                icon: h(icons.ReloadOutlined),
-                onClick: () => {
-                  void scanLogSummary()
-                },
-              },
-              {
-                default: () =>
-                  logSummary.scanning ? t('settings.log.scanning') : t('settings.log.scan'),
-              }
-            ),
-            h(
-              antd.Button,
-              {
-                type: 'default',
-                loading: logSummary.notifying,
-                icon: h(icons.SendOutlined),
-                disabled: logSummary.scanning,
-                onClick: () => {
-                  void notifyLogSummary()
-                },
-              },
-              {
-                default: () =>
-                  logSummary.notifying ? t('settings.log.notifying') : t('settings.log.notify'),
-              }
-            ),
-            autoSaveStatus('log'),
-          ]),
+        const actionBar = h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
+          autoSaveStatus('log'),
         ])
 
         return [

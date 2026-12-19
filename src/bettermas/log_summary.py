@@ -1273,6 +1273,62 @@ def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, An
     return materials
 
 
+def _material_icon(
+    data_dir: str | os.PathLike[str] | None,
+    resolver: Any,
+    material: dict[str, Any],
+) -> str:
+    if data_dir is None or resolver is None:
+        return ""
+    icon_hint = " ".join(
+        [
+            *(material.get("software") or []),
+            *(material.get("scripts") or []),
+        ]
+    )
+    return resolver.icon_data_uri(data_dir, material["name"], wiki=icon_hint)
+
+
+def _material_groups(
+    entries: Iterable[dict[str, Any]],
+    data_dir: str | os.PathLike[str] | None = None,
+    resolver: Any = None,
+) -> list[dict[str, Any]]:
+    """按游戏 / 软件分组聚合材料，避免不同游戏同名材料被混在一起。"""
+    grouped_entries: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        software = str(entry.get("software") or "other").strip().lower() or "other"
+        grouped_entries.setdefault(software, []).append(entry)
+
+    groups: list[dict[str, Any]] = []
+    for software, group_entries in grouped_entries.items():
+        materials = _aggregate_materials(group_entries)
+        if not materials:
+            continue
+        public_materials: list[dict[str, Any]] = []
+        for material in materials:
+            row = dict(material)
+            row["icon"] = _material_icon(data_dir, resolver, row)
+            public_materials.append(row)
+        scripts: list[str] = []
+        for entry in group_entries:
+            script = str(entry.get("script") or "").strip()
+            if script and script not in scripts:
+                scripts.append(script)
+        groups.append(
+            {
+                "software": software,
+                "game": _software_game_label(software, group_entries),
+                "scripts": scripts,
+                "entries": len(group_entries),
+                "materialCount": len(public_materials),
+                "qty": sum(int(item.get("qty") or 0) for item in public_materials),
+                "materials": public_materials,
+            }
+        )
+    return groups
+
+
 def build_payload(
     store: dict[str, Any],
     *,
@@ -1294,18 +1350,9 @@ def build_payload(
             resolver = None
     for material in materials[:PUBLIC_MATERIAL_LIMIT]:
         row = dict(material)
-        icon_hint = " ".join(
-            [
-                *(material.get("software") or []),
-                *(material.get("scripts") or []),
-            ]
-        )
-        row["icon"] = (
-            resolver.icon_data_uri(data_dir, material["name"], wiki=icon_hint)
-            if resolver
-            else ""
-        )
+        row["icon"] = _material_icon(data_dir, resolver, row)
         public_materials.append(row)
+    public_material_groups = _material_groups(entries, data_dir, resolver)
     sources = store.get("sources")
     if not isinstance(sources, list):
         sources = []
@@ -1324,6 +1371,7 @@ def build_payload(
         },
         "sources": sources[:PUBLIC_SOURCE_LIMIT],
         "materials": public_materials,
+        "materialGroups": public_material_groups,
         "entries": entries[:PUBLIC_ENTRY_LIMIT],
     }
 

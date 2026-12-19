@@ -160,6 +160,7 @@
   "plugins.bettermas.config.settings.log.neverScanned": "尚未读取",
   "plugins.bettermas.config.settings.log.materials": "材料汇总",
   "plugins.bettermas.config.settings.log.materialsEmpty": "还没有收集到材料，点「读取日志」开始汇总。",
+    "plugins.bettermas.config.settings.log.groupMeta": "{materials} 种材料 · 共 {qty}",
   "plugins.bettermas.config.settings.log.sources": "日志来源",
   "plugins.bettermas.config.settings.log.sourceFiles": "{files} 个日志 · {entries} 条记录",
   "plugins.bettermas.config.settings.log.sourceNoFiles": "未找到日志",

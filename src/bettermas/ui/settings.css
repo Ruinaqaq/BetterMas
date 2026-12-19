@@ -856,13 +856,77 @@
     text-align: center;
   }
 
+  .bettermas-material-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  .bettermas-material-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .bettermas-material-group + .bettermas-material-group {
+    padding-top: 12px;
+    border-top: 1px solid var(--ant-color-border-secondary);
+  }
+
+  .bettermas-material-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .bettermas-material-group-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-material-group-title::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 3px;
+    height: 12px;
+    border-radius: 2px;
+    background: var(--ant-color-primary);
+  }
+
+  .bettermas-material-group-meta {
+    flex: 0 0 auto;
+    color: var(--ant-color-text-tertiary);
+    font-size: 11px;
+    line-height: 16px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
   .bettermas-material-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
     gap: 10px;
-    max-height: 292px;
-    overflow-y: auto;
-    padding-right: 2px;
+  }
+
+  .bettermas-log-material-actions {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--ant-color-border-secondary);
   }
 
   .bettermas-material-card {
