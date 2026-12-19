@@ -2,6 +2,8 @@
 
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/Ruinaqaq/BetterMas/main/src/bettermas/auto_mas_icon.png" width="128" height="128" alt="BetterMas 图标">
+
 # 更好的MAS · BetterMas
 
 **AUTO-MAS 插件 · Windows 自动登录 / 启动分辨率固定 / 输入法固定 / 日志汇总**
