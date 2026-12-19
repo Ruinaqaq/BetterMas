@@ -812,7 +812,7 @@
 
   .bettermas-material-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
     gap: 10px;
     max-height: 292px;
     overflow-y: auto;
@@ -821,13 +821,40 @@
 
   .bettermas-material-card {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    flex-direction: row;
+    align-items: center;
+    gap: 9px;
     min-width: 0;
-    padding: 10px 12px;
+    padding: 8px 10px;
     border: 1px solid var(--ant-color-border-secondary);
     border-radius: 10px;
     background: var(--ant-color-fill-quaternary);
+  }
+
+  .bettermas-material-icon {
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    object-fit: contain;
+  }
+
+  .bettermas-material-icon-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ant-color-fill-tertiary);
+    color: var(--ant-color-text-tertiary);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .bettermas-material-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
   }
 
   .bettermas-material-name {
@@ -905,87 +932,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .bettermas-log-list {
-    display: flex;
-    flex-direction: column;
-    max-height: 264px;
-    overflow-y: auto;
-    padding-right: 2px;
-  }
-
-  .bettermas-log-entry {
-    padding: 9px 0;
-    border-top: 1px solid var(--ant-color-border-secondary);
-  }
-
-  .bettermas-log-entry:first-child {
-    padding-top: 0;
-    border-top: 0;
-  }
-
-  .bettermas-log-entry:last-child {
-    padding-bottom: 0;
-  }
-
-  .bettermas-log-entry-head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    min-width: 0;
-  }
-
-  .bettermas-log-date {
-    color: var(--ant-color-text-tertiary);
-    font-size: 12px;
-    line-height: 18px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .bettermas-log-script {
-    flex: 0 0 auto;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: rgba(22, 119, 255, 0.1);
-    color: var(--ant-color-primary);
-    font-size: 11px;
-    line-height: 18px;
-  }
-
-  .bettermas-log-title {
-    color: var(--ant-color-text);
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 20px;
-  }
-
-  .bettermas-log-entry-body {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-    margin-top: 4px;
-  }
-
-  .bettermas-log-item {
-    color: var(--ant-color-text-secondary);
-    font-size: 12px;
-    line-height: 18px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .bettermas-log-note {
-    color: var(--ant-color-text-tertiary);
-    font-size: 12px;
-    line-height: 18px;
-  }
-
-  .bettermas-log-more {
-    color: var(--ant-color-text-tertiary);
-    font-size: 12px;
-    line-height: 18px;
-  }
-
   .bettermas-log-days-select {
     flex: 0 0 auto;
     width: 132px;
@@ -997,7 +943,7 @@
 
   @media (max-width: 720px) {
     .bettermas-material-grid {
-      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
     }
 
     .bettermas-log-sources {

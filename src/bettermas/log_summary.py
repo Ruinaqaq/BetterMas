@@ -337,6 +337,30 @@ def _window_cutoff(days: int) -> float:
     return (midnight - timedelta(days=days)).timestamp()
 
 
+def _window_start_date(days: int) -> str:
+    """与日志文件窗口一致的起始自然日（YYYY-MM-DD）。"""
+    return datetime.fromtimestamp(_window_cutoff(days)).strftime("%Y-%m-%d")
+
+
+def _window_end_date() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def entries_in_window(store: dict[str, Any], days: int) -> list[dict[str, Any]]:
+    """按「最近 N 天」过滤记录：旧记录保留在存储里，但不参与当前汇总。"""
+    cutoff = _window_start_date(_clamp_days(days))
+    entries = [
+        entry
+        for entry in (store.get("entries") or {}).values()
+        if isinstance(entry, dict) and str(entry.get("date") or "") >= cutoff
+    ]
+    entries.sort(
+        key=lambda entry: (str(entry.get("date") or ""), str(entry.get("collectedAt") or "")),
+        reverse=True,
+    )
+    return entries
+
+
 def discover_sources(days: int = DEFAULT_DAYS) -> list[dict[str, Any]]:
     """组装日志来源：已配置托管优先，再用常见安装目录 / 进程做兜底发现。"""
     days = _clamp_days(days)
@@ -904,7 +928,21 @@ def scan_logs(
         store["scannedAt"] = now_iso
         store["sources"] = source_rows
         _save_store(data_dir, store)
-    return build_payload(store, days=days)
+    # 预取当前窗口内材料的图标（失败不阻塞，页面先用文字占位）
+    try:
+        from . import item_icons
+
+        window_entries = entries_in_window(store, days)
+        names = [
+            str(item.get("name") or "")
+            for entry in window_entries
+            for item in (entry.get("items") or [])
+            if isinstance(item, dict)
+        ]
+        item_icons.prefetch_icons(data_dir, names)
+    except Exception:
+        pass
+    return build_payload(store, days=days, data_dir=data_dir)
 
 
 def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -944,17 +982,33 @@ def build_payload(
     days: int = DEFAULT_DAYS,
     enabled: bool = True,
     auto_after_task: bool = True,
+    attach_to_notification: bool = False,
+    data_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
-    entries = [entry for entry in store.get("entries", {}).values() if isinstance(entry, dict)]
-    entries.sort(key=lambda entry: (str(entry.get("date") or ""), str(entry.get("collectedAt") or "")), reverse=True)
+    days = _clamp_days(days)
+    entries = entries_in_window(store, days)
     materials = _aggregate_materials(entries)
+    public_materials: list[dict[str, Any]] = []
+    resolver = None
+    if data_dir is not None:
+        try:
+            from . import item_icons as resolver  # type: ignore[no-redef]
+        except Exception:
+            resolver = None
+    for material in materials[:PUBLIC_MATERIAL_LIMIT]:
+        row = dict(material)
+        row["icon"] = resolver.icon_data_uri(data_dir, material["name"]) if resolver else ""
+        public_materials.append(row)
     sources = store.get("sources")
     if not isinstance(sources, list):
         sources = []
     return {
         "enabled": bool(enabled),
         "autoAfterTask": bool(auto_after_task),
-        "days": _clamp_days(days),
+        "attachToNotification": bool(attach_to_notification),
+        "days": days,
+        "windowStart": _window_start_date(days),
+        "windowEnd": _window_end_date(),
         "lastScanAt": str(store.get("scannedAt") or ""),
         "totals": {
             "entries": len(entries),
@@ -962,6 +1016,42 @@ def build_payload(
             "qty": sum(int(item.get("qty") or 0) for item in materials),
         },
         "sources": sources[:PUBLIC_SOURCE_LIMIT],
-        "materials": materials[:PUBLIC_MATERIAL_LIMIT],
+        "materials": public_materials,
         "entries": entries[:PUBLIC_ENTRY_LIMIT],
     }
+
+
+def _software_game_label(software: str, entries: Iterable[dict[str, Any]] = ()) -> str:
+    """软件来源对应的游戏名（用于通知汇总图标题）。"""
+    labels = {
+        "bettergi": "原神",
+        "m7a": "崩坏：星穹铁道",
+        "maa": "明日方舟",
+    }
+    key = str(software or "").strip().lower()
+    if key in labels:
+        return labels[key]
+    for entry in entries:
+        script = str(entry.get("script") or "").strip()
+        if script:
+            return script
+    return key or "其他游戏"
+
+
+def group_entries_by_game(
+    store: dict[str, Any], days: int
+) -> dict[str, dict[str, Any]]:
+    """按游戏 / 软件分组聚合当前时间窗口内的材料（供通知汇总图使用）。"""
+    groups: dict[str, dict[str, Any]] = {}
+    for entry in entries_in_window(store, days):
+        software = str(entry.get("software") or "other").lower()
+        group = groups.setdefault(
+            software,
+            {"software": software, "game": "", "entries": [], "materials": []},
+        )
+        group["entries"].append(entry)
+        if not group["game"]:
+            group["game"] = _software_game_label(software, [entry])
+    for group in groups.values():
+        group["materials"] = _aggregate_materials(group["entries"])
+    return groups

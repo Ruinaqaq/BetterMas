@@ -487,6 +487,10 @@ class LogSummaryFields(ConfigGroup):
         le=log_summary.MAX_DAYS,
         description="读取最近几天的日志",
     )
+    AttachToNotification: bool = Field(
+        default=False,
+        description="随通知附送：按游戏生成材料汇总图并通过 AUTO-MAS 通知发送",
+    )
 
 
 class BetterMasConfig(PluginConfig):
@@ -578,22 +582,31 @@ class BetterMasPlugin(BasePlugin):
                 getattr(log_summary_cfg, "Days", log_summary.DEFAULT_DAYS)
                 or log_summary.DEFAULT_DAYS
             ),
+            log_summary_attach_notification=bool(
+                getattr(log_summary_cfg, "AttachToNotification", False)
+            ),
         )
 
-    def _log_summary_settings(self) -> tuple[bool, bool, int]:
-        """当前日志汇总配置：启用、任务结束后自动读取、读取天数。"""
+    def _log_summary_settings(self) -> tuple[bool, bool, int, bool]:
+        """当前日志汇总配置：启用、任务结束后自动读取、读取天数、随通知附送。"""
         settings = self._runtime_settings()
         return (
             bool(settings.log_summary_enabled),
             bool(settings.log_summary_auto_after_task),
             log_summary._clamp_days(settings.log_summary_days),
+            bool(settings.log_summary_attach_notification),
         )
 
     def _log_summary_payload(self) -> dict[str, Any]:
-        enabled, auto_after_task, days = self._log_summary_settings()
+        enabled, auto_after_task, days, attach = self._log_summary_settings()
         store = log_summary.load_store(self._data_dir())
         payload = log_summary.build_payload(
-            store, days=days, enabled=enabled, auto_after_task=auto_after_task
+            store,
+            days=days,
+            enabled=enabled,
+            auto_after_task=auto_after_task,
+            attach_to_notification=attach,
+            data_dir=self._data_dir(),
         )
         if not payload["sources"]:
             # 还没有扫描过：给出当前可发现的日志来源，让用户知道会读取哪些软件
@@ -676,7 +689,7 @@ class BetterMasPlugin(BasePlugin):
         if body is None:
             return {"code": 400, "status": "error", "message": "请求格式不正确"}
 
-        enabled, auto_after_task, configured_days = self._log_summary_settings()
+        enabled, auto_after_task, configured_days, attach = self._log_summary_settings()
         days = log_summary._clamp_days(body.get("days", configured_days))
         try:
             data = await asyncio.to_thread(
@@ -685,13 +698,38 @@ class BetterMasPlugin(BasePlugin):
         except Exception as exc:
             logger.exception("bettermas: 读取日志汇总失败")
             return {"code": 500, "status": "error", "message": str(exc)}
-        data.update(
-            {
-                "enabled": enabled,
-                "autoAfterTask": auto_after_task,
-                "days": days,
-            }
+        data = await asyncio.to_thread(
+            lambda: log_summary.build_payload(
+                log_summary.load_store(self._data_dir()),
+                days=days,
+                enabled=enabled,
+                auto_after_task=auto_after_task,
+                attach_to_notification=attach,
+                data_dir=self._data_dir(),
+            )
         )
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/log_summary/notify", methods=["POST"])
+    async def log_summary_notify(self, request: Any) -> dict[str, Any]:
+        """按游戏生成材料汇总图并通过 AUTO-MAS 已配置的通知渠道发送。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权发送日志汇总"}
+
+        body = await _read_json_object(request)
+        if body is None:
+            return {"code": 400, "status": "error", "message": "请求格式不正确"}
+        _enabled, _auto, configured_days, _attach = self._log_summary_settings()
+        days = log_summary._clamp_days(body.get("days", configured_days))
+        try:
+            from . import log_summary_image
+
+            data = await log_summary_image.send_summary_notifications(
+                self._data_dir(), days=days, attempts=2, retry_delay=1.5
+            )
+        except Exception as exc:
+            logger.exception("bettermas: 发送日志汇总图失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
         return {"code": 200, "status": "success", "data": data}
 
     @plugin_route("/log_summary/clear", methods=["POST"])

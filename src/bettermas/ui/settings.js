@@ -38,7 +38,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const behavior = reactive({
         resolution: { enabled: false, restore: true, rules: [] },
         ime: { enabled: false, lock: false, restore: true },
-        log: { enabled: true, autoAfterTask: true, days: 7 },
+        log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
       })
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false })
       // 启动分辨率固定 / 输入法固定卡片每次进入设置页都默认收起（无论是否启用）；
@@ -49,6 +49,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         loaded: false,
         scanning: false,
         clearing: false,
+        notifying: false,
         data: null,
       })
       const catalog = reactive({ presets: [], scripts: [], running: [] })
@@ -291,6 +292,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.ime.restore = inputMethod.RestoreAfterTask !== false
         behavior.log.enabled = logValues.Enabled !== false
         behavior.log.autoAfterTask = logValues.AutoAfterTask !== false
+        behavior.log.attachToNotification = logValues.AttachToNotification === true
         const savedDays = Number(logValues.Days)
         behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
       }
@@ -348,6 +350,36 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      async function notifyLogSummary() {
+        if (logSummary.notifying) return
+        logSummary.notifying = true
+        try {
+          const result = await panel.request('POST', '/log_summary/notify', {
+            days: behavior.log.days,
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.log.notifyFailed'))
+          }
+          const data = result.data.data || {}
+          if (Number(data.sent) > 0) {
+            showVerifyToast('ok', t('settings.log.notifyDone', { count: Number(data.sent) || 0 }))
+          } else if (data.empty) {
+            showVerifyToast('fail', t('settings.log.notifyNone'))
+          } else if (!Number(data.attempted)) {
+            showVerifyToast('fail', t('settings.log.notifyNoChannel'))
+          } else {
+            showVerifyToast('fail', t('settings.log.notifyFailed'))
+          }
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.log.notifyFailed'))
+          )
+        } finally {
+          logSummary.notifying = false
+        }
+      }
+
       async function clearLogSummary() {
         if (logSummary.clearing) return
         logSummary.clearing = true
@@ -373,17 +405,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (behaviorSaving.log) return
         behaviorSaving.log = true
         try {
-          const result = await panel.saveConfig(
+          const saved = await panel.saveConfig(
             [
               { group: 'LogSummary', field: 'Enabled', value: behavior.log.enabled },
               { group: 'LogSummary', field: 'AutoAfterTask', value: behavior.log.autoAfterTask },
               { group: 'LogSummary', field: 'Days', value: behavior.log.days },
+              {
+                group: 'LogSummary',
+                field: 'AttachToNotification',
+                value: behavior.log.attachToNotification,
+              },
             ],
             'commit'
           )
           dismissHostMessage()
-          if (!result?.ok) {
-            throw new Error(result?.message || t('settings.behavior.saveFailed'))
+          if (!saved?.ok) {
+            throw new Error(saved?.message || t('settings.behavior.saveFailed'))
           }
           await refreshRuntimeSnapshot()
           await loadLogSummary()
@@ -1515,7 +1552,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const data = logSummary.data || {}
         const materials = Array.isArray(data.materials) ? data.materials : []
         const sources = Array.isArray(data.sources) ? data.sources : []
-        const entries = Array.isArray(data.entries) ? data.entries : []
         const totalEntries = Number(data.totals?.entries) || 0
         const totalMaterials = Number(data.totals?.materials) || 0
         const numberText = value => Number(value || 0).toLocaleString('en-US')
@@ -1584,11 +1620,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                         : '',
                     },
                     [
-                      h('div', { class: 'bettermas-material-name' }, material.name),
-                      h('div', { class: 'bettermas-material-qty' }, `×${numberText(material.qty)}`),
-                      Array.isArray(material.scripts) && material.scripts.length
-                        ? h('div', { class: 'bettermas-material-source' }, material.scripts.join(' · '))
-                        : null,
+                      material.icon
+                        ? h('img', {
+                            class: 'bettermas-material-icon',
+                            src: material.icon,
+                            alt: '',
+                            loading: 'lazy',
+                            draggable: false,
+                          })
+                        : h(
+                            'span',
+                            { class: 'bettermas-material-icon bettermas-material-icon-fallback' },
+                            String(material.name || '?').slice(0, 1)
+                          ),
+                      h('div', { class: 'bettermas-material-text' }, [
+                        h('div', { class: 'bettermas-material-name' }, material.name),
+                        h('div', { class: 'bettermas-material-qty' }, `×${numberText(material.qty)}`),
+                        Array.isArray(material.scripts) && material.scripts.length
+                          ? h('div', { class: 'bettermas-material-source' }, material.scripts.join(' · '))
+                          : null,
+                      ]),
                     ]
                   )
                 )
@@ -1637,67 +1688,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             : h('div', { class: 'bettermas-log-empty' }, t('settings.log.scanNone')),
         ])
 
-        const recentPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
-          h('div', { class: 'bettermas-log-section-title' }, [
-            h(icons.HistoryOutlined, { class: 'bettermas-log-section-icon' }),
-            h('span', {}, t('settings.log.recent')),
-          ]),
-          entries.length
-            ? h(
-                'div',
-                { class: 'bettermas-log-list' },
-                entries.map((entry, index) => {
-                  const items = Array.isArray(entry.items) ? entry.items : []
-                  const notes = Array.isArray(entry.notes) ? entry.notes : []
-                  const visibleItems = items.slice(0, 8)
-                  const hiddenItems = items.length - visibleItems.length
-                  return h(
-                    'div',
-                    { class: 'bettermas-log-entry', key: entry.key || index },
-                    [
-                      h('div', { class: 'bettermas-log-entry-head' }, [
-                        h('span', { class: 'bettermas-log-date' }, entry.date || '—'),
-                        h(
-                          'span',
-                          { class: 'bettermas-log-script' },
-                          entry.script || entry.software || ''
-                        ),
-                        entry.title
-                          ? h('span', { class: 'bettermas-log-title' }, entry.title)
-                          : null,
-                      ]),
-                      items.length || notes.length
-                        ? h('div', { class: 'bettermas-log-entry-body' }, [
-                            ...visibleItems.map((item, itemIndex) =>
-                              h(
-                                'span',
-                                { class: 'bettermas-log-item', key: `i${itemIndex}` },
-                                `${item.name} ×${numberText(item.qty)}`
-                              )
-                            ),
-                            hiddenItems > 0
-                              ? h(
-                                  'span',
-                                  { class: 'bettermas-log-more' },
-                                  t('settings.log.moreItems', { count: items.length })
-                                )
-                              : null,
-                            ...notes.map((note, noteIndex) =>
-                              h(
-                                'span',
-                                { class: 'bettermas-log-note', key: `n${noteIndex}` },
-                                String(note)
-                              )
-                            ),
-                          ])
-                        : null,
-                    ]
-                  )
-                })
-              )
-            : h('div', { class: 'bettermas-log-empty' }, t('settings.log.recentEmpty')),
-        ])
-
         const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
           switchRow(
             'settings.log.auto',
@@ -1705,6 +1695,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behavior.log.autoAfterTask,
             value => {
               behavior.log.autoAfterTask = value
+            }
+          ),
+          switchRow(
+            'settings.log.attach',
+            'settings.log.attachDesc',
+            behavior.log.attachToNotification,
+            value => {
+              behavior.log.attachToNotification = value
             }
           ),
           h('div', { class: 'bettermas-switch-row' }, [
@@ -1781,6 +1779,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h(
               antd.Button,
               {
+                type: 'default',
+                loading: logSummary.notifying,
+                icon: h(icons.SendOutlined),
+                disabled: logSummary.scanning,
+                onClick: () => {
+                  void notifyLogSummary()
+                },
+              },
+              {
+                default: () =>
+                  logSummary.notifying ? t('settings.log.notifying') : t('settings.log.notify'),
+              }
+            ),
+            h(
+              antd.Button,
+              {
                 type: 'primary',
                 loading: behaviorSaving.log,
                 icon: h(icons.SaveOutlined),
@@ -1798,7 +1812,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           statusBanner,
           materialsPanel,
           sourcesPanel,
-          recentPanel,
           settingsPanel,
           runtimeNote(),
           actionBar,
