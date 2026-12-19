@@ -1,9 +1,10 @@
 """材料图标：内置原神物品名 → 图标 ID 映射，运行时按需下载并缓存到插件数据目录。
 
-图标素材优先来自 Snap.Hutao 公开静态资源站（``api.snaphutaorp.org/static/raw``，
-覆盖较新的 6.x 物品），拿不到时回退到 Enka.Network UI 资源（``UI_ItemIcon_*.png``
-/ ``UI_AnimalIcon_*.png``）。下载过的原图与缩略图会缓存在 ``<data_dir>/icons`` 下，
-后续读取不再联网；拿不到图标（无映射或网络不可用）时由调用方显示文字占位，不影响汇总功能。
+图标素材优先来自 BetterMas 图标汇总站（自建公共站点，WebP），拿不到时回退到
+Snap.Hutao 公开静态资源站（``api.snaphutaorp.org/static/raw``，覆盖较新的 6.x 物品），
+最后回退 Enka.Network UI 资源（``UI_ItemIcon_*.png`` / ``UI_AnimalIcon_*.png``）。
+下载过的原图与缩略图会缓存在 ``<data_dir>/icons`` 下，后续读取不再联网；拿不到图标
+（无映射或网络不可用）时由调用方显示文字占位，不影响汇总功能。
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
+_BETTERMAS_ICON_URL = (
+    "https://4mmvc4c9jrh78.doubao.link/app/app_17m9pkfwf56/static/icons/gi/{icon_id}.webp"
+)
 _HUTAO_ITEM_ICON_URL = "https://api.snaphutaorp.org/static/raw/ItemIcon/{icon_id}.png"
 _ENKA_UI_URL = "https://enka.network/ui/{icon_id}.png"
 _MAP_FILE = Path(__file__).with_name("item_icons.json")
@@ -30,7 +34,7 @@ _ABORT = threading.Event()
 _PREFETCH_BUDGET_SECONDS = 30.0
 _MISSING_TTL_SECONDS = 7 * 24 * 3600
 # 增加新图标源后递增，旧的 missing 标记自动失效，便于补回之前 404 的图标
-_MISSING_MARKER_VERSION = 2
+_MISSING_MARKER_VERSION = 3
 _TRADITIONAL_SWAP = str.maketrans("毀橫殘師", "毁横残师")
 
 
@@ -112,11 +116,12 @@ def _mark_missing(data_dir: str | os.PathLike[str], icon_id: str) -> None:
 
 
 def _icon_urls(icon_id: str) -> tuple[str, ...]:
-    """按优先级返回图标下载地址：物品图标先查胡桃静态资源，再回退 Enka。"""
+    """按优先级返回图标下载地址：BetterMas 图标汇总站优先，其次胡桃静态资源，最后 Enka。"""
+    site = _BETTERMAS_ICON_URL.format(icon_id=icon_id)
     enka = _ENKA_UI_URL.format(icon_id=icon_id)
     if icon_id.startswith("UI_ItemIcon_"):
-        return (_HUTAO_ITEM_ICON_URL.format(icon_id=icon_id), enka)
-    return (enka,)
+        return (site, _HUTAO_ITEM_ICON_URL.format(icon_id=icon_id), enka)
+    return (site, enka)
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -137,9 +142,23 @@ def _fetch_icon(target: Path, icon_id: str, timeout: float = 10.0) -> str:
                 )
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     data = response.read(4 * 1024 * 1024)
-                if len(data) < 64 or not data.startswith(b"\x89PNG"):
+                is_png = data.startswith(b"\x89PNG")
+                is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+                if len(data) < 64 or not (is_png or is_webp):
                     saw_missing = True
                     break
+                if not is_png:
+                    # 图标汇总站提供 WebP，缓存仍统一保存为 PNG 以兼容后续读取
+                    try:
+                        from PIL import Image  # type: ignore
+
+                        with Image.open(io.BytesIO(data)) as image:
+                            buffer = io.BytesIO()
+                            image.convert("RGBA").save(buffer, format="PNG")
+                            data = buffer.getvalue()
+                    except Exception:
+                        saw_error = True
+                        break
                 target.parent.mkdir(parents=True, exist_ok=True)
                 temp = target.with_suffix(
                     target.suffix + f".{threading.get_ident()}.tmp"
