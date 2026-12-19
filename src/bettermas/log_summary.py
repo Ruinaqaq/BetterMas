@@ -26,7 +26,7 @@ from .catalog import GAME_PRESETS
 STORE_FILE = "log_summary.json"
 STORE_SCHEMA = 1
 # 解析规则版本：升级后强制重新解析已缓存日志（不清空已收集记录），让新规则立即生效。
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
 MAX_ENTRIES = 3000
@@ -66,6 +66,16 @@ def _software_kind(script_type: str, name: str, log_path: str = "") -> str:
         return "m7a"
     if "m9a" in haystack or "1999" in haystack:
         return "m9a"
+    if "maaend" in haystack or "终末地" in haystack or "endfield" in haystack:
+        return "maaend"
+    if "baah" in haystack or "蔚蓝档案" in haystack or "碧蓝档案" in haystack or "bluearchive" in haystack:
+        return "baah"
+    if "mss" in haystack or "stellasora" in haystack or "星塔旅人" in haystack:
+        return "mss"
+    if "aalc" in haystack or "边狱" in haystack or "limbus" in haystack:
+        return "aalc"
+    if "maafgo" in haystack or "fgo" in haystack:
+        return "maafgo"
     if "maa" in haystack:
         return "maa"
     return "general"
@@ -75,7 +85,12 @@ _SOFTWARE_LABEL = {
     "bettergi": "BetterGI",
     "m7a": "三月七小助手",
     "maa": "MAA",
+    "maaend": "MaaEnd",
     "m9a": "M9A",
+    "baah": "BAAH",
+    "mss": "MSS",
+    "aalc": "AALC",
+    "maafgo": "MaaFGO",
     "general": "通用脚本",
 }
 
@@ -109,8 +124,8 @@ def _default_dirs(kind: str, root: Path) -> list[Path]:
         return [root / "log", root / "logs"]
     if kind == "m7a":
         return [root / "userdata" / "logs"]
-    if kind == "maa":
-        return [root / "debug", root / "logs"]
+    if kind in {"maa", "maaend", "m9a", "baah", "mss", "aalc", "maafgo"}:
+        return [root / "debug", root / "logs", root / "log"]
     return [root / "log", root / "logs"]
 
 
@@ -481,10 +496,22 @@ _GENERIC_GAIN_RE = re.compile(
     r"(?P<name>[\u4e00-\u9fa5A-Za-z·]{2,12})\s*(?:[×xX*]|[:：]|数量\s*[:：]?)\s*(?P<qty>\d+)"
 )
 _GENERIC_TIMES_RE = re.compile(
-    r"(?P<name>[\u4e00-\u9fa5A-Za-z·]{2,12})\s*[×xX*]\s*(?P<qty>\d+)"
+    r"(?P<name>[\u4e00-\u9fa5A-Za-z·]{2,12})(?:\s*×\s*|\s+[xX*]\s*)(?P<qty>\d+)"
 )
 _GENERIC_KEYWORDS = ("获得", "获取", "领取", "掉落", "奖励", "结算")
 _NON_COLLECT_NAMES = frozenset({"兑换码"})
+_MAA_DROP_HEADER_RE = re.compile(r"掉落统计\s*[:：]\s*$")
+_MAA_DROP_ITEM_RE = re.compile(
+    r"^(?P<name>.+?)\s*[:：]\s*(?P<total>\d+)"
+    r"(?:\s*[（(]\s*\+(?P<inc>\d+)\s*[）)])?\s*$"
+)
+_M9A_HINT_RE = re.compile(r"^\[[^\]]+\]\s*\[提示\]\s*(?P<body>.*)$")
+_M9A_ITEM_RE = re.compile(r"^(?P<name>.+?)\s*[xX×*]\s*(?P<qty>\d+)\s*$")
+_MAAEND_HEADER_RE = re.compile(r"获得以下物品\s*[:：]\s*$")
+_MAAEND_ITEM_RE = re.compile(
+    r"^(?:\[[^\]]+\]\s*)?(?P<name>.+?)\s*[×xX*]\s*(?P<qty>\d+)\s*$"
+)
+_BAAH_RES_RE = re.compile(r"(进入|退出)游戏时OCR到的资源信息\s*[:：]?\s*(?P<body>\{.*\})")
 _BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取", "交互或拾取")
 # BetterGI 的「交互或拾取："xxx"」同时会记录战斗/交互标记和圣遗物狗粮套装名，这些不是材料。
 _BETTERGI_PICKUP_RE = re.compile(r'^交互或拾取\s*[:：]\s*["“](?P<name>.+?)["”]\s*$')
@@ -525,10 +552,11 @@ def _date_from_filename(name: str) -> str:
 
 
 def _date_from_line(line: str) -> str:
-    match = re.match(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T]", line)
+    # 兼容裸日期、[2026-12-05 04:00:00] 与 [DEBUG] 2026-12-09 07:04:04 等日志前缀。
+    match = re.match(r"^\s*(?:\[[A-Za-z]+\]\s*)?\[?(\d{4})-(\d{1,2})-(\d{1,2})[ T]", line)
     if match:
         year, month, day = (int(part) for part in match.groups())
-        if 2000 <= year <= 2100:
+        if 2000 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31:
             return f"{year:04d}-{month:02d}-{day:02d}"
     return ""
 
@@ -685,6 +713,214 @@ def _parse_m7a(text: str, file_date: str) -> list[dict[str, Any]]:
     return records
 
 
+def _parse_maa(text: str, file_date: str) -> list[dict[str, Any]]:
+    """解析 MAA 的「关卡 掉落统计」段，仅取括号里的本段增量 (+N)，避免累计数重复。"""
+    records: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    in_block = False
+    current_date = file_date
+
+    def finish_block() -> None:
+        nonlocal items
+        if items:
+            records.append(
+                {
+                    "date": current_date,
+                    "title": "掉落统计",
+                    "items": items,
+                    "notes": [],
+                }
+            )
+        items = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _MAA_DROP_HEADER_RE.search(line):
+            finish_block()
+            in_block = True
+            current_date = _date_from_line(line) or file_date
+            continue
+        if not in_block:
+            continue
+        if line.startswith("[") or "当前次数" in line:
+            finish_block()
+            in_block = False
+            continue
+        match = _MAA_DROP_ITEM_RE.match(line)
+        if not match:
+            finish_block()
+            in_block = False
+            continue
+        inc = match.group("inc")
+        if not inc:
+            # 没有 (+N) 的是历史累计未变化项，不计入本段收益。
+            continue
+        name = match.group("name").strip()
+        qty = int(inc)
+        if qty > 0 and name and name not in _NON_COLLECT_NAMES:
+            items.append({"name": name, "qty": qty})
+    finish_block()
+    return records
+
+
+def _parse_m9a(text: str, file_date: str) -> list[dict[str, Any]]:
+    """解析 M9A 的「掉落统计」与「材料掉落总结」；有总结时只用总结，避免重复计数。"""
+    lines = text.splitlines()
+    drop_records: list[dict[str, Any]] = []
+    summary_records: list[dict[str, Any]] = []
+
+    def collect_block(header_index: int) -> tuple[list[dict[str, Any]], int]:
+        items: list[dict[str, Any]] = []
+        index = header_index + 1
+        while index < len(lines):
+            match = _M9A_HINT_RE.match(lines[index].strip())
+            if not match:
+                break
+            body = match.group("body").strip()
+            item_match = _M9A_ITEM_RE.match(body)
+            if item_match:
+                name = item_match.group("name").strip()
+                qty = int(item_match.group("qty"))
+                if (
+                    qty > 0
+                    and name
+                    and name not in _NON_COLLECT_NAMES
+                    and not re.fullmatch(r"\[[^\]]+\]", name)
+                ):
+                    items.append({"name": name, "qty": qty})
+            index += 1
+        return items, index
+
+    index = 0
+    while index < len(lines):
+        match = _M9A_HINT_RE.match(lines[index].strip())
+        if match:
+            body = match.group("body").strip()
+            if "材料掉落总结" in body:
+                items, next_index = collect_block(index)
+                if items:
+                    summary_records.append(
+                        {
+                            "date": file_date,
+                            "title": "材料掉落总结",
+                            "items": items,
+                            "notes": [],
+                        }
+                    )
+                index = next_index
+                continue
+            if "掉落统计" in body:
+                items, next_index = collect_block(index)
+                if items:
+                    drop_records.append(
+                        {
+                            "date": file_date,
+                            "title": "掉落统计",
+                            "items": items,
+                            "notes": [],
+                        }
+                    )
+                index = next_index
+                continue
+        index += 1
+    return summary_records if summary_records else drop_records
+
+
+def _parse_maaend(text: str, file_date: str) -> list[dict[str, Any]]:
+    """解析 MaaEnd 的「获得以下物品」块，物品行格式为「名称 ×数量」。"""
+    records: list[dict[str, Any]] = []
+    lines = text.splitlines()
+    items: list[dict[str, Any]] = []
+    in_block = False
+    current_date = file_date
+
+    def finish_block() -> None:
+        nonlocal items
+        if items:
+            records.append(
+                {
+                    "date": current_date,
+                    "title": "获得物品",
+                    "items": items,
+                    "notes": [],
+                }
+            )
+        items = []
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _MAAEND_HEADER_RE.search(line):
+            finish_block()
+            in_block = True
+            current_date = _date_from_line(line) or file_date
+            continue
+        if not in_block:
+            continue
+        match = _MAAEND_ITEM_RE.match(line)
+        if not match:
+            finish_block()
+            in_block = False
+            continue
+        name = match.group("name").strip()
+        qty = int(match.group("qty"))
+        if qty > 0 and name and name not in _NON_COLLECT_NAMES:
+            items.append({"name": name, "qty": qty})
+    finish_block()
+    return records
+
+
+def _baah_resource_values(body: str) -> dict[str, int]:
+    values: dict[str, int] = {}
+    for key in ("credit", "diamond"):
+        match = re.search(rf"['\"]{key}['\"]\s*:\s*['\"]([^'\"]+)['\"]", body)
+        if not match:
+            continue
+        try:
+            values[key] = int(match.group(1).replace(",", "").strip())
+        except ValueError:
+            continue
+    return values
+
+
+def _parse_baah(text: str, file_date: str) -> list[dict[str, Any]]:
+    """解析 BAAH 进出游戏时的资源 OCR 差值（信用点 / 青辉石）。"""
+    records: list[dict[str, Any]] = []
+    enter_values: dict[str, int] | None = None
+    labels = (("credit", "信用点"), ("diamond", "青辉石"))
+    for raw_line in text.splitlines():
+        match = _BAAH_RES_RE.search(raw_line.strip())
+        if not match:
+            continue
+        action = match.group(1)
+        values = _baah_resource_values(match.group("body"))
+        if action == "进入":
+            enter_values = values
+            continue
+        if enter_values is None:
+            continue
+        items: list[dict[str, Any]] = []
+        for key, label in labels:
+            if key in values and key in enter_values:
+                delta = values[key] - enter_values[key]
+                if delta > 0:
+                    items.append({"name": label, "qty": delta})
+        if items:
+            records.append(
+                {
+                    "date": file_date,
+                    "title": "资源变化",
+                    "items": items,
+                    "notes": [],
+                }
+            )
+        enter_values = None
+    return records
+
+
 def _parse_general(text: str, file_date: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for raw_line in text.splitlines():
@@ -737,13 +973,22 @@ def parse_log_file(software: str, path: Path, file_date: str) -> list[dict[str, 
         return _parse_bettergi(text, file_date)
     if software == "m7a":
         return _parse_m7a(text, file_date)
+    if software == "maa":
+        return _parse_maa(text, file_date)
+    if software == "maaend":
+        return _parse_maaend(text, file_date)
+    if software == "m9a":
+        return _parse_m9a(text, file_date)
+    if software == "baah":
+        return _parse_baah(text, file_date)
     return _parse_general(text, file_date)
 
 
 def _file_date(path: Path) -> str:
-    date = _date_from_filename(path.name)
-    if date:
-        return date
+    for candidate in (path.name, path.parent.name):
+        date = _date_from_filename(candidate)
+        if date:
+            return date
     try:
         return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
     except OSError:
@@ -869,11 +1114,19 @@ def scan_logs(
 
     with _STORE_LOCK:
         store = load_store(data_dir)
+        entries: dict[str, Any] = store["entries"]
         if store.get("parserVersion") != PARSER_VERSION:
-            # 解析规则升级：丢弃旧的增量缓存强制重新解析日志，已有记录保留并在重解析时去重。
+            # 解析规则升级：丢弃旧的增量缓存强制重新解析日志；对本次新增专用解析的软件，
+            # 同时清掉旧通用规则可能留下的漏记 / 误判记录，由新规则重新生成。
             store["files"] = {}
             store["parserVersion"] = PARSER_VERSION
-        entries: dict[str, Any] = store["entries"]
+            changed_software = {"maa", "maaend", "m9a", "baah", "mss", "aalc", "maafgo"}
+            for key in [
+                k
+                for k, entry in entries.items()
+                if isinstance(entry, dict) and entry.get("software") in changed_software
+            ]:
+                entries.pop(key, None)
         file_cache: dict[str, Any] = store["files"]
         stale_keys = [
             key
@@ -1081,6 +1334,12 @@ def _software_game_label(software: str, entries: Iterable[dict[str, Any]] = ()) 
         "bettergi": "原神",
         "m7a": "崩坏：星穹铁道",
         "maa": "明日方舟",
+        "maaend": "明日方舟：终末地",
+        "m9a": "重返未来：1999",
+        "baah": "蔚蓝档案",
+        "mss": "星塔旅人",
+        "aalc": "边狱巴士",
+        "maafgo": "FGO",
     }
     key = str(software or "").strip().lower()
     if key in labels:
