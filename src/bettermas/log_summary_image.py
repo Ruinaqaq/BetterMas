@@ -57,10 +57,19 @@ def _truncate_text(draw, text: str, font, max_width: float) -> str:
     return (result + ellipsis) if result else ellipsis
 
 
-def _paste_icon(canvas, draw, data_dir: str | os.PathLike[str], name: str, x: int, y: int, size: int) -> None:
+def _paste_icon(
+    canvas,
+    draw,
+    data_dir: str | os.PathLike[str],
+    name: str,
+    x: int,
+    y: int,
+    size: int,
+    wiki: str = "",
+) -> None:
     from PIL import Image  # type: ignore
 
-    icon_path = item_icons.ensure_icon(data_dir, name, allow_download=False)
+    icon_path = item_icons.ensure_icon(data_dir, name, allow_download=False, wiki=wiki)
     if icon_path is not None:
         try:
             with Image.open(icon_path) as image:
@@ -163,7 +172,16 @@ def render_summary_image(
             outline=_CELL_BORDER,
             width=1,
         )
-        _paste_icon(canvas, draw, data_dir, str(material.get("name") or ""), x + 12, y + (cell_h - 56) // 2, 56)
+        _paste_icon(
+            canvas,
+            draw,
+            data_dir,
+            str(material.get("name") or ""),
+            x + 12,
+            y + (cell_h - 56) // 2,
+            56,
+            game,
+        )
         text_x = x + 78
         text_max_w = cell_w - 78 - 10
         name = _truncate_text(draw, str(material.get("name") or ""), name_font, text_max_w)
@@ -254,11 +272,15 @@ def build_summary_specs(
     image_dir = Path(data_dir) / "summary_images"
     # 先把所有待绘制材料的图标并发补齐（缓存命中时几乎无开销）
     try:
-        all_names = [
-            str(material.get("name") or "")
-            for group in ordered
-            for material in (group.get("materials") or [])
-        ]
+        all_names: list[tuple[str, str]] = []
+        for group in ordered:
+            software = str(group.get("software") or "").strip()
+            game = str(group.get("game") or "").strip()
+            hint = f"{software} {game}".strip()
+            for material in group.get("materials") or []:
+                material_name = str(material.get("name") or "").strip()
+                if material_name:
+                    all_names.append((material_name, hint))
         item_icons.prefetch_icons(data_dir, all_names)
     except Exception:
         pass

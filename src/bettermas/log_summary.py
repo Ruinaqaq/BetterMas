@@ -961,12 +961,17 @@ def scan_logs(
         from . import item_icons
 
         window_entries = entries_in_window(store, days)
-        names = [
-            str(item.get("name") or "")
-            for entry in window_entries
-            for item in (entry.get("items") or [])
-            if isinstance(item, dict)
-        ]
+        names: list[tuple[str, str]] = []
+        for entry in window_entries:
+            software = str(entry.get("software") or "").strip()
+            script = str(entry.get("script") or "").strip()
+            hint = f"{software} {script}".strip()
+            for item in entry.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                item_name = str(item.get("name") or "").strip()
+                if item_name:
+                    names.append((item_name, hint))
         item_icons.prefetch_icons(data_dir, names)
     except Exception:
         pass
@@ -977,6 +982,7 @@ def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, An
     totals: dict[str, dict[str, Any]] = {}
     for entry in entries:
         script = str(entry.get("script") or "")
+        software = str(entry.get("software") or "").strip()
         date = str(entry.get("date") or "")
         for item in entry.get("items") or []:
             if not isinstance(item, dict):
@@ -990,17 +996,27 @@ def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, An
                 continue
             material = totals.get(name)
             if material is None:
-                material = {"name": name, "qty": 0, "count": 0, "scripts": {}, "lastDate": ""}
+                material = {
+                    "name": name,
+                    "qty": 0,
+                    "count": 0,
+                    "scripts": {},
+                    "software": set(),
+                    "lastDate": "",
+                }
                 totals[name] = material
             material["qty"] += qty
             material["count"] += 1
             if script:
                 material["scripts"][script] = material["scripts"].get(script, 0) + qty
+            if software:
+                material["software"].add(software)
             if date and date > material["lastDate"]:
                 material["lastDate"] = date
     materials = sorted(totals.values(), key=lambda item: (-item["qty"], item["name"]))
     for material in materials:
         material["scripts"] = sorted(material["scripts"].keys())
+        material["software"] = sorted(material.get("software") or [])
     return materials
 
 
@@ -1025,7 +1041,17 @@ def build_payload(
             resolver = None
     for material in materials[:PUBLIC_MATERIAL_LIMIT]:
         row = dict(material)
-        row["icon"] = resolver.icon_data_uri(data_dir, material["name"]) if resolver else ""
+        icon_hint = " ".join(
+            [
+                *(material.get("software") or []),
+                *(material.get("scripts") or []),
+            ]
+        )
+        row["icon"] = (
+            resolver.icon_data_uri(data_dir, material["name"], wiki=icon_hint)
+            if resolver
+            else ""
+        )
         public_materials.append(row)
     sources = store.get("sources")
     if not isinstance(sources, list):
