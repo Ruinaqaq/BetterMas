@@ -1,10 +1,10 @@
-<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录\n● 启动分辨率固定\n● 输入法固定","en-US":"● Windows Auto Sign-in\n● Startup Resolution Lock\n● Input Method Lock","ja-JP":"● Windows 自動サインイン\n● 起動解像度固定\n● 入力方式固定"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS"],"en-US":["Tools","AutoLogin","MAS"],"ja-JP":["ツール","自動サインイン","MAS"]}} -->
+<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录\n● 启动分辨率固定\n● 输入法固定\n● 日志汇总","en-US":"● Windows Auto Sign-in\n● Startup Resolution Lock\n● Input Method Lock\n● Log Summary","ja-JP":"● Windows 自動サインイン\n● 起動解像度固定\n● 入力方式固定\n● ログ集計"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总"],"en-US":["Tools","AutoLogin","MAS","Log Summary"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計"]}} -->
 
 <div align="center">
 
 # 更好的MAS · BetterMas
 
-**AUTO-MAS 插件 · Windows 自动登录 / 启动分辨率固定 / 输入法固定**
+**AUTO-MAS 插件 · Windows 自动登录 / 启动分辨率固定 / 输入法固定 / 日志汇总**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1677ff?style=flat-square)](#安装与启用)
 [![Plugin API](https://img.shields.io/badge/AUTO--MAS-plugin%20API%20v6-52c41a?style=flat-square)](#安装与启用)
@@ -18,13 +18,14 @@
 
 ---
 
-**更好的MAS** 是 [AUTO-MAS](https://github.com/AUTO-MAS/AUTO-MAS) 的第三方插件（插件 ID / 导入包：`bettermas`，PyPI 项目：`AutoMas-BetterMas`）。它把任务前后最常用的三项环境保障放到插件中心统一配置，不修改 AUTO-MAS 宿主源码或宿主配置。
+**更好的MAS** 是 [AUTO-MAS](https://github.com/AUTO-MAS/AUTO-MAS) 的第三方插件（插件 ID / 导入包：`bettermas`，PyPI 项目：`AutoMas-BetterMas`）。它把任务前后的环境保障与日志汇总放到插件中心统一配置，不修改 AUTO-MAS 宿主源码或宿主配置。
 
 | 模块 | 解决问题 |
 | --- | --- |
 | 🪟 **Windows 自动登录** | 经 UAC 提权写入 Winlogon 与 LSA 机密，重启或注销后自动登录 Windows |
 | 🖥️ **启动分辨率固定** | 任务开始时按「脚本 → 游戏进程」规则固定游戏分辨率，任务结束后还原 |
 | ⌨️ **输入法固定** | 任务运行期间锁定英语（美国）键盘，结束或异常时还原任务开始前的输入法 |
+| 📋 **日志汇总（收尾汇总）** | 读取 BetterGI、三月七小助手、MAA 等软件日志，按游戏汇总材料与掉落并生成汇总图，可随通知附送 |
 
 界面支持 **简体中文 / English / 日本語**，设置页为原生 Vue 面板。
 
