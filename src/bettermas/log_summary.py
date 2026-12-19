@@ -1,8 +1,10 @@
 """日志汇总：读取各软件日志，提取「收尾汇总」式的材料 / 奖励记录并累计收集。
 
 数据来源：
-- AUTO-MAS 已配置托管（``Script.LogPath`` / ``Script.LogPathFormat`` / ``Info.RootPath``）；
-- 常见软件安装目录与运行中进程路径的自动发现（BetterGI、三月七小助手、MAA 等）。
+- AUTO-MAS 已配置托管（通用脚本 ``Script.LogPath`` / ``Script.LogPathFormat`` / ``Info.RootPath``；
+  MaaEnd ``Info.Path``；HSR ``Info.M7APath`` / ``Info.SRAPath``；BAAH ``Script.BAAHPath.parent``；
+  MaaFW / M9A / MSS 的宿主内嵌托管视图 ``data/mfw/<script_id前12位>/``）；
+- 常见软件安装目录与运行中进程路径的自动发现（BetterGI、三月七小助手、MAA、M9A 等）。
 
 解析后的记录按「文件 + 内容签名」去重后持久化到
 ``<宿主 data>/bettermas/log_summary.json``，重复读取不会重复计数；
@@ -17,6 +19,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
@@ -57,8 +60,22 @@ def _clamp_days(days: Any) -> int:
 # ── 软件类型识别 ─────────────────────────────────────────────────────────────
 
 
+_SCRIPT_TYPE_KIND = {
+    "bettergiconfig": "bettergi",
+    "hsrconfig": "m7a",
+    "maaendconfig": "maaend",
+    "maafwconfig": "general",
+    "m9aconfig": "m9a",
+    "mssconfig": "mss",
+    "baahconfig": "baah",
+}
+
+
 def _software_kind(script_type: str, name: str, log_path: str = "") -> str:
     """按配置类型 / 托管名 / 日志路径判断软件类型。"""
+    type_key = str(script_type or "").strip().lower()
+    if type_key in _SCRIPT_TYPE_KIND:
+        return _SCRIPT_TYPE_KIND[type_key]
     haystack = f"{script_type} {name} {log_path}".lower()
     if "bettergi" in haystack or "better-genshin-impact" in haystack:
         return "bettergi"
@@ -113,7 +130,8 @@ def _default_patterns(kind: str) -> list[str]:
     if kind == "bettergi":
         return [r"better-genshin-impact.*\.log"]
     if kind == "m7a":
-        return [r"\d{4}-\d{2}-\d{2}\.log"]
+        # M7A 日志通常是 YYYY-MM-DD.log；兼容 HSR 托管的 SRA 等其他 .log 命名。
+        return [r"\d{4}-\d{2}-\d{2}\.log", r".*\.log"]
     if kind == "maa":
         return [r".*\.log"]
     return [r".*\.(?:log|txt)"]
@@ -123,7 +141,9 @@ def _default_dirs(kind: str, root: Path) -> list[Path]:
     if kind == "bettergi":
         return [root / "log", root / "logs"]
     if kind == "m7a":
-        return [root / "userdata" / "logs"]
+        return [root / "userdata" / "logs", root / "logs"]
+    if kind == "baah":
+        return [root / "DATA" / "LOGS", root / "debug", root / "logs", root / "log"]
     if kind in {"maa", "maaend", "m9a", "baah", "mss", "aalc", "maafgo"}:
         return [root / "debug", root / "logs", root / "log"]
     return [root / "log", root / "logs"]
@@ -248,8 +268,12 @@ def _configured_script_rows() -> list[dict[str, Any]]:
                     "name": name,
                     "scriptType": type_name,
                     "rootPath": _attr_text(info, "RootPath", "root_path"),
+                    "infoPath": _attr_text(info, "Path", "path"),
+                    "m7aPath": _attr_text(info, "M7APath", "m7a_path"),
+                    "sraPath": _attr_text(info, "SRAPath", "sra_path"),
                     "logPath": _attr_text(script, "LogPath", "log_path"),
                     "logPathFormat": _attr_text(script, "LogPathFormat", "log_path_format"),
+                    "baahPath": _attr_text(script, "BAAHPath", "baah_path"),
                 }
             )
         except Exception:
@@ -413,22 +437,114 @@ def entries_in_window(store: dict[str, Any], days: int) -> list[dict[str, Any]]:
     return entries
 
 
-def discover_sources(days: int = DEFAULT_DAYS) -> list[dict[str, Any]]:
+def _host_data_root() -> Path:
+    """宿主 data 目录；用于推导 MaaFW 内嵌托管视图 ``data/mfw/<script_id前12位>``。"""
+    try:
+        from auto_mas_core import Config
+
+        raw = getattr(Config, "data_path", None)
+        if raw:
+            return Path(str(raw))
+    except Exception:
+        pass
+    return Path.cwd() / "data"
+
+
+def _embedded_mfw_view_dirs(script_id: str, data_root: Path) -> list[Path]:
+    """MaaFW / M9A / MSS 的运行视图目录（优先宿主真实命名，兼容测试/旧 ID 的前 12 位）。"""
+    raw_id = str(script_id or "").strip()
+    if not raw_id:
+        return []
+    names: list[str] = []
+    try:
+        names.append(uuid.UUID(raw_id).hex[:12])
+    except ValueError:
+        pass
+    plain = raw_id[:12]
+    if plain and plain not in names:
+        names.append(plain)
+    if not names:
+        return []
+    root = data_root / "mfw"
+    existing = [root / name for name in names if (root / name).is_dir()]
+    return existing or [root / names[0]]
+
+
+def _path_root_from_value(value: str) -> Path | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    path = Path(text)
+    return path.parent if path.suffix.lower() == ".exe" else path
+
+
+def _compile_patterns(patterns: Iterable[str]) -> list[re.Pattern[str]]:
+    compiled: list[re.Pattern[str]] = []
+    for pattern in patterns:
+        try:
+            compiled.append(re.compile(pattern))
+        except re.error:
+            continue
+    return compiled
+
+
+def _collect_source_files(
+    dirs: Iterable[str], patterns: Iterable[str], cutoff: float
+) -> list[str]:
+    compiled = _compile_patterns(patterns)
+    files: list[Path] = []
+    for directory in dirs:
+        files.extend(_existing_files(Path(directory), compiled, cutoff))
+    # 去重（同文件可能命中多个目录）
+    return list(dict.fromkeys(str(path) for path in files))
+
+
+def discover_sources(
+    days: int = DEFAULT_DAYS,
+    data_root: str | os.PathLike[str] | None = None,
+) -> list[dict[str, Any]]:
     """组装日志来源：已配置托管优先，再用常见安装目录 / 进程做兜底发现。"""
     days = _clamp_days(days)
     cutoff = _window_cutoff(days)
+    host_data = Path(data_root) if data_root is not None else _host_data_root()
     raw: list[dict[str, Any]] = []
 
     for row in _configured_script_rows():
+        type_key = str(row.get("scriptType") or "").strip().lower()
         kind = _software_kind(row["scriptType"], row["name"], row["logPath"])
         preset = _preset_for_script(row["scriptType"], row["name"])
         log_path = Path(row["logPath"]) if row["logPath"] else None
-        root = Path(row["rootPath"]) if row["rootPath"] else None
+        roots: list[Path] = []
+        if row["rootPath"]:
+            roots.append(Path(row["rootPath"]))
+        if type_key == "maaendconfig":
+            # MaaEnd 宿主把程序根路径存在 Info.Path，日志位于 <Path>/debug/maa.log。
+            info_root = _path_root_from_value(row.get("infoPath") or "")
+            if info_root is not None:
+                roots.append(info_root)
+        elif type_key == "hsrconfig":
+            # HSR 托管由三月七 / SRA 路径派生日志目录：<root>/userdata/logs 与旧版 <root>/logs。
+            for key in ("m7aPath", "sraPath"):
+                root_path = _path_root_from_value(row.get(key) or "")
+                if root_path is not None:
+                    roots.append(root_path)
+        elif type_key == "baahconfig":
+            baah_path = str(row.get("baahPath") or "").strip()
+            if baah_path:
+                # BAAHPath 是主程序路径，程序根目录是其 parent，日志在 <root>/DATA/LOGS。
+                roots.append(Path(baah_path).parent)
+        elif type_key in {"maafwconfig", "m9aconfig", "mssconfig"}:
+            # Info.Path 只是导入来源；实际运行与落盘都在宿主内嵌视图 data/mfw/<script_id前12位>/。
+            roots.extend(_embedded_mfw_view_dirs(row.get("id") or "", host_data))
+
         dirs: list[Path] = []
         if log_path is not None:
             dirs.append(log_path.parent)
-        if root is not None:
+        for root in roots:
             dirs.extend(_default_dirs(kind, root))
+            if type_key == "maafwconfig":
+                # MaaFWConfig 归类为 general，但原生日志固定落在 <项目根>/debug/maafw.log。
+                dirs.append(root / "debug")
             if log_path is not None:
                 try:
                     rel_parent = log_path.parent.name.lower()
@@ -436,6 +552,7 @@ def discover_sources(days: int = DEFAULT_DAYS) -> list[dict[str, Any]]:
                         dirs.append(root / rel_parent)
                 except Exception:
                     pass
+        dirs = list(dict.fromkeys(dirs))
         patterns = _log_patterns(kind, log_path, row["logPathFormat"])
         raw.append(
             {
@@ -444,19 +561,31 @@ def discover_sources(days: int = DEFAULT_DAYS) -> list[dict[str, Any]]:
                 "scriptType": row["scriptType"],
                 "game": str((preset or {}).get("game") or ""),
                 "configured": True,
-                "dirs": [str(d) for d in dict.fromkeys(dirs)],
+                "dirs": [str(d) for d in dirs],
                 "patterns": patterns,
+                "files": [],
             }
         )
 
-    # 兜底发现：只在该软件没有任何已配置来源时加入，避免重复读取同一批日志
-    configured_kinds = {item["software"] for item in raw if item.get("configured")}
-    configured_dirs = {os.path.normcase(d) for item in raw for d in item["dirs"]}
+    # 已配置来源先算出实际文件，同时确认哪些来源拥有有效目录 / 文件：
+    # 只有真正能定位到本机目录或日志的已配置来源才压制同类型自动发现，
+    # 避免路径留空或内嵌视图尚未生成时把可自动发现的日志源一起屏蔽。
+    configured_kinds: set[str] = set()
+    configured_dirs: set[str] = set()
+    for item in raw:
+        item["files"] = _collect_source_files(item["dirs"], item["patterns"], cutoff)
+        for directory in item["dirs"]:
+            configured_dirs.add(os.path.normcase(directory))
+        if item["files"] or any(Path(directory).is_dir() for directory in item["dirs"]):
+            configured_kinds.add(item["software"])
+
+    # 兜底发现：只在该软件没有任何有效已配置来源时加入，避免重复读取同一批日志
     discovered: dict[str, dict[str, Any]] = {}
     for kind, root in [*_scan_common_install_roots(), *_scan_process_roots()]:
         if kind in configured_kinds:
             continue
-        patterns = [re.compile(p) for p in _default_patterns(kind)]
+        patterns = _default_patterns(kind)
+        compiled = _compile_patterns(patterns)
         for directory in _default_dirs(kind, root):
             try:
                 norm = os.path.normcase(str(directory))
@@ -464,39 +593,28 @@ def discover_sources(days: int = DEFAULT_DAYS) -> list[dict[str, Any]]:
                 continue
             if norm in configured_dirs or norm in discovered:
                 continue
-            if not _existing_files(directory, patterns, cutoff):
+            if not _existing_files(directory, compiled, cutoff):
                 continue
-            entry = discovered.get(norm)
-            if entry is None:
-                entry = {
-                    "name": _SOFTWARE_LABEL.get(kind, root.name),
-                    "software": kind,
-                    "scriptType": "",
-                    "game": "",
-                    "configured": False,
-                    "dirs": [],
-                    "patterns": _default_patterns(kind),
-                }
-                discovered[norm] = entry
-                raw.append(entry)
+            entry = {
+                "name": _SOFTWARE_LABEL.get(kind, root.name),
+                "software": kind,
+                "scriptType": "",
+                "game": "",
+                "configured": False,
+                "dirs": [],
+                "patterns": patterns,
+                "files": [],
+            }
+            discovered[norm] = entry
+            raw.append(entry)
             entry["dirs"].append(str(directory))
 
     sources: list[dict[str, Any]] = []
     for item in raw:
-        compiled = []
-        for pattern in item["patterns"]:
-            try:
-                compiled.append(re.compile(pattern))
-            except re.error:
+        if not item.get("configured"):
+            item["files"] = _collect_source_files(item["dirs"], item["patterns"], cutoff)
+            if not item["files"]:
                 continue
-        files: list[Path] = []
-        for directory in item["dirs"]:
-            files.extend(_existing_files(Path(directory), compiled, cutoff))
-        # 去重（同文件可能命中多个目录）
-        unique_files = list(dict.fromkeys(str(path) for path in files))
-        if not item.get("configured") and not unique_files:
-            continue
-        item["files"] = unique_files
         sources.append(item)
     return sources
 
@@ -534,7 +652,9 @@ _BAAH_RES_RE = re.compile(r"(进入|退出)游戏时OCR到的资源信息\s*[:�
 _BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取", "交互或拾取")
 # BetterGI 的「交互或拾取："xxx"」同时会记录战斗/交互标记和圣遗物狗粮套装名，这些不是材料。
 # 真实日志行带 [HH:mm:ss.fff] [LEVEL] 前缀，OCR 文本也可能使用「」等中文引号，因此使用非锚定搜索并去掉外层引号。
-_BETTERGI_PICKUP_RE = re.compile(r"交互或拾取\s*[:：]\s*(?P<name>.+?)\s*$")
+_BETTERGI_PICKUP_RE = re.compile(
+    r"(?:^|\]\s*)交互或拾取\s*[:：]\s*(?P<name>.+?)\s*$"
+)
 _BETTERGI_PICKUP_IGNORE = {
     "精英",
     "小怪",

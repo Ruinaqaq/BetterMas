@@ -49,6 +49,7 @@ def test_bettergi_pickup_with_log_prefix_and_quotes(log_summary):
             "[10:00:03.123] [INF] 交互或拾取：甜甜花",
             "[10:00:04.123] [INF] 交互或拾取：「精英」",
             "[10:00:05.123] [INF] 交互或拾取：「流放者」",
+            "说明文本里提到交互或拾取：「星螺」不应被识别",
         ]
     )
     records = log_summary._parse_bettergi(text, "2026-12-20")
@@ -230,3 +231,215 @@ def test_parser_version_upgrade_rebuilds_legacy_basename_entries(
     assert len(store["entries"]) == 1
     entry = next(iter(store["entries"].values()))
     assert entry["file"] == log_summary._normalize_file_id(log_file)
+
+
+def _make_script_entry(class_name: str, *, info: dict | None = None, script: dict | None = None):
+    cls = type(class_name, (), {})
+    entry = cls()
+    if info is not None:
+        entry.Info = types.SimpleNamespace(**info)
+    if script is not None:
+        entry.Script = types.SimpleNamespace(**script)
+    return entry
+
+
+def _install_fake_host(monkeypatch, tmp_path, entries):
+    host_module = types.ModuleType("auto_mas_core")
+    config = types.SimpleNamespace(
+        data_path=str(tmp_path / "data"),
+        ScriptConfig={key: value for key, value in entries.items()},
+    )
+    host_module.Config = config
+    monkeypatch.setitem(sys.modules, "auto_mas_core", host_module)
+    return config
+
+
+def _write_log(path: Path, text: str = "sample log\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_software_kind_maps_host_script_types_exactly(log_summary):
+    assert log_summary._software_kind("MaaFWConfig", "MaaFW 托管", r"D:\source\maafw") == "general"
+    assert log_summary._software_kind("HSRConfig", "HSR 托管", "") == "m7a"
+    assert log_summary._software_kind("M9AConfig", "M9A 托管", "") == "m9a"
+    assert log_summary._software_kind("MSSConfig", "MSS 托管", "") == "mss"
+    assert log_summary._software_kind("MaaEndConfig", "MaaEnd 托管", "") == "maaend"
+    assert log_summary._software_kind("BAAHConfig", "BAAH 托管", "") == "baah"
+    assert log_summary._software_kind("BetterGIConfig", "原神", "") == "bettergi"
+
+
+def test_discover_sources_reads_host_config_paths(tmp_path, monkeypatch, log_summary):
+    monkeypatch.setattr(log_summary, "_scan_common_install_roots", lambda: [])
+    monkeypatch.setattr(log_summary, "_scan_process_roots", lambda: [])
+
+    # MaaEnd: Info.Path -> <Path>/debug/maa.log
+    maaend_root = tmp_path / "maaend"
+    maaend_log = _write_log(maaend_root / "debug" / "maa.log")
+
+    # HSR: Info.M7APath / Info.SRAPath -> <root>/userdata/logs 与旧版 <root>/logs
+    hsr_m7a = tmp_path / "m7a"
+    hsr_m7a_log = _write_log(hsr_m7a / "userdata" / "logs" / "2026-12-20.log")
+    hsr_legacy_log = _write_log(hsr_m7a / "logs" / "2026-12-19.log")
+    hsr_sra = tmp_path / "sra"
+    hsr_sra_log = _write_log(hsr_sra / "logs" / "sra.log")
+
+    # BAAH: Script.BAAHPath.parent -> <root>/DATA/LOGS/log_*.txt
+    baah_root = tmp_path / "baah"
+    baah_log = _write_log(baah_root / "DATA" / "LOGS" / "log_20261220.txt")
+
+    # MaaFW / M9A / MSS: 宿主内嵌视图 <data>/mfw/<script_id 前 12 位>/debug/maafw.log
+    mfw_id = "11111111-1111-1111-1111-111111111111"
+    m9a_id = "22222222-2222-2222-2222-222222222222"
+    mss_id = "33333333-3333-3333-3333-333333333333"
+    mfw_log = _write_log(
+        tmp_path / "data" / "mfw" / "111111111111" / "debug" / "maafw.log"
+    )
+    m9a_log = _write_log(
+        tmp_path / "data" / "mfw" / "222222222222" / "debug" / "maafw.log"
+    )
+    mss_log = _write_log(
+        tmp_path / "data" / "mfw" / "333333333333" / "debug" / "maafw.log"
+    )
+
+    _install_fake_host(
+        monkeypatch,
+        tmp_path,
+        {
+            "uid-maaend": _make_script_entry(
+                "MaaEndConfig", info={"Name": "终末地 MaaEnd", "Path": str(maaend_root)}
+            ),
+            "uid-hsr": _make_script_entry(
+                "HSRConfig",
+                info={
+                    "Name": "星穹 HSR",
+                    "M7APath": str(hsr_m7a),
+                    "SRAPath": str(hsr_sra),
+                },
+            ),
+            "uid-baah": _make_script_entry(
+                "BAAHConfig",
+                info={"Name": "蔚蓝档案 BAAH"},
+                script={"BAAHPath": str(baah_root / "BAAH.exe")},
+            ),
+            mfw_id: _make_script_entry(
+                "MaaFWConfig",
+                info={"Name": "MaaFW 托管", "Path": str(tmp_path / "source-mfw")},
+            ),
+            m9a_id: _make_script_entry(
+                "M9AConfig",
+                info={"Name": "M9A 托管", "Path": str(tmp_path / "source-m9a")},
+            ),
+            mss_id: _make_script_entry(
+                "MSSConfig",
+                info={"Name": "MSS 托管", "Path": str(tmp_path / "source-mss")},
+            ),
+        },
+    )
+
+    by_name = {source["name"]: source for source in log_summary.discover_sources(7)}
+
+    maaend = by_name["终末地 MaaEnd"]
+    assert maaend["software"] == "maaend"
+    assert maaend["files"] == [str(maaend_log)]
+
+    hsr = by_name["星穹 HSR"]
+    assert hsr["software"] == "m7a"
+    assert set(hsr["files"]) == {str(hsr_m7a_log), str(hsr_legacy_log), str(hsr_sra_log)}
+
+    baah = by_name["蔚蓝档案 BAAH"]
+    assert baah["software"] == "baah"
+    assert baah["files"] == [str(baah_log)]
+    assert any(Path(directory) == baah_root / "DATA" / "LOGS" for directory in map(Path, baah["dirs"]))
+
+    mfw = by_name["MaaFW 托管"]
+    assert mfw["software"] == "general"  # 不能把 MaaFWConfig 误判成 MAA
+    assert mfw["files"] == [str(mfw_log)]
+
+    m9a = by_name["M9A 托管"]
+    assert m9a["software"] == "m9a"
+    assert m9a["files"] == [str(m9a_log)]
+
+    mss = by_name["MSS 托管"]
+    assert mss["software"] == "mss"
+    assert mss["files"] == [str(mss_log)]
+
+
+def test_discover_sources_empty_configured_source_does_not_suppress_autodiscovery(
+    tmp_path, monkeypatch, log_summary
+):
+    maa_root = tmp_path / "MAA"
+    maa_log = _write_log(maa_root / "debug" / "maa.log")
+    m9a_root = tmp_path / "M9A"
+    m9a_log = _write_log(m9a_root / "debug" / "maa.log")
+
+    monkeypatch.setattr(
+        log_summary,
+        "_scan_common_install_roots",
+        lambda: [("maa", maa_root), ("m9a", m9a_root)],
+    )
+    monkeypatch.setattr(log_summary, "_scan_process_roots", lambda: [])
+
+    # MaaFWConfig 的 Info.Path 只是导入来源，实际内嵌视图未生成；
+    # 不能因此把 MAA 自动发现屏蔽掉。M9AConfig 路径为空也不能屏蔽 M9A 自动发现。
+    _install_fake_host(
+        monkeypatch,
+        tmp_path,
+        {
+            "11111111-1111-1111-1111-111111111111": _make_script_entry(
+                "MaaFWConfig",
+                info={"Name": "MaaFW 空视图", "Path": str(tmp_path / "missing-source")},
+            ),
+            "22222222-2222-2222-2222-222222222222": _make_script_entry(
+                "M9AConfig", info={"Name": "M9A 空路径", "Path": ""}
+            ),
+        },
+    )
+
+    sources = log_summary.discover_sources(7)
+    discovered_maa = [
+        source
+        for source in sources
+        if source["software"] == "maa"
+        and not source["configured"]
+        and source["files"] == [str(maa_log)]
+    ]
+    discovered_m9a = [
+        source
+        for source in sources
+        if source["software"] == "m9a"
+        and not source["configured"]
+        and source["files"] == [str(m9a_log)]
+    ]
+    assert len(discovered_maa) == 1
+    assert len(discovered_m9a) == 1
+
+
+def test_discover_sources_configured_active_source_suppresses_same_kind(
+    tmp_path, monkeypatch, log_summary
+):
+    configured_root = tmp_path / "M9A-configured"
+    configured_log = _write_log(configured_root / "debug" / "maa.log")
+    auto_root = tmp_path / "M9A-auto"
+    _write_log(auto_root / "debug" / "maa.log")
+
+    monkeypatch.setattr(
+        log_summary, "_scan_common_install_roots", lambda: [("m9a", auto_root)]
+    )
+    monkeypatch.setattr(log_summary, "_scan_process_roots", lambda: [])
+    _install_fake_host(
+        monkeypatch,
+        tmp_path,
+        {
+            "22222222-2222-2222-2222-222222222222": _make_script_entry(
+                "M9AConfig",
+                info={"Name": "M9A 已配置"},
+                script={"LogPath": str(configured_log)},
+            )
+        },
+    )
+
+    sources = log_summary.discover_sources(7)
+    assert any(source["configured"] and source["files"] == [str(configured_log)] for source in sources)
+    assert not any(not source["configured"] and source["software"] == "m9a" for source in sources)

@@ -17,6 +17,9 @@ keywords = [
 ]
 dependencies = ["auto-mas-core>=5.10.0b1,<6"]
 
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
 [project.urls]
 Homepage = "https://github.com/Ruinaqaq/BetterMas"
 Repository = "https://github.com/Ruinaqaq/BetterMas"
