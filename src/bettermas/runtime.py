@@ -54,8 +54,13 @@ class RuntimeSettings:
     fixed_resolution_enabled: bool = False
     game_resolutions: str = ""
     restore_resolution_after_task: bool = True
+    ime_enabled: bool = True
     ime_lock_english: bool = False
     ime_restore_after_task: bool = True
+    log_summary_enabled: bool = False
+    log_summary_auto_after_task: bool = True
+    log_summary_days: int = 7
+    log_summary_attach_notification: bool = False
 
 JOURNAL_SCHEMA = 1
 EVENT_LIMIT = 40
@@ -345,12 +350,17 @@ class RuntimeController:
         self._task_depth = 0
         self._account_sessions: dict[int, dict[str, Any]] = {}
         self._last_input: dict[str, Any] | None = None
+        self._main_loop: asyncio.AbstractEventLoop | None = None
 
     # ── 生命周期 ─────────────────────────────────────────────────────────
 
     def attach(self) -> bool:
         """挂接宿主入口；返回是否至少挂接了一个入口。"""
 
+        try:
+            self._main_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._main_loop = None
         with self._lock:
             self._active = True
             self._stop.clear()
@@ -559,7 +569,7 @@ class RuntimeController:
                     getattr(getattr(expander, "task_info", None), "task_id", "") or ""
                 ),
                 "ime": None,
-                "imeLockEnabled": bool(settings.ime_lock_english),
+                "imeLockEnabled": bool(settings.ime_enabled and settings.ime_lock_english),
                 "imeRestoreEnabled": bool(settings.ime_restore_after_task),
             }
             self._task_session = session
@@ -721,6 +731,84 @@ class RuntimeController:
             except Exception:
                 logger.exception("bettermas runtime: 任务结束还原输入法失败")
             self._last_input = self._public_ime(ime)
+        # 收尾汇总：任务结束后按配置读取各软件日志并累计材料（后台线程，不阻塞任务收尾）
+        self._schedule_log_summary_scan()
+
+    def _schedule_log_summary_scan(self) -> None:
+        """任务结束后自动读取一次各软件日志并汇总材料。"""
+        try:
+            settings = self._safe_settings()
+            if not (
+                bool(getattr(settings, "log_summary_enabled", False))
+                and bool(getattr(settings, "log_summary_auto_after_task", True))
+            ):
+                return
+            days = int(getattr(settings, "log_summary_days", 7) or 7)
+            attach_notification = bool(
+                getattr(settings, "log_summary_attach_notification", False)
+            )
+        except Exception:
+            logger.debug("bettermas runtime: 读取日志汇总设置失败", exc_info=True)
+            return
+
+        def _run() -> None:
+            try:
+                from . import log_summary
+
+                log_summary.scan_logs(self.data_dir, days=days)
+                if not attach_notification:
+                    self._add_event("log", "任务结束：已自动读取各软件日志并汇总材料")
+                    return
+                try:
+                    from . import log_summary_image
+
+                    result = self._run_summary_notifications(days)
+                    sent = int(result.get("sent") or 0)
+                    if sent:
+                        self._add_event(
+                            "log",
+                            f"任务结束：已自动读取各软件日志，并随通知附送 {sent} 张汇总图",
+                        )
+                    elif result.get("empty"):
+                        self._add_event(
+                            "log",
+                            "任务结束：已自动读取各软件日志并汇总材料（暂无可发送的材料）",
+                        )
+                    else:
+                        self._add_event(
+                            "log",
+                            "任务结束：已自动读取各软件日志并汇总材料，但汇总图未能发送（未配置通知渠道或发送失败）",
+                            "warn",
+                        )
+                except Exception as exc:
+                    logger.exception("bettermas runtime: 发送日志汇总图失败")
+                    self._add_event(
+                        "log",
+                        f"任务结束：已自动读取日志，但发送汇总图失败：{exc}",
+                        "warn",
+                    )
+            except Exception:
+                logger.exception("bettermas runtime: 任务结束后自动汇总日志失败")
+
+        try:
+            threading.Thread(
+                target=_run, name="bettermas-log-summary", daemon=True
+            ).start()
+        except Exception:
+            logger.exception("bettermas runtime: 启动日志汇总线程失败")
+
+    def _run_summary_notifications(self, days: int) -> dict[str, Any]:
+        """把汇总图发送调度回宿主主事件循环（通知渠道的 WebSocket 等绑定在主循环上）。"""
+        from . import log_summary_image
+
+        coro = log_summary_image.send_summary_notifications(
+            self.data_dir, days=days, attempts=2, retry_delay=2.0
+        )
+        loop = self._main_loop
+        if loop is not None and loop.is_running():
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            return future.result(timeout=150)
+        return asyncio.run(coro)
 
     # ── 账号级：启动参数固定分辨率 + 运行前分辨率快照 / 还原 ─────────────
 
@@ -1475,8 +1563,20 @@ class RuntimeController:
                 "restoreResolutionAfterTask": bool(
                     getattr(settings, "restore_resolution_after_task", True)
                 ),
-                "imeLockEnglish": bool(getattr(settings, "ime_lock_english", True)),
+                "imeEnabled": bool(getattr(settings, "ime_enabled", True)),
+                "imeLockEnglish": bool(
+                    getattr(settings, "ime_enabled", True)
+                    and getattr(settings, "ime_lock_english", True)
+                ),
                 "imeRestoreAfterTask": bool(getattr(settings, "ime_restore_after_task", True)),
+                "logSummaryEnabled": bool(getattr(settings, "log_summary_enabled", False)),
+                "logSummaryAutoAfterTask": bool(
+                    getattr(settings, "log_summary_auto_after_task", True)
+                ),
+                "logSummaryDays": int(getattr(settings, "log_summary_days", 7) or 7),
+                "logSummaryAttachNotification": bool(
+                    getattr(settings, "log_summary_attach_notification", False)
+                ),
             },
             "journalPath": str(self.journal.path),
         }

@@ -119,6 +119,9 @@
 }
 
 .page-header-subtitle.bettermas-version-badge {
+  /* 宿主给副标题设了 contain: inline-size，会让绝对定位胶囊的宽度塌缩成 padding 宽度、
+     版本文字溢出错位；重置为 none 才能按内容撑开胶囊。 */
+  contain: none;
   position: absolute;
   top: var(--bettermas-badge-top, 20px);
   left: var(--bettermas-badge-left, 0px);
@@ -224,6 +227,52 @@
 
   .bettermas-unsaved-tag {
     margin-inline-end: 0;
+  }
+
+  /* 自动保存状态：等待 / 保存中 / 已保存 / 失败 */
+  .bettermas-autosave-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--ant-color-text-secondary, #8c8c8c);
+  }
+
+  .bettermas-autosave-status::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.8;
+  }
+
+  .bettermas-autosave-status--saved {
+    color: var(--ant-color-success, #52c41a);
+  }
+
+  .bettermas-autosave-status--saving {
+    color: var(--ant-color-primary, #1677ff);
+  }
+
+  .bettermas-autosave-status--saving::before {
+    animation: bettermas-autosave-pulse 0.9s ease-in-out infinite;
+  }
+
+  .bettermas-autosave-status--pending {
+    color: var(--ant-color-warning, #faad14);
+  }
+
+  .bettermas-autosave-status--error {
+    color: var(--ant-color-error, #ff4d4f);
+  }
+
+  @keyframes bettermas-autosave-pulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
   }
 
   /* 触发未保存离开提示时：保存按钮变红并左右摇晃提醒 */
@@ -770,7 +819,247 @@
     color: var(--ant-color-primary);
   }
 
+  /* ── 日志汇总（收尾汇总）卡片 ─────────────────────────────────────────── */
+  .bettermas-log-panel {
+    padding: 14px 18px 16px;
+  }
+
+  .bettermas-log-panel + .bettermas-log-panel,
+  .bettermas-log-panel + .bettermas-form-panel {
+    margin-top: 12px;
+  }
+
+  .bettermas-log-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+  }
+
+  .bettermas-log-section-icon {
+    color: var(--ant-color-primary);
+    font-size: 14px;
+  }
+
+  .bettermas-log-empty {
+    padding: 16px 14px;
+    border: 1px dashed var(--ant-color-border);
+    border-radius: 10px;
+    background: var(--ant-color-fill-quaternary);
+    color: var(--ant-color-text-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: center;
+  }
+
+  .bettermas-material-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  .bettermas-material-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .bettermas-material-group + .bettermas-material-group {
+    padding-top: 12px;
+    border-top: 1px solid var(--ant-color-border-secondary);
+  }
+
+  .bettermas-material-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .bettermas-material-group-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-material-group-title::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 3px;
+    height: 12px;
+    border-radius: 2px;
+    background: var(--ant-color-primary);
+  }
+
+  .bettermas-material-group-meta {
+    flex: 0 0 auto;
+    color: var(--ant-color-text-tertiary);
+    font-size: 11px;
+    line-height: 16px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-material-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+    gap: 10px;
+  }
+
+  .bettermas-log-material-actions {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--ant-color-border-secondary);
+  }
+
+  .bettermas-material-card {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: 10px;
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .bettermas-material-icon {
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    object-fit: contain;
+  }
+
+  .bettermas-material-icon-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ant-color-fill-tertiary);
+    color: var(--ant-color-text-tertiary);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .bettermas-material-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .bettermas-material-name {
+    overflow: hidden;
+    color: var(--ant-color-text-secondary);
+    font-size: 12px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-material-qty {
+    color: var(--ant-color-text);
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-material-source {
+    overflow: hidden;
+    color: var(--ant-color-text-tertiary);
+    font-size: 11px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-log-sources {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px;
+  }
+
+  .bettermas-log-source {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: 10px;
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .bettermas-log-source-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .bettermas-log-source-name {
+    overflow: hidden;
+    color: var(--ant-color-text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-log-source-kind {
+    flex: 0 0 auto;
+    color: var(--ant-color-text-tertiary);
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  .bettermas-log-source-meta {
+    color: var(--ant-color-text-secondary);
+    font-size: 12px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-log-days-select {
+    flex: 0 0 auto;
+    width: 132px;
+  }
+
+  .bettermas-log-clear.ant-btn {
+    padding-inline: 4px;
+  }
+
   @media (max-width: 720px) {
+    .bettermas-material-grid {
+      grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    }
+
+    .bettermas-log-sources {
+      grid-template-columns: 1fr;
+    }
+
     .bettermas-fields {
       grid-template-columns: 1fr;
       gap: 14px;
