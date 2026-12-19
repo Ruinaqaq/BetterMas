@@ -814,6 +814,9 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 10px;
+    max-height: 292px;
+    overflow-y: auto;
+    padding-right: 2px;
   }
 
   .bettermas-material-card {
@@ -972,6 +975,12 @@
   }
 
   .bettermas-log-note {
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+    line-height: 18px;
+  }
+
+  .bettermas-log-more {
     color: var(--ant-color-text-tertiary);
     font-size: 12px;
     line-height: 18px;

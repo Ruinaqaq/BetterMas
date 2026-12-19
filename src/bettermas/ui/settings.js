@@ -1649,6 +1649,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 entries.map((entry, index) => {
                   const items = Array.isArray(entry.items) ? entry.items : []
                   const notes = Array.isArray(entry.notes) ? entry.notes : []
+                  const visibleItems = items.slice(0, 8)
+                  const hiddenItems = items.length - visibleItems.length
                   return h(
                     'div',
                     { class: 'bettermas-log-entry', key: entry.key || index },
@@ -1666,13 +1668,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                       ]),
                       items.length || notes.length
                         ? h('div', { class: 'bettermas-log-entry-body' }, [
-                            ...items.map((item, itemIndex) =>
+                            ...visibleItems.map((item, itemIndex) =>
                               h(
                                 'span',
                                 { class: 'bettermas-log-item', key: `i${itemIndex}` },
                                 `${item.name} ×${numberText(item.qty)}`
                               )
                             ),
+                            hiddenItems > 0
+                              ? h(
+                                  'span',
+                                  { class: 'bettermas-log-more' },
+                                  t('settings.log.moreItems', { count: items.length })
+                                )
+                              : null,
                             ...notes.map((note, noteIndex) =>
                               h(
                                 'span',

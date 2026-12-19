@@ -25,12 +25,15 @@ from .catalog import GAME_PRESETS
 
 STORE_FILE = "log_summary.json"
 STORE_SCHEMA = 1
+# 解析规则版本：升级后强制重新解析已缓存日志（不清空已收集记录），让新规则立即生效。
+PARSER_VERSION = 2
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
 MAX_ENTRIES = 3000
 MAX_FILE_BYTES = 32 * 1024 * 1024
 PUBLIC_ENTRY_LIMIT = 12
 PUBLIC_SOURCE_LIMIT = 12
+PUBLIC_MATERIAL_LIMIT = 300
 
 _STORE_LOCK = threading.RLock()
 
@@ -441,7 +444,23 @@ _GENERIC_TIMES_RE = re.compile(
 )
 _GENERIC_KEYWORDS = ("获得", "获取", "领取", "掉落", "奖励", "结算")
 _M7A_KEYWORDS = ("兑换码", "|", "领取", "获得", "奖励")
-_BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取")
+_BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取", "交互或拾取")
+# BetterGI 的「交互或拾取："xxx"」同时会记录战斗/交互标记和圣遗物狗粮套装名，这些不是材料。
+_BETTERGI_PICKUP_RE = re.compile(r'^交互或拾取\s*[:：]\s*["“](?P<name>.+?)["”]\s*$')
+_BETTERGI_PICKUP_IGNORE = {
+    "精英",
+    "小怪",
+    "调查",
+    "拾取",
+    "镇压沙暴",
+    "冒险家",
+    "游医",
+    "幸运儿",
+    "教官",
+    "教官(1)",
+    "战狂",
+    "流放者",
+}
 
 
 def _normalize_date(text: str) -> str:
@@ -476,9 +495,20 @@ def _date_from_line(line: str) -> str:
 def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
     summary_records: list[dict[str, Any]] = []
     gain_records: list[dict[str, Any]] = []
+    pickups: dict[str, int] = {}
     for raw_line in text.splitlines():
         line = raw_line.strip()
-        if not line or not any(keyword in line for keyword in _BETTERGI_KEYWORDS):
+        if not line:
+            continue
+        if "交互或拾取" in line:
+            # 怪物掉落 / 采集物 / 食材等：BetterGI 每拾取一次记录一行「交互或拾取："名称"」，无数量字段。
+            pickup_match = _BETTERGI_PICKUP_RE.match(line)
+            if pickup_match:
+                name = pickup_match.group("name").strip()
+                if name and name not in _BETTERGI_PICKUP_IGNORE:
+                    pickups[name] = pickups.get(name, 0) + 1
+            continue
+        if not any(keyword in line for keyword in _BETTERGI_KEYWORDS):
             continue
         match = _SUMMARY_NOTIFY_RE.search(line)
         if match:
@@ -549,6 +579,19 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
                 notes_by_title.append(
                     {"date": file_date, "title": "汇总通知", "items": [], "notes": [body]}
                 )
+    if pickups:
+        # 每个文件按材料名汇总当天的拾取次数，数量即日志中的拾取次数。
+        records.append(
+            {
+                "date": file_date,
+                "title": "掉落与拾取",
+                "items": [
+                    {"name": name, "qty": qty}
+                    for name, qty in sorted(pickups.items(), key=lambda pair: (-pair[1], pair[0]))
+                ],
+                "notes": [],
+            }
+        )
     return records + notes_by_title
 
 
@@ -694,6 +737,7 @@ def _store_path(data_dir: str | os.PathLike[str]) -> Path:
 def _empty_store() -> dict[str, Any]:
     return {
         "schema": STORE_SCHEMA,
+        "parserVersion": PARSER_VERSION,
         "scannedAt": "",
         "entries": {},
         "files": {},
@@ -714,6 +758,7 @@ def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
     sources = raw.get("sources")
     return {
         "schema": STORE_SCHEMA,
+        "parserVersion": int(raw.get("parserVersion") or 1),
         "scannedAt": str(raw.get("scannedAt") or ""),
         "entries": entries if isinstance(entries, dict) else {},
         "files": files if isinstance(files, dict) else {},
@@ -783,6 +828,10 @@ def scan_logs(
 
     with _STORE_LOCK:
         store = load_store(data_dir)
+        if store.get("parserVersion") != PARSER_VERSION:
+            # 解析规则升级：丢弃旧的增量缓存强制重新解析日志，已有记录保留并在重解析时去重。
+            store["files"] = {}
+            store["parserVersion"] = PARSER_VERSION
         entries: dict[str, Any] = store["entries"]
         file_cache: dict[str, Any] = store["files"]
         source_rows: list[dict[str, Any]] = []
@@ -913,6 +962,6 @@ def build_payload(
             "qty": sum(int(item.get("qty") or 0) for item in materials),
         },
         "sources": sources[:PUBLIC_SOURCE_LIMIT],
-        "materials": materials[:30],
+        "materials": materials[:PUBLIC_MATERIAL_LIMIT],
         "entries": entries[:PUBLIC_ENTRY_LIMIT],
     }
