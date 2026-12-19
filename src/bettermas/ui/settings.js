@@ -41,10 +41,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         log: { enabled: true, autoAfterTask: true, days: 7 },
       })
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false })
-      // 已启用的「启动分辨率固定 / 输入法固定」卡片默认收起，未启用时展开；
-      // 首次拿到已保存配置后按启用状态决定初始展开，之后不再因保存或刷新自动改变。
-      const behaviorExpanded = reactive({ resolution: true, ime: true, log: true })
-      let behaviorExpandedReady = false
+      // 启动分辨率固定 / 输入法固定卡片每次进入设置页都默认收起（无论是否启用）；
+// 日志汇总卡片承载汇总看板，默认展开。
+      const behaviorExpanded = reactive({ resolution: false, ime: false, log: true })
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
       const logSummary = reactive({
         loaded: false,
@@ -275,19 +274,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           .join('\n')
       }
 
-      // 首次拿到已保存的配置时，已启用的护航卡片默认收起，未启用的展开。
-      function initBehaviorExpansion(values) {
-        if (behaviorExpandedReady) return
-        if (!values || typeof values !== 'object') return
-        const hasSaved = ['Resolution', 'InputMethod', 'LogSummary'].some(
-          key => values[key] && typeof values[key] === 'object'
-        )
-        if (!hasSaved) return
-        behaviorExpanded.resolution = !behavior.resolution.enabled
-        behaviorExpanded.ime = !behavior.ime.enabled
-        behaviorExpandedReady = true
-      }
-
       function applyBehavior() {
         const values = panel.values?.value || {}
         const resolution = values.Resolution || {}
@@ -307,7 +293,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.log.autoAfterTask = logValues.AutoAfterTask !== false
         const savedDays = Number(logValues.Days)
         behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
-        initBehaviorExpansion(panel.values?.value)
       }
 
       function formatLogTime(isoText) {
@@ -471,7 +456,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             throw new Error(result?.message || t('settings.behavior.saveFailed'))
           }
           await refreshRuntimeSnapshot()
-          // 本次保存把功能从关闭切换为启用：卡片自动收起；重新进入设置页时也保持收起。
+          // 本次保存把功能从关闭切换为启用：卡片自动收起。
           if (behavior.resolution.enabled && !wasEnabled) {
             behaviorExpanded.resolution = false
           }
@@ -572,11 +557,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           applyStatus(result.data.data)
           await loadCatalog()
           await loadLogSummary()
-          if (!behaviorExpandedReady) {
-            behaviorExpanded.resolution = !behavior.resolution.enabled
-            behaviorExpanded.ime = !behavior.ime.enabled
-            behaviorExpandedReady = true
-          }
           return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))

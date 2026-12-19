@@ -697,6 +697,7 @@ def _empty_store() -> dict[str, Any]:
         "scannedAt": "",
         "entries": {},
         "files": {},
+        "sources": [],
     }
 
 
@@ -710,11 +711,13 @@ def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
         return _empty_store()
     entries = raw.get("entries")
     files = raw.get("files")
+    sources = raw.get("sources")
     return {
         "schema": STORE_SCHEMA,
         "scannedAt": str(raw.get("scannedAt") or ""),
         "entries": entries if isinstance(entries, dict) else {},
         "files": files if isinstance(files, dict) else {},
+        "sources": sources if isinstance(sources, list) else [],
     }
 
 
@@ -735,6 +738,7 @@ def clear_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
         store = load_store(data_dir)
         store["entries"] = {}
         store["files"] = {}
+        store["sources"] = []
         store["scannedAt"] = ""
         _save_store(data_dir, store)
     return store
