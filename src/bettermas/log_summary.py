@@ -25,8 +25,8 @@ from .catalog import GAME_PRESETS
 
 STORE_FILE = "log_summary.json"
 STORE_SCHEMA = 1
-# 解析规则版本：升级后强制重新解析已缓存日志（不清空已收集记录），让新规则立即生效。
-PARSER_VERSION = 4
+# 解析规则版本：升级后丢弃文件缓存并重新解析日志，让新规则立即生效。
+PARSER_VERSION = 5
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
 MAX_ENTRIES = 3000
@@ -137,9 +137,20 @@ def _format_to_regex(fmt: str) -> str:
         "%m": r"\d{1,2}",
         "%d": r"\d{1,2}",
         "%H": r"\d{2}",
+        "%I": r"\d{1,2}",
         "%M": r"\d{2}",
         "%S": r"\d{2}",
+        "%f": r"\d+",
         "%j": r"\d{3}",
+        "%U": r"\d{1,2}",
+        "%W": r"\d{1,2}",
+        "%w": r"\d",
+        "%A": r"\w+",
+        "%a": r"\w+",
+        "%B": r"\w+",
+        "%b": r"\w+",
+        "%p": r"[APap][Mm]",
+        "%%": r"%",
     }
     out: list[str] = []
     index = 0
@@ -155,16 +166,24 @@ def _format_to_regex(fmt: str) -> str:
     return "".join(out)
 
 
+_PREFIX_SENTINEL = "******"
+
+
 def _log_patterns(software: str, log_path: Path | None, log_format: str) -> list[str]:
     """由 LogPath / LogPathFormat 推导日志文件名正则；推不出来时退回内置规则。"""
     patterns: list[str] = []
     suffix = log_path.suffix if log_path and log_path.suffix else ".log"
     fmt = (log_format or "").strip()
     if fmt:
-        patterns.append(_format_to_regex(fmt) + re.escape(suffix))
-        # LogPathFormat 未带日期占位时也按裸格式名匹配
-        if "%" not in fmt:
-            patterns.append(re.escape(fmt) + re.escape(suffix))
+        if fmt.endswith(_PREFIX_SENTINEL):
+            # 与宿主 AutoProxy 一致：****** 表示按 strptime 前缀匹配任意日志名。
+            prefix_fmt = fmt[: -len(_PREFIX_SENTINEL)]
+            patterns.append(_format_to_regex(prefix_fmt) + r".*" + re.escape(suffix))
+        else:
+            patterns.append(_format_to_regex(fmt) + re.escape(suffix))
+            # LogPathFormat 未带日期占位时也按裸格式名匹配
+            if "%" not in fmt:
+                patterns.append(re.escape(fmt) + re.escape(suffix))
     if log_path and log_path.name:
         # 同一目录下同前缀、同后缀的轮转日志（例如 better-genshin-impact20261219.log）
         stem = log_path.stem
@@ -514,7 +533,8 @@ _MAAEND_ITEM_RE = re.compile(
 _BAAH_RES_RE = re.compile(r"(进入|退出)游戏时OCR到的资源信息\s*[:：]?\s*(?P<body>\{.*\})")
 _BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取", "交互或拾取")
 # BetterGI 的「交互或拾取："xxx"」同时会记录战斗/交互标记和圣遗物狗粮套装名，这些不是材料。
-_BETTERGI_PICKUP_RE = re.compile(r'^交互或拾取\s*[:：]\s*["“](?P<name>.+?)["”]\s*$')
+# 真实日志行带 [HH:mm:ss.fff] [LEVEL] 前缀，OCR 文本也可能使用「」等中文引号，因此使用非锚定搜索并去掉外层引号。
+_BETTERGI_PICKUP_RE = re.compile(r"交互或拾取\s*[:：]\s*(?P<name>.+?)\s*$")
 _BETTERGI_PICKUP_IGNORE = {
     "精英",
     "小怪",
@@ -561,6 +581,24 @@ def _date_from_line(line: str) -> str:
     return ""
 
 
+def _clean_pickup_name(value: str) -> str:
+    """去掉 BetterGI 拾取名称外层成对的引号 / 中文括号，并清理首尾空白。"""
+    name = str(value or "").strip()
+    pairs = {
+        '"': '"',
+        "'": "'",
+        "“": "”",
+        "”": "”",
+        "「": "」",
+        "『": "』",
+        "【": "】",
+        "《": "》",
+    }
+    while len(name) >= 2 and name[0] in pairs and name[-1] == pairs[name[0]]:
+        name = name[1:-1].strip()
+    return name
+
+
 def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
     summary_records: list[dict[str, Any]] = []
     gain_records: list[dict[str, Any]] = []
@@ -571,9 +609,9 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
             continue
         if "交互或拾取" in line:
             # 怪物掉落 / 采集物 / 食材等：BetterGI 每拾取一次记录一行「交互或拾取："名称"」，无数量字段。
-            pickup_match = _BETTERGI_PICKUP_RE.match(line)
+            pickup_match = _BETTERGI_PICKUP_RE.search(line)
             if pickup_match:
-                name = pickup_match.group("name").strip()
+                name = _clean_pickup_name(pickup_match.group("name"))
                 if (
                     name
                     and name not in _BETTERGI_PICKUP_IGNORE
@@ -995,12 +1033,22 @@ def _file_date(path: Path) -> str:
         return datetime.now().strftime("%Y-%m-%d")
 
 
-def _entry_key(software: str, script: str, filename: str, record: dict[str, Any], index: int) -> str:
+def _normalize_file_id(path: Path | str) -> str:
+    """规范化日志文件完整路径，用作缓存键 / 去重键 / 记录归属标识。"""
+    raw = Path(path)
+    try:
+        resolved = raw.resolve()
+    except (OSError, RuntimeError):
+        resolved = Path(os.path.abspath(os.fspath(raw)))
+    return os.path.normcase(str(resolved))
+
+
+def _entry_key(software: str, script: str, file_id: str, record: dict[str, Any], index: int) -> str:
     payload = json.dumps(
         {
             "software": software,
             "script": script,
-            "file": filename,
+            "file": file_id,
             "date": record.get("date", ""),
             "title": record.get("title", ""),
             "items": record.get("items", []),
@@ -1116,17 +1164,12 @@ def scan_logs(
         store = load_store(data_dir)
         entries: dict[str, Any] = store["entries"]
         if store.get("parserVersion") != PARSER_VERSION:
-            # 解析规则升级：丢弃旧的增量缓存强制重新解析日志；对本次新增专用解析的软件，
-            # 同时清掉旧通用规则可能留下的漏记 / 误判记录，由新规则重新生成。
+            # 解析规则或记录标识升级：丢弃旧的增量缓存强制重新解析日志。
+            # v5 起记录键与 file 字段使用规范化完整路径，旧版仅含文件名的键与新键并存会重复计数，
+            # 因此升级时一并清空旧记录，由新规则重新生成。
             store["files"] = {}
             store["parserVersion"] = PARSER_VERSION
-            changed_software = {"maa", "maaend", "m9a", "baah", "mss", "aalc", "maafgo"}
-            for key in [
-                k
-                for k, entry in entries.items()
-                if isinstance(entry, dict) and entry.get("software") in changed_software
-            ]:
-                entries.pop(key, None)
+            entries.clear()
         file_cache: dict[str, Any] = store["files"]
         stale_keys = [
             key
@@ -1150,7 +1193,8 @@ def scan_logs(
                     stat = path.stat()
                 except OSError:
                     continue
-                cache_key = str(path)
+                file_id = _normalize_file_id(path)
+                cache_key = file_id
                 cached = file_cache.get(cache_key) if isinstance(file_cache.get(cache_key), dict) else {}
                 cached_keys = [k for k in (cached.get("keys") or []) if k in entries]
                 if (
@@ -1165,10 +1209,10 @@ def scan_logs(
                 seen: dict[str, int] = {}
                 new_keys: list[str] = []
                 for record in raw_records:
-                    signature = _entry_key(software, script, path.name, record, 0)
+                    signature = _entry_key(software, script, file_id, record, 0)
                     occurrence = seen.get(signature, 0) + 1
                     seen[signature] = occurrence
-                    key = _entry_key(software, script, path.name, record, occurrence)
+                    key = _entry_key(software, script, file_id, record, occurrence)
                     new_keys.append(key)
                     existing = entries.get(key)
                     if existing is not None:
@@ -1182,14 +1226,14 @@ def scan_logs(
                         "title": record.get("title") or "",
                         "items": record.get("items") or [],
                         "notes": record.get("notes") or [],
-                        "file": path.name,
+                        "file": file_id,
                         "collectedAt": now_iso,
                     }
                 # 同一文件重新解析后，移除已经不存在于该文件的旧记录（例如日志被截断）
                 old_keys = cached.get("keys") if isinstance(cached.get("keys"), list) else []
                 new_key_set = set(new_keys)
                 for old_key in old_keys:
-                    if old_key not in new_key_set and entries.get(old_key, {}).get("file") == path.name:
+                    if old_key not in new_key_set and entries.get(old_key, {}).get("file") == file_id:
                         entries.pop(old_key, None)
                 file_cache[cache_key] = {
                     "mtime": stat.st_mtime,

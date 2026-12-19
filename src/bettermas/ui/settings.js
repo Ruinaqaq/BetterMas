@@ -900,14 +900,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behaviorAutoSaveTimers[key] = null
           }
         })
-        let ok = true
-        for (const key of ['resolution', 'ime', 'log']) {
-          if (behaviorDirty[key].value || behaviorSavePromises[key]) {
-            const saved = await autoSaveBehavior(key)
-            if (!saved) ok = false
-          }
-        }
-        return ok
+        // 同步把所有待保存项排入 behaviorSaveChain（宿主写入仍保持串行），
+        // 避免卸载 / 关闭页面时只来得及发起第一张卡片的保存。
+        const keys = ['resolution', 'ime', 'log'].filter(
+          key => behaviorDirty[key].value || behaviorSavePromises[key]
+        )
+        if (!keys.length) return true
+        const results = await Promise.all(keys.map(key => autoSaveBehavior(key)))
+        return results.every(Boolean)
       }
 
       // 展开 / 收起时的平滑高度动画
@@ -1023,6 +1023,37 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       let autoNavBypass = false
       let autoNavBusy = false
+      let unregisterBeforeLeave = null
+
+      function behaviorNeedsFlush() {
+        return ['resolution', 'ime', 'log'].some(
+          key => behaviorDirty[key].value || behaviorSavePromises[key]
+        )
+      }
+
+      // 兜底拦截非点击触发的离页（快捷键、程序化路由跳转等）：
+      // 能自动保存的先保存成功再放行，失败或自动登录卡片有手动草稿时留在本页。
+      async function handleBeforeLeave() {
+        if (!anyDirty.value && !behaviorNeedsFlush()) return true
+        if (dirty.value) {
+          if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
+          showUnsavedWarning(false)
+          return false
+        }
+        if (!behaviorNeedsFlush()) return true
+        const ok = await flushBehaviorAutoSave()
+        if (ok && !anyDirty.value) return true
+        showUnsavedWarning(true)
+        return false
+      }
+
+      // 关闭 / 刷新页面时：先发起未完成保存，并让浏览器弹出离开确认，避免防抖窗口内的修改丢失。
+      function onWindowBeforeUnload(event) {
+        if (!anyDirty.value && !behaviorNeedsFlush()) return
+        if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
+        event.preventDefault()
+        event.returnValue = ''
+      }
 
       // 未保存修改时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
       // 下面三张卡片会先立即自动保存，保存成功后自动继续跳转；规则不完整或失败才提示。
@@ -1120,6 +1151,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       onMounted(() => {
         document.addEventListener('click', onDocumentClick, true)
         document.addEventListener('scroll', onDocumentScroll, true)
+        window.addEventListener('beforeunload', onWindowBeforeUnload)
+        if (typeof panel.registerBeforeLeave === 'function') {
+          unregisterBeforeLeave = panel.registerBeforeLeave(handleBeforeLeave)
+        }
         decorateHeaderBadge()
         window.setTimeout(decorateHeaderBadge, 60)
         if (document.fonts?.ready?.then) {
@@ -1133,9 +1168,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
         document.removeEventListener('scroll', onDocumentScroll, true)
+        window.removeEventListener('beforeunload', onWindowBeforeUnload)
+        if (typeof unregisterBeforeLeave === 'function') {
+          unregisterBeforeLeave()
+          unregisterBeforeLeave = null
+        }
         if (shakeTimer) clearTimeout(shakeTimer)
         if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
         if (verifyToastTimer) clearTimeout(verifyToastTimer)
+        // 组件卸载（含程序化跳转）前，把仍处于 600ms 防抖中的修改立即排队保存。
+        if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
         Object.keys(behaviorAutoSaveTimers).forEach(key => {
           if (behaviorAutoSaveTimers[key]) {
             clearTimeout(behaviorAutoSaveTimers[key])
