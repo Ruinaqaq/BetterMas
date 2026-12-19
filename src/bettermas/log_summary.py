@@ -26,7 +26,7 @@ from .catalog import GAME_PRESETS
 STORE_FILE = "log_summary.json"
 STORE_SCHEMA = 1
 # 解析规则版本：升级后强制重新解析已缓存日志（不清空已收集记录），让新规则立即生效。
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
 MAX_ENTRIES = 3000
@@ -346,13 +346,31 @@ def _window_end_date() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
+def _entry_in_scope(entry: dict[str, Any]) -> bool:
+    """过滤不属于采集范围的记录（如兑换码及纯兑换码步骤）。"""
+    title = str(entry.get("title") or "")
+    raw_items = [item for item in (entry.get("items") or []) if isinstance(item, dict)]
+    kept_items = [
+        item
+        for item in raw_items
+        if str(item.get("name") or "").strip() not in _NON_COLLECT_NAMES
+    ]
+    if raw_items and not kept_items:
+        return False
+    if "兑换码" in title and not kept_items:
+        return False
+    return True
+
+
 def entries_in_window(store: dict[str, Any], days: int) -> list[dict[str, Any]]:
     """按「最近 N 天」过滤记录：旧记录保留在存储里，但不参与当前汇总。"""
     cutoff = _window_start_date(_clamp_days(days))
     entries = [
         entry
         for entry in (store.get("entries") or {}).values()
-        if isinstance(entry, dict) and str(entry.get("date") or "") >= cutoff
+        if isinstance(entry, dict)
+        and str(entry.get("date") or "") >= cutoff
+        and _entry_in_scope(entry)
     ]
     entries.sort(
         key=lambda entry: (str(entry.get("date") or ""), str(entry.get("collectedAt") or "")),
@@ -457,7 +475,6 @@ _SUMMARY_NOTIFY_RE = re.compile(
 _GAIN_LINE_RE = re.compile(r"获取(?P<name>[\u4e00-\u9fa5A-Za-z]{2,8})\s*[:：]\s*(?P<qty>\d+)")
 _ONEDRAGON_SUMMARY_RE = re.compile(r"一条龙结束汇总\s*[:：]\s*[\"“]?(?P<body>.+?)[\"”]?\s*$")
 _NOTIFY_SUMMARY_RE = re.compile(r"汇总通知\s*[:：]\s*(?P<body>.+?)\s*$")
-_M7A_CODE_RE = re.compile(r"兑换码使用成功\s*[:：]\s*(?P<code>[A-Za-z0-9]+)")
 _M7A_STEP_RE = re.compile(r"^\|\s*(?P<title>[^|]+?)\s*\|$")
 _GENERIC_GAIN_RE = re.compile(
     r"(?:获得|获取|领取|收取|掉落|奖励|结算)\s*[:：]?\s*"
@@ -467,7 +484,7 @@ _GENERIC_TIMES_RE = re.compile(
     r"(?P<name>[\u4e00-\u9fa5A-Za-z·]{2,12})\s*[×xX*]\s*(?P<qty>\d+)"
 )
 _GENERIC_KEYWORDS = ("获得", "获取", "领取", "掉落", "奖励", "结算")
-_M7A_KEYWORDS = ("兑换码", "|", "领取", "获得", "奖励")
+_NON_COLLECT_NAMES = frozenset({"兑换码"})
 _BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取", "交互或拾取")
 # BetterGI 的「交互或拾取："xxx"」同时会记录战斗/交互标记和圣遗物狗粮套装名，这些不是材料。
 _BETTERGI_PICKUP_RE = re.compile(r'^交互或拾取\s*[:：]\s*["“](?P<name>.+?)["”]\s*$')
@@ -529,7 +546,11 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
             pickup_match = _BETTERGI_PICKUP_RE.match(line)
             if pickup_match:
                 name = pickup_match.group("name").strip()
-                if name and name not in _BETTERGI_PICKUP_IGNORE:
+                if (
+                    name
+                    and name not in _BETTERGI_PICKUP_IGNORE
+                    and name not in _NON_COLLECT_NAMES
+                ):
                     pickups[name] = pickups.get(name, 0) + 1
             continue
         if not any(keyword in line for keyword in _BETTERGI_KEYWORDS):
@@ -545,8 +566,11 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
                 item_match = re.match(r"^(?P<name>[^\d]+?)\s*(?P<qty>\d+)\s*$", part)
                 if item_match:
                     qty = int(item_match.group("qty"))
+                    name = item_match.group("name").strip()
+                    if name in _NON_COLLECT_NAMES:
+                        continue
                     if qty > 0:
-                        items.append({"name": item_match.group("name").strip(), "qty": qty})
+                        items.append({"name": name, "qty": qty})
                         continue
                 if index == 0 and not title:
                     title = part
@@ -564,12 +588,13 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
         match = _GAIN_LINE_RE.search(line)
         if match:
             qty = int(match.group("qty"))
-            if qty > 0:
+            name = match.group("name").strip()
+            if qty > 0 and name not in _NON_COLLECT_NAMES:
                 gain_records.append(
                     {
                         "date": file_date,
                         "title": "路线获取",
-                        "items": [{"name": match.group("name").strip(), "qty": qty}],
+                        "items": [{"name": name, "qty": qty}],
                         "notes": [],
                     }
                 )
@@ -628,18 +653,6 @@ def _parse_m7a(text: str, file_date: str) -> list[dict[str, Any]]:
         if not line:
             continue
         date = _date_from_line(line) or file_date
-        match = _M7A_CODE_RE.search(line)
-        if match:
-            code = match.group("code")
-            records.append(
-                {
-                    "date": date,
-                    "title": "兑换码",
-                    "items": [{"name": "兑换码", "qty": 1}],
-                    "notes": [f"已使用兑换码 {code}"],
-                }
-            )
-            continue
         if "|" in line:
             match = _M7A_STEP_RE.match(line)
             if match:
@@ -648,18 +661,20 @@ def _parse_m7a(text: str, file_date: str) -> list[dict[str, Any]]:
                     2 <= len(title) <= 30
                     and title not in seen_steps
                     and title not in {"完成", "开始运行"}
+                    and "兑换码" not in title
                 ):
                     seen_steps.add(title)
                     steps.append(title)
         if any(keyword in line for keyword in ("获得", "奖励", "领取")):
             for match in _GENERIC_GAIN_RE.finditer(line):
                 qty = int(match.group("qty"))
-                if qty > 0:
+                name = match.group("name").strip()
+                if qty > 0 and name not in _NON_COLLECT_NAMES:
                     records.append(
                         {
                             "date": date,
                             "title": "奖励记录",
-                            "items": [{"name": match.group("name").strip(), "qty": qty}],
+                            "items": [{"name": name, "qty": qty}],
                             "notes": [],
                         }
                     )
@@ -680,13 +695,14 @@ def _parse_general(text: str, file_date: str) -> list[dict[str, Any]]:
         matched = False
         for match in _GENERIC_GAIN_RE.finditer(line):
             qty = int(match.group("qty"))
-            if qty <= 0:
+            name = match.group("name").strip()
+            if qty <= 0 or name in _NON_COLLECT_NAMES:
                 continue
             records.append(
                 {
                     "date": date,
                     "title": "奖励记录",
-                    "items": [{"name": match.group("name").strip(), "qty": qty}],
+                    "items": [{"name": name, "qty": qty}],
                     "notes": [],
                 }
             )
@@ -695,12 +711,13 @@ def _parse_general(text: str, file_date: str) -> list[dict[str, Any]]:
             continue
         for match in _GENERIC_TIMES_RE.finditer(line):
             qty = int(match.group("qty"))
-            if qty > 0:
+            name = match.group("name").strip()
+            if qty > 0 and name not in _NON_COLLECT_NAMES:
                 records.append(
                     {
                         "date": date,
                         "title": "奖励记录",
-                        "items": [{"name": match.group("name").strip(), "qty": qty}],
+                        "items": [{"name": name, "qty": qty}],
                         "notes": [],
                     }
                 )
@@ -858,6 +875,17 @@ def scan_logs(
             store["parserVersion"] = PARSER_VERSION
         entries: dict[str, Any] = store["entries"]
         file_cache: dict[str, Any] = store["files"]
+        stale_keys = [
+            key
+            for key, entry in entries.items()
+            if isinstance(entry, dict) and not _entry_in_scope(entry)
+        ]
+        for key in stale_keys:
+            entries.pop(key, None)
+            for file_info in file_cache.values():
+                keys = file_info.get("keys") if isinstance(file_info, dict) else None
+                if isinstance(keys, list) and key in keys:
+                    keys.remove(key)
         source_rows: list[dict[str, Any]] = []
         for source in discovered:
             software = str(source.get("software") or "general")
@@ -958,7 +986,7 @@ def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, An
                 qty = int(item.get("qty") or 0)
             except (TypeError, ValueError):
                 qty = 0
-            if not name or qty <= 0:
+            if not name or qty <= 0 or name in _NON_COLLECT_NAMES:
                 continue
             material = totals.get(name)
             if material is None:

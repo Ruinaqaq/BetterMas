@@ -134,7 +134,7 @@
   "plugins.bettermas.config.settings.ime.footer": "任务期间持续纠正前台窗口的键盘布局",
   "plugins.bettermas.config.settings.ime.last": "上次任务开始前的输入法：{language}（{hkl}）",
   "plugins.bettermas.config.settings.log.title": "日志汇总",
-  "plugins.bettermas.config.settings.log.help": "读取 AUTO-MAS 已配置托管和本机常见软件（BetterGI、三月七小助手、MAA 等）的日志，把「收尾汇总 / 汇总通知」里的材料与奖励（如摩拉、狗粮经验、兑换码）以及「交互或拾取」里的怪物掉落、采集物提取出来按材料累计（掉落与拾取按拾取次数统计）。开启后每次任务结束都会自动读取一次。",
+  "plugins.bettermas.config.settings.log.help": "读取 AUTO-MAS 已配置托管和本机常见软件（BetterGI、三月七小助手、MAA 等）的日志，把「收尾汇总 / 汇总通知」里的材料与奖励（如摩拉、狗粮经验）以及「交互或拾取」里的怪物掉落、采集物提取出来按材料累计（掉落与拾取按拾取次数统计）。开启后每次任务结束都会自动读取一次。",
   "plugins.bettermas.config.settings.log.auto": "任务结束后自动读取日志",
   "plugins.bettermas.config.settings.log.autoDesc": "任务结束时自动扫描最近几天的软件日志，并把新出现的材料累计到汇总里。",
   "plugins.bettermas.config.settings.log.days": "读取最近几天",
