@@ -1,8 +1,8 @@
 """材料图标：内置原神物品名 → 图标 ID 映射，运行时按需下载并缓存到插件数据目录。
 
-图标素材优先来自 BetterMas 图标汇总站（自建公共站点，WebP），拿不到时回退到
-Snap.Hutao 公开静态资源站（``api.snaphutaorp.org/static/raw``，覆盖较新的 6.x 物品），
-最后回退 Enka.Network UI 资源（``UI_ItemIcon_*.png`` / ``UI_AnimalIcon_*.png``）。
+图标素材优先来自 Snap.Hutao 公开静态资源站（``api.snaphutaorp.org/static/raw``，覆盖较新的
+6.x 物品）和 Enka.Network UI 资源（``UI_ItemIcon_*.png`` / ``UI_AnimalIcon_*.png``），
+两者都缺失时回退到 B 站原神 Wiki（BWIKI，按物品中文名解析页面中的图标原图）。
 下载过的原图与缩略图会缓存在 ``<data_dir>/icons`` 下，后续读取不再联网；拿不到图标
 （无映射或网络不可用）时由调用方显示文字占位，不影响汇总功能。
 """
@@ -10,22 +10,30 @@ Snap.Hutao 公开静态资源站（``api.snaphutaorp.org/static/raw``，覆盖�
 from __future__ import annotations
 
 import base64
+import html
 import io
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
-_BETTERMAS_ICON_URL = (
-    "https://4mmvc4c9jrh78.doubao.link/app/app_17m9pkfwf56/static/icons/gi/{icon_id}.webp"
-)
 _HUTAO_ITEM_ICON_URL = "https://api.snaphutaorp.org/static/raw/ItemIcon/{icon_id}.png"
 _ENKA_UI_URL = "https://enka.network/ui/{icon_id}.png"
+_BWIKI_PAGE_URL = "https://wiki.biligame.com/ys/"
+_BWIKI_IMAGE_HOST = "https://patchwiki.biligame.com/"
+_BWIKI_REFERER = "https://wiki.biligame.com/ys/"
+_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.I)
 _MAP_FILE = Path(__file__).with_name("item_icons.json")
 _MAP_LOCK = threading.Lock()
 _MAP: dict[str, str] | None = None
@@ -34,7 +42,7 @@ _ABORT = threading.Event()
 _PREFETCH_BUDGET_SECONDS = 30.0
 _MISSING_TTL_SECONDS = 7 * 24 * 3600
 # 增加新图标源后递增，旧的 missing 标记自动失效，便于补回之前 404 的图标
-_MISSING_MARKER_VERSION = 3
+_MISSING_MARKER_VERSION = 4
 _TRADITIONAL_SWAP = str.maketrans("毀橫殘師", "毁横残师")
 
 
@@ -116,12 +124,11 @@ def _mark_missing(data_dir: str | os.PathLike[str], icon_id: str) -> None:
 
 
 def _icon_urls(icon_id: str) -> tuple[str, ...]:
-    """按优先级返回图标下载地址：BetterMas 图标汇总站优先，其次胡桃静态资源，最后 Enka。"""
-    site = _BETTERMAS_ICON_URL.format(icon_id=icon_id)
+    """按优先级返回直链下载地址：Snap.Hutao（物品图标优先），其次 Enka。"""
     enka = _ENKA_UI_URL.format(icon_id=icon_id)
     if icon_id.startswith("UI_ItemIcon_"):
-        return (site, _HUTAO_ITEM_ICON_URL.format(icon_id=icon_id), enka)
-    return (site, enka)
+        return (_HUTAO_ITEM_ICON_URL.format(icon_id=icon_id), enka)
+    return (enka,)
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -129,43 +136,131 @@ def _is_timeout_error(exc: Exception) -> bool:
     return isinstance(exc, TimeoutError) or "timed out" in text or "timeout" in text
 
 
-def _fetch_icon(target: Path, icon_id: str, timeout: float = 10.0) -> str:
+def _html_attr(tag: str, name: str) -> str:
+    match = re.search(
+        r"""\b%s\s*=\s*(?:"([^"]*)"|'([^']*)')""" % re.escape(name),
+        tag,
+        re.I,
+    )
+    if not match:
+        return ""
+    value = match.group(1) if match.group(1) is not None else match.group(2)
+    return html.unescape(value or "")
+
+
+def _bwiki_icon_url(name: str, timeout: float = 10.0) -> tuple[str, str]:
+    """从 B 站原神 Wiki 的物品页面解析图标原图地址，返回 (url, status)。"""
+    title = str(name or "").strip()
+    if not title:
+        return "", "missing"
+    page_url = _BWIKI_PAGE_URL + urllib.parse.quote(title)
+    headers = {"User-Agent": _USER_AGENT, "Referer": _BWIKI_REFERER}
+    text = ""
+    for attempt in range(2):
+        try:
+            request = urllib.request.Request(page_url, headers=headers)
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                text = response.read(4 * 1024 * 1024).decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 404, 410):
+                return "", "missing"
+            if exc.code >= 500 and attempt == 0:
+                time.sleep(0.3)
+                continue
+            return "", "error"
+        except Exception as exc:
+            if _is_timeout_error(exc) and attempt == 0:
+                continue
+            return "", "error"
+    if not text:
+        return "", "missing"
+
+    best: tuple[tuple[int, int], str] | None = None
+    for tag in _IMG_TAG_RE.findall(text):
+        alt = _html_attr(tag, "alt")
+        if alt == title + ".png":
+            rank = 0
+        elif alt == title:
+            rank = 1
+        else:
+            continue
+        candidate = ""
+        srcset = _html_attr(tag, "srcset").strip()
+        if srcset:
+            parts = srcset.split(",")[0].strip().split()
+            if parts:
+                candidate = parts[0]
+        if candidate.startswith("//"):
+            candidate = "https:" + candidate
+        if not candidate or "/thumb/" in candidate:
+            src = _html_attr(tag, "src")
+            if src.startswith("//"):
+                src = "https:" + src
+            if src and "/thumb/" not in src:
+                candidate = src
+            elif not candidate:
+                candidate = src
+        if not candidate.startswith(_BWIKI_IMAGE_HOST):
+            continue
+        score = (rank, 1 if "/thumb/" in candidate else 0)
+        if best is None or score < best[0]:
+            best = (score, candidate)
+    if best is None:
+        return "", "missing"
+    return best[1], "ok"
+
+
+def _store_icon(target: Path, data: bytes) -> str:
+    """校验并写入图标缓存（WebP 自动转换为 PNG），返回 ok / missing / error。"""
+    is_png = data.startswith(b"\x89PNG")
+    is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if len(data) < 64 or not (is_png or is_webp):
+        return "missing"
+    if not is_png:
+        # 部分源提供 WebP，缓存仍统一保存为 PNG 以兼容后续读取
+        try:
+            from PIL import Image  # type: ignore
+
+            with Image.open(io.BytesIO(data)) as image:
+                buffer = io.BytesIO()
+                image.convert("RGBA").save(buffer, format="PNG")
+                data = buffer.getvalue()
+        except Exception:
+            return "error"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_suffix(
+            target.suffix + f".{threading.get_ident()}.tmp"
+        )
+        temp.write_bytes(data)
+        os.replace(temp, target)
+    except OSError:
+        return "error"
+    return "ok"
+
+
+def _fetch_icon(
+    target: Path, icon_id: str, name: str = "", timeout: float = 10.0
+) -> str:
     """下载单个图标：返回 ok / missing（所有源都没有）/ error（网络等问题）。"""
     saw_missing = False
     saw_error = False
+    headers = {"User-Agent": _USER_AGENT}
     for url in _icon_urls(icon_id):
         for attempt in range(2):
             try:
-                request = urllib.request.Request(
-                    url,
-                    headers={"User-Agent": "Mozilla/5.0 (BetterMas log summary)"},
-                )
+                request = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     data = response.read(4 * 1024 * 1024)
-                is_png = data.startswith(b"\x89PNG")
-                is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-                if len(data) < 64 or not (is_png or is_webp):
+                status = _store_icon(target, data)
+                if status == "ok":
+                    return "ok"
+                if status == "missing":
                     saw_missing = True
                     break
-                if not is_png:
-                    # 图标汇总站提供 WebP，缓存仍统一保存为 PNG 以兼容后续读取
-                    try:
-                        from PIL import Image  # type: ignore
-
-                        with Image.open(io.BytesIO(data)) as image:
-                            buffer = io.BytesIO()
-                            image.convert("RGBA").save(buffer, format="PNG")
-                            data = buffer.getvalue()
-                    except Exception:
-                        saw_error = True
-                        break
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temp = target.with_suffix(
-                    target.suffix + f".{threading.get_ident()}.tmp"
-                )
-                temp.write_bytes(data)
-                os.replace(temp, target)
-                return "ok"
+                saw_error = True
+                break
             except urllib.error.HTTPError as exc:
                 if exc.code in (403, 404, 410):
                     saw_missing = True
@@ -181,6 +276,43 @@ def _fetch_icon(target: Path, icon_id: str, timeout: float = 10.0) -> str:
                 if _is_timeout_error(exc) and attempt == 0:
                     continue
                 break
+
+    if name:
+        bwiki_url, page_status = _bwiki_icon_url(name, timeout=timeout)
+        if page_status == "missing":
+            saw_missing = True
+        elif page_status == "error":
+            saw_error = True
+        elif bwiki_url:
+            headers = {"User-Agent": _USER_AGENT, "Referer": _BWIKI_REFERER}
+            for attempt in range(2):
+                try:
+                    request = urllib.request.Request(bwiki_url, headers=headers)
+                    with urllib.request.urlopen(request, timeout=timeout) as response:
+                        data = response.read(4 * 1024 * 1024)
+                    status = _store_icon(target, data)
+                    if status == "ok":
+                        return "ok"
+                    if status == "missing":
+                        saw_missing = True
+                        break
+                    saw_error = True
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (403, 404, 410):
+                        saw_missing = True
+                        break
+                    saw_error = True
+                    if exc.code >= 500 and attempt == 0:
+                        time.sleep(0.3)
+                        continue
+                    break
+                except Exception as exc:
+                    saw_error = True
+                    if _is_timeout_error(exc) and attempt == 0:
+                        continue
+                    break
+
     # 一个源明确没有、另一个源网络失败时按 error 处理，避免把可能存在的图标长期标成缺失
     return "missing" if saw_missing and not saw_error else "error"
 
@@ -208,7 +340,7 @@ def ensure_icon(
         return None
     if _is_recently_missing(data_dir, icon_id):
         return None
-    status = _fetch_icon(raw, icon_id, timeout=timeout)
+    status = _fetch_icon(raw, icon_id, name=name, timeout=timeout)
     if status == "ok":
         return raw
     if status == "missing":
@@ -258,7 +390,7 @@ def prefetch_icons(
     budget_seconds: float = _PREFETCH_BUDGET_SECONDS,
 ) -> int:
     """批量补齐缺失图标；首次下载失败（断网 / 被拦截）时立刻放弃，避免拖慢读取。"""
-    pending: list[tuple[Path, str]] = []
+    pending: list[tuple[Path, str, str]] = []
     seen: set[str] = set()
     for name in names:
         icon_id = icon_id_for(name)
@@ -273,7 +405,7 @@ def prefetch_icons(
             pass
         if _is_recently_missing(data_dir, icon_id):
             continue
-        pending.append((raw, icon_id))
+        pending.append((raw, icon_id, str(name).strip()))
     if not pending:
         return 0
 
@@ -282,12 +414,12 @@ def prefetch_icons(
     downloaded = 0
     lock = threading.Lock()
 
-    def _work(pair: tuple[Path, str]) -> None:
+    def _work(pair: tuple[Path, str, str]) -> None:
         nonlocal downloaded
-        raw, icon_id = pair
+        raw, icon_id, name = pair
         if _ABORT.is_set() or time.monotonic() > deadline:
             return
-        status = _fetch_icon(raw, icon_id, timeout=10.0)
+        status = _fetch_icon(raw, icon_id, name=name, timeout=10.0)
         with lock:
             if status == "ok":
                 downloaded += 1
