@@ -229,12 +229,16 @@
   "plugins.bettermas.config.settings.activity.weekday7": "日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "今後 7 日間の予定 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "今後 7 日間に開始・終了の予定はありません",
-  "plugins.bettermas.config.settings.activity.calendarHint": "既定では今後 7 日間を表示し、白い縦線が今日を示します。上部でゲームを切り替え、展開するとすべてのイベントを表示します。バーや日付の丸にカーソルを合わせると詳細な時刻と予定を確認できます。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "既定では今後 7 日間を表示し、黄色の縦線が今日を示します。上部でゲームを切り替え、展開するとすべてのイベントを表示します。バーにカーソルを合わせると詳細な時刻と予定を確認できます。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月",
   "plugins.bettermas.config.settings.activity.calendarColumn": "イベント",
   "plugins.bettermas.config.settings.activity.calendarAllGames": "すべて",
   "plugins.bettermas.config.settings.activity.calendarGameFilter": "ゲームで表示切替",
   "plugins.bettermas.config.settings.activity.calendarExpand": "すべてのイベントを表示",
   "plugins.bettermas.config.settings.activity.calendarCollapse": "1週間に折りたたむ",
-  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "今週はこのゲームのイベントがありません。展開すると今後のイベントを確認できます。"
+  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "今週はこのゲームのイベントがありません。展開すると今後のイベントを確認できます。",
+  "plugins.bettermas.config.settings.activity.calendarOpen": "開始",
+  "plugins.bettermas.config.settings.activity.calendarDeadline": "終了",
+  "plugins.bettermas.config.settings.activity.calendarDeadlineTbd": "終了未定",
+  "plugins.bettermas.config.settings.activity.calendarUntil": "〜"
 }

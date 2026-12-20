@@ -229,12 +229,16 @@
   "plugins.bettermas.config.settings.activity.weekday7": "Sun",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "Next 7 days · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "No starts or ends in the next 7 days",
-  "plugins.bettermas.config.settings.activity.calendarHint": "Shows the next 7 days by default, with a white vertical line marking today. Switch games above or expand to see all activities; hover a bar or date dot for full times and event details.",
+  "plugins.bettermas.config.settings.activity.calendarHint": "Shows the next 7 days by default, with a yellow vertical line marking today. Switch games above or expand to see all activities; hover a bar for full times and event details.",
   "plugins.bettermas.config.settings.activity.monthLabel": "{month}/{year}",
   "plugins.bettermas.config.settings.activity.calendarColumn": "Activity",
   "plugins.bettermas.config.settings.activity.calendarAllGames": "All",
   "plugins.bettermas.config.settings.activity.calendarGameFilter": "Filter by game",
   "plugins.bettermas.config.settings.activity.calendarExpand": "Show all activities",
   "plugins.bettermas.config.settings.activity.calendarCollapse": "Show one week",
-  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "No activities for this game this week. Expand to see upcoming activities."
+  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "No activities for this game this week. Expand to see upcoming activities.",
+  "plugins.bettermas.config.settings.activity.calendarOpen": "Opens",
+  "plugins.bettermas.config.settings.activity.calendarDeadline": "Ends",
+  "plugins.bettermas.config.settings.activity.calendarDeadlineTbd": "End TBD",
+  "plugins.bettermas.config.settings.activity.calendarUntil": "Until"
 }

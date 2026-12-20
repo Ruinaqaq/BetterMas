@@ -54,6 +54,7 @@ MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 48
 DEFAULT_INTERVAL_HOURS = 6
 MAX_ACTIVITY_NAME = 80
+MAX_ACTIVITY_COVER = 500
 MAX_SYNC_MESSAGE = 300
 
 _STATUS_ORDER = {"ending": 0, "ongoing": 0, "upcoming": 1, "ended": 2}
@@ -142,6 +143,16 @@ def activity_external_key(source: str, name: str, start_at: datetime | None) -> 
     return f"sra:{source}:{stamp}:{name}"[:120]
 
 
+def activity_cover(value: object) -> str:
+    """清洗活动头图地址：只保留 http/https 链接，非法或缺失时返回空串。"""
+    text = str(value or "").strip()
+    if not text or len(text) > MAX_ACTIVITY_COVER:
+        return ""
+    if not re.match(r"^https?://", text, flags=re.IGNORECASE):
+        return ""
+    return text
+
+
 def parse_sra_payload(
     payload: object, *, source: str, now: datetime
 ) -> list[dict[str, Any]]:
@@ -177,6 +188,7 @@ def parse_sra_payload(
                 "name": name[:MAX_ACTIVITY_NAME],
                 "startAt": iso(start_at) if start_at is not None else None,
                 "endAt": iso(end_at),
+                "cover": activity_cover(entry.get("cover")),
             }
         )
     return out
@@ -249,6 +261,7 @@ def _normalize_activity(raw: object) -> dict[str, Any] | None:
         "name": name[:MAX_ACTIVITY_NAME],
         "startAt": iso(start_at) if start_at is not None else None,
         "endAt": iso(end_at),
+        "cover": activity_cover(raw.get("cover")),
     }
 
 
@@ -391,6 +404,7 @@ async def sync_activities(
             old_entry.get("endAt") != entry["endAt"]
             or old_entry.get("startAt") != entry["startAt"]
             or old_entry.get("name") != entry["name"]
+            or old_entry.get("cover", "") != entry.get("cover", "")
         ):
             updated += 1
         kept[key] = entry
@@ -595,6 +609,7 @@ __all__ = [
     "STORE_FILENAME",
     "TIMELINE_DAYS",
     "UTC8",
+    "activity_cover",
     "activity_external_key",
     "build_view",
     "clamp_interval_hours",

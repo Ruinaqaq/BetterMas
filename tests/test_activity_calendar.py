@@ -83,6 +83,7 @@ def test_parse_sra_payload_filters_stale_and_parses_beijing_time(activity_calend
                 "name": "  「砺行修远」  ",
                 "startTime": "2026-11-02T04:00:00",
                 "endTime": "2027-01-25T03:59:59",
+                "cover": " https://example.com/cover.jpg ",
             },
             {
                 "name": "已结束很久",
@@ -110,6 +111,9 @@ def test_parse_sra_payload_filters_stale_and_parses_beijing_time(activity_calend
     assert entry["startAt"] == "2026-11-02T04:00:00+08:00"
     assert entry["endAt"] == "2027-01-25T03:59:59+08:00"
     assert entry["externalKey"] == "sra:ys:20261102:「砺行修远」"
+    assert entry["cover"] == "https://example.com/cover.jpg"
+    assert ac.activity_cover("javascript:alert(1)") == ""
+    assert ac.activity_cover("ftp://example.com/a.png") == ""
     # 刚好 24 小时内结束的活动仍保留
     edge = {
         "activities": [

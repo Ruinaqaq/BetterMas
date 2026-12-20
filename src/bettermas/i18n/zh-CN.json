@@ -229,12 +229,16 @@
   "plugins.bettermas.config.settings.activity.weekday7": "周日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "未来 7 天节点 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "未来 7 天没有开始或结束节点",
-  "plugins.bettermas.config.settings.activity.calendarHint": "默认显示未来 7 天，白色竖线标出今天；顶部可按游戏切换查看，展开后显示全部活动；悬停色条或日期圆点可查看完整时间与节点明细。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "默认显示未来 7 天，黄色竖线标出今天；顶部可按游戏切换查看，展开后显示全部活动；悬停活动条可查看完整时间与节点明细。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月",
   "plugins.bettermas.config.settings.activity.calendarColumn": "活动",
   "plugins.bettermas.config.settings.activity.calendarAllGames": "全部",
   "plugins.bettermas.config.settings.activity.calendarGameFilter": "按游戏查看",
   "plugins.bettermas.config.settings.activity.calendarExpand": "展开完整活动",
   "plugins.bettermas.config.settings.activity.calendarCollapse": "收起为一周",
-  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "本周没有该游戏的活动，展开可查看后续活动。"
+  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "本周没有该游戏的活动，展开可查看后续活动。",
+  "plugins.bettermas.config.settings.activity.calendarOpen": "开放",
+  "plugins.bettermas.config.settings.activity.calendarDeadline": "截止",
+  "plugins.bettermas.config.settings.activity.calendarDeadlineTbd": "截止待定",
+  "plugins.bettermas.config.settings.activity.calendarUntil": "至"
 }
