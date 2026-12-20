@@ -160,7 +160,7 @@
   "plugins.bettermas.config.settings.log.neverScanned": "未読み取り",
   "plugins.bettermas.config.settings.log.materials": "材料集計",
   "plugins.bettermas.config.settings.log.materialsEmpty": "まだ材料が収集されていません。「ログを読み取る」をクリックして開始してください。",
-    "plugins.bettermas.config.settings.log.groupMeta": "{materials} 種の素材 · 合計 {qty}",
+  "plugins.bettermas.config.settings.log.groupMeta": "{materials} 種の素材 · 合計 {qty}",
   "plugins.bettermas.config.settings.log.sources": "ログ元",
   "plugins.bettermas.config.settings.log.sourceFiles": "{files} 件のログ · {entries} 件の記録",
   "plugins.bettermas.config.settings.log.sourceNoFiles": "ログが見つかりません",
@@ -178,53 +178,57 @@
   "plugins.bettermas.config.settings.log.notifyNone": "送信できる材料がまだありません",
   "plugins.bettermas.config.settings.log.notifyNoChannel": "AUTO-MAS の通知チャネルが未設定または無効です",
   "plugins.bettermas.config.settings.log.notifyFailed": "集計画像の送信に失敗しました",
-  "plugins.bettermas.config.settings.activity.title": "イベントカレンダー",
-  "plugins.bettermas.config.settings.activity.help": "SRA のイベント情報から各ゲームのイベント開始・終了時刻を自動同期し、期限台帳と今後 7 日間のタイムラインにまとめます。終了が近いイベントが先頭に表示されます。有効にすると設定した間隔でバックグラウンド同期し、「今すぐ同期」から手動実行もできます。",
-  "plugins.bettermas.config.settings.activity.loading": "イベントカレンダーを読み込み中…",
-  "plugins.bettermas.config.settings.activity.loadFailed": "イベントカレンダーの読み込みに失敗しました",
-  "plugins.bettermas.config.settings.activity.autoSync": "イベント終了時刻を自動同期",
-  "plugins.bettermas.config.settings.activity.autoSyncDesc": "有効にすると下の間隔で選択したゲームのイベント日程をバックグラウンドで取得し、終了が近いイベントを先頭に表示します。",
-  "plugins.bettermas.config.settings.activity.games": "同期するゲーム",
-  "plugins.bettermas.config.settings.activity.gamesDesc": "イベントを同期するゲームを選択します（複数可）。選択を外したゲームは台帳とタイムラインに表示されません。",
-  "plugins.bettermas.config.settings.activity.gamesPlaceholder": "ゲームを選択",
-  "plugins.bettermas.config.settings.activity.interval": "イベント同期間隔",
-  "plugins.bettermas.config.settings.activity.intervalDesc": "バックグラウンド同期の間隔（1～48 時間）。",
-  "plugins.bettermas.config.settings.activity.hours": "時間",
-  "plugins.bettermas.config.settings.activity.status": "イベント同期状態",
-  "plugins.bettermas.config.settings.activity.statusDesc": "直近の同期時刻・結果・詳細。",
-  "plugins.bettermas.config.settings.activity.neverSynced": "未同期",
-  "plugins.bettermas.config.settings.activity.statusEmpty": "まだ同期していません。「今すぐ同期」をクリックしてイベント日程を取得してください。",
-  "plugins.bettermas.config.settings.activity.syncOk": "同期成功",
-  "plugins.bettermas.config.settings.activity.syncError": "同期エラー",
-  "plugins.bettermas.config.settings.activity.lastSyncAt": "最終同期 {time}",
-  "plugins.bettermas.config.settings.activity.syncNow": "今すぐ同期",
-  "plugins.bettermas.config.settings.activity.syncing": "同期中…",
-  "plugins.bettermas.config.settings.activity.syncDone": "イベント同期が完了しました",
-  "plugins.bettermas.config.settings.activity.syncFailed": "イベント同期に失敗しました",
-  "plugins.bettermas.config.settings.activity.chooseGamesFirst": "先に同期するゲームを選択してください",
-  "plugins.bettermas.config.settings.activity.ledgerTitle": "期限台帳",
-  "plugins.bettermas.config.settings.activity.ledgerMeta": "全 {total} 件 · 開催中 {ongoing} · 終了間近 {ending} · 開催前 {upcoming}",
-  "plugins.bettermas.config.settings.activity.ledgerEmpty": "イベントデータがありません。自動同期を有効にするか「今すぐ同期」をクリックしてください。",
-  "plugins.bettermas.config.settings.activity.startsAt": "開始 {time}",
-  "plugins.bettermas.config.settings.activity.daysLeft": "残り {days} 日",
-  "plugins.bettermas.config.settings.activity.ended": "終了",
-  "plugins.bettermas.config.settings.activity.statusEnding": "終了間近",
-  "plugins.bettermas.config.settings.activity.statusOngoing": "開催中",
-  "plugins.bettermas.config.settings.activity.statusUpcoming": "開催前",
-  "plugins.bettermas.config.settings.activity.statusEnded": "終了",
-  "plugins.bettermas.config.settings.activity.timelineTitle": "今後 7 日間のタイムライン",
-  "plugins.bettermas.config.settings.activity.timelineMeta": "{range} · 全 {total} 件",
-  "plugins.bettermas.config.settings.activity.timelineEmpty": "タイムラインデータがありません",
-  "plugins.bettermas.config.settings.activity.today": "今日",
-  "plugins.bettermas.config.settings.activity.tomorrow": "明日",
-  "plugins.bettermas.config.settings.activity.noEvents": "開始・終了なし",
-  "plugins.bettermas.config.settings.activity.eventStart": "開始",
-  "plugins.bettermas.config.settings.activity.eventEnd": "終了",
-  "plugins.bettermas.config.settings.activity.weekday1": "月",
-  "plugins.bettermas.config.settings.activity.weekday2": "火",
-  "plugins.bettermas.config.settings.activity.weekday3": "水",
-  "plugins.bettermas.config.settings.activity.weekday4": "木",
-  "plugins.bettermas.config.settings.activity.weekday5": "金",
-  "plugins.bettermas.config.settings.activity.weekday6": "土",
-  "plugins.bettermas.config.settings.activity.weekday7": "日"
+  "plugins.bettermas.config.settings.activity.title": "イベントカレンダー",
+  "plugins.bettermas.config.settings.activity.help": "SRA のイベントソースから各ゲームのイベント開始・終了時刻を同期し、期限台帳と今後 7 日間のタイムラインを 1 つの活動カレンダーにまとめます。イベントは開始・終了日時に応じて日付軸に並び、今後 7 日間の開始・終了予定は日付目盛りに表示され詳細も一覧できます。有効にすると設定した間隔でバックグラウンド同期し、「今すぐ同期」も利用できます。",
+  "plugins.bettermas.config.settings.activity.loading": "イベントカレンダーを読み込み中…",
+  "plugins.bettermas.config.settings.activity.loadFailed": "イベントカレンダーの読み込みに失敗しました",
+  "plugins.bettermas.config.settings.activity.autoSync": "イベント終了時刻を自動同期",
+  "plugins.bettermas.config.settings.activity.autoSyncDesc": "有効にすると下の間隔で選択ゲームのイベント時間をバックグラウンド取得し、活動カレンダーを更新します。終了が近いイベントには金色の星印が付きます。",
+  "plugins.bettermas.config.settings.activity.games": "同期するゲーム",
+  "plugins.bettermas.config.settings.activity.gamesDesc": "イベントを同期するゲームを選択します（複数可）。選択を外したゲームは活動カレンダーに表示されません。",
+  "plugins.bettermas.config.settings.activity.gamesPlaceholder": "ゲームを選択",
+  "plugins.bettermas.config.settings.activity.interval": "イベント同期間隔",
+  "plugins.bettermas.config.settings.activity.intervalDesc": "バックグラウンド同期の間隔（1～48 時間）。",
+  "plugins.bettermas.config.settings.activity.hours": "時間",
+  "plugins.bettermas.config.settings.activity.status": "イベント同期状態",
+  "plugins.bettermas.config.settings.activity.statusDesc": "直近の同期時刻・結果・詳細。",
+  "plugins.bettermas.config.settings.activity.neverSynced": "未同期",
+  "plugins.bettermas.config.settings.activity.statusEmpty": "まだ同期していません。「今すぐ同期」をクリックしてイベント日程を取得してください。",
+  "plugins.bettermas.config.settings.activity.syncOk": "同期成功",
+  "plugins.bettermas.config.settings.activity.syncError": "同期エラー",
+  "plugins.bettermas.config.settings.activity.lastSyncAt": "最終同期 {time}",
+  "plugins.bettermas.config.settings.activity.syncNow": "今すぐ同期",
+  "plugins.bettermas.config.settings.activity.syncing": "同期中…",
+  "plugins.bettermas.config.settings.activity.syncDone": "イベント同期が完了しました",
+  "plugins.bettermas.config.settings.activity.syncFailed": "イベント同期に失敗しました",
+  "plugins.bettermas.config.settings.activity.chooseGamesFirst": "先に同期するゲームを選択してください",
+  "plugins.bettermas.config.settings.activity.ledgerTitle": "活動カレンダー概要",
+  "plugins.bettermas.config.settings.activity.ledgerMeta": "全 {total} 件 · 開催中 {ongoing} · 終了間近 {ending} · 開催前 {upcoming}",
+  "plugins.bettermas.config.settings.activity.ledgerEmpty": "イベントデータがまだありません。自動同期を有効にするか「今すぐ同期」を押してください。",
+  "plugins.bettermas.config.settings.activity.startsAt": "開始 {time}",
+  "plugins.bettermas.config.settings.activity.daysLeft": "残り {days} 日",
+  "plugins.bettermas.config.settings.activity.ended": "終了",
+  "plugins.bettermas.config.settings.activity.statusEnding": "終了間近",
+  "plugins.bettermas.config.settings.activity.statusOngoing": "開催中",
+  "plugins.bettermas.config.settings.activity.statusUpcoming": "開催前",
+  "plugins.bettermas.config.settings.activity.statusEnded": "終了",
+  "plugins.bettermas.config.settings.activity.timelineTitle": "今後 7 日間のタイムライン",
+  "plugins.bettermas.config.settings.activity.timelineMeta": "{range} · 全 {total} 件",
+  "plugins.bettermas.config.settings.activity.timelineEmpty": "タイムラインデータがありません",
+  "plugins.bettermas.config.settings.activity.today": "今日",
+  "plugins.bettermas.config.settings.activity.tomorrow": "明日",
+  "plugins.bettermas.config.settings.activity.noEvents": "開始・終了なし",
+  "plugins.bettermas.config.settings.activity.eventStart": "開始",
+  "plugins.bettermas.config.settings.activity.eventEnd": "終了",
+  "plugins.bettermas.config.settings.activity.weekday1": "月",
+  "plugins.bettermas.config.settings.activity.weekday2": "火",
+  "plugins.bettermas.config.settings.activity.weekday3": "水",
+  "plugins.bettermas.config.settings.activity.weekday4": "木",
+  "plugins.bettermas.config.settings.activity.weekday5": "金",
+  "plugins.bettermas.config.settings.activity.weekday6": "土",
+  "plugins.bettermas.config.settings.activity.weekday7": "日",
+  "plugins.bettermas.config.settings.activity.calendarTimeline": "今後 7 日間の予定 · {total}",
+  "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "今後 7 日間に開始・終了の予定はありません",
+  "plugins.bettermas.config.settings.activity.calendarHint": "色付きバーは開始・終了日時に応じて日付軸に配置されます。金色の丸が今日、✦ の星印が終了間近のイベントです。バーや日付の丸にカーソルを合わせると、詳細な時刻と予定を確認できます。",
+  "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月"
 }

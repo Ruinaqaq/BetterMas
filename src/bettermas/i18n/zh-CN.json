@@ -160,7 +160,7 @@
   "plugins.bettermas.config.settings.log.neverScanned": "尚未读取",
   "plugins.bettermas.config.settings.log.materials": "材料汇总",
   "plugins.bettermas.config.settings.log.materialsEmpty": "还没有收集到材料，点「读取日志」开始汇总。",
-    "plugins.bettermas.config.settings.log.groupMeta": "{materials} 种材料 · 共 {qty}",
+  "plugins.bettermas.config.settings.log.groupMeta": "{materials} 种材料 · 共 {qty}",
   "plugins.bettermas.config.settings.log.sources": "日志来源",
   "plugins.bettermas.config.settings.log.sourceFiles": "{files} 个日志 · {entries} 条记录",
   "plugins.bettermas.config.settings.log.sourceNoFiles": "未找到日志",
@@ -178,53 +178,57 @@
   "plugins.bettermas.config.settings.log.notifyNone": "还没有可发送的材料",
   "plugins.bettermas.config.settings.log.notifyNoChannel": "未配置或未启用 AUTO-MAS 通知渠道",
   "plugins.bettermas.config.settings.log.notifyFailed": "发送汇总图失败",
-  "plugins.bettermas.config.settings.activity.title": "活动日历",
-  "plugins.bettermas.config.settings.activity.help": "自动从 SRA 活动源同步各游戏的活动开始与结束时间，汇总成时效台账和未来 7 天时间线，临近结束的活动排在最前。开启后按设定间隔在后台自动同步，也可以手动点「立即同步」。",
-  "plugins.bettermas.config.settings.activity.loading": "正在读取活动日历…",
-  "plugins.bettermas.config.settings.activity.loadFailed": "读取活动日历失败",
-  "plugins.bettermas.config.settings.activity.autoSync": "自动同步活动结束时间",
-  "plugins.bettermas.config.settings.activity.autoSyncDesc": "开启后按下方间隔在后台自动抓取已选游戏的活动时间，临近结束的活动会优先排在台账最前。",
-  "plugins.bettermas.config.settings.activity.games": "同步活动的游戏",
-  "plugins.bettermas.config.settings.activity.gamesDesc": "选择需要同步活动的游戏，可多选；取消勾选的游戏不会出现在台账和时间线里。",
-  "plugins.bettermas.config.settings.activity.gamesPlaceholder": "请选择游戏",
-  "plugins.bettermas.config.settings.activity.interval": "活动同步间隔",
-  "plugins.bettermas.config.settings.activity.intervalDesc": "后台两次自动同步之间的间隔（1–48 小时）。",
-  "plugins.bettermas.config.settings.activity.hours": "小时",
-  "plugins.bettermas.config.settings.activity.status": "活动同步状态",
-  "plugins.bettermas.config.settings.activity.statusDesc": "最近一次同步的时间、结果与明细。",
-  "plugins.bettermas.config.settings.activity.neverSynced": "尚未同步",
-  "plugins.bettermas.config.settings.activity.statusEmpty": "还没有同步过，点「立即同步」获取活动时间。",
-  "plugins.bettermas.config.settings.activity.syncOk": "同步成功",
-  "plugins.bettermas.config.settings.activity.syncError": "同步异常",
-  "plugins.bettermas.config.settings.activity.lastSyncAt": "最近同步 {time}",
-  "plugins.bettermas.config.settings.activity.syncNow": "立即同步",
-  "plugins.bettermas.config.settings.activity.syncing": "正在同步…",
-  "plugins.bettermas.config.settings.activity.syncDone": "活动同步完成",
-  "plugins.bettermas.config.settings.activity.syncFailed": "活动同步失败",
-  "plugins.bettermas.config.settings.activity.chooseGamesFirst": "请先选择要同步的游戏",
-  "plugins.bettermas.config.settings.activity.ledgerTitle": "时效台账",
-  "plugins.bettermas.config.settings.activity.ledgerMeta": "共 {total} 个 · 进行中 {ongoing} · 即将结束 {ending} · 未开始 {upcoming}",
-  "plugins.bettermas.config.settings.activity.ledgerEmpty": "还没有活动数据，开启自动同步或点「立即同步」。",
-  "plugins.bettermas.config.settings.activity.startsAt": "开始 {time}",
-  "plugins.bettermas.config.settings.activity.daysLeft": "剩 {days} 天",
-  "plugins.bettermas.config.settings.activity.ended": "已结束",
-  "plugins.bettermas.config.settings.activity.statusEnding": "即将结束",
-  "plugins.bettermas.config.settings.activity.statusOngoing": "进行中",
-  "plugins.bettermas.config.settings.activity.statusUpcoming": "未开始",
-  "plugins.bettermas.config.settings.activity.statusEnded": "已结束",
-  "plugins.bettermas.config.settings.activity.timelineTitle": "未来 7 天时间线",
-  "plugins.bettermas.config.settings.activity.timelineMeta": "{range} · 共 {total} 个节点",
-  "plugins.bettermas.config.settings.activity.timelineEmpty": "暂无时间线数据",
-  "plugins.bettermas.config.settings.activity.today": "今天",
-  "plugins.bettermas.config.settings.activity.tomorrow": "明天",
-  "plugins.bettermas.config.settings.activity.noEvents": "无开始或结束",
-  "plugins.bettermas.config.settings.activity.eventStart": "开始",
-  "plugins.bettermas.config.settings.activity.eventEnd": "结束",
-  "plugins.bettermas.config.settings.activity.weekday1": "周一",
-  "plugins.bettermas.config.settings.activity.weekday2": "周二",
-  "plugins.bettermas.config.settings.activity.weekday3": "周三",
-  "plugins.bettermas.config.settings.activity.weekday4": "周四",
-  "plugins.bettermas.config.settings.activity.weekday5": "周五",
-  "plugins.bettermas.config.settings.activity.weekday6": "周六",
-  "plugins.bettermas.config.settings.activity.weekday7": "周日"
+  "plugins.bettermas.config.settings.activity.title": "活动日历",
+  "plugins.bettermas.config.settings.activity.help": "自动从 SRA 活动源同步各游戏的活动开始与结束时间，把时效台账与未来 7 天时间线聚合成一份活动日历：活动按起止日期排在日期轴上，未来 7 天的开始 / 结束节点标在日期标尺上并列出明细。开启后按设定间隔在后台自动同步，也可以手动点「立即同步」。",
+  "plugins.bettermas.config.settings.activity.loading": "正在读取活动日历…",
+  "plugins.bettermas.config.settings.activity.loadFailed": "读取活动日历失败",
+  "plugins.bettermas.config.settings.activity.autoSync": "自动同步活动结束时间",
+  "plugins.bettermas.config.settings.activity.autoSyncDesc": "开启后按下方间隔在后台自动抓取已选游戏的活动时间，并刷新活动日历；临近结束的活动会带上金色星标高亮显示。",
+  "plugins.bettermas.config.settings.activity.games": "同步活动的游戏",
+  "plugins.bettermas.config.settings.activity.gamesDesc": "选择需要同步活动的游戏，可多选；取消勾选的游戏不会出现在活动日历里。",
+  "plugins.bettermas.config.settings.activity.gamesPlaceholder": "请选择游戏",
+  "plugins.bettermas.config.settings.activity.interval": "活动同步间隔",
+  "plugins.bettermas.config.settings.activity.intervalDesc": "后台两次自动同步之间的间隔（1–48 小时）。",
+  "plugins.bettermas.config.settings.activity.hours": "小时",
+  "plugins.bettermas.config.settings.activity.status": "活动同步状态",
+  "plugins.bettermas.config.settings.activity.statusDesc": "最近一次同步的时间、结果与明细。",
+  "plugins.bettermas.config.settings.activity.neverSynced": "尚未同步",
+  "plugins.bettermas.config.settings.activity.statusEmpty": "还没有同步过，点「立即同步」获取活动时间。",
+  "plugins.bettermas.config.settings.activity.syncOk": "同步成功",
+  "plugins.bettermas.config.settings.activity.syncError": "同步异常",
+  "plugins.bettermas.config.settings.activity.lastSyncAt": "最近同步 {time}",
+  "plugins.bettermas.config.settings.activity.syncNow": "立即同步",
+  "plugins.bettermas.config.settings.activity.syncing": "正在同步…",
+  "plugins.bettermas.config.settings.activity.syncDone": "活动同步完成",
+  "plugins.bettermas.config.settings.activity.syncFailed": "活动同步失败",
+  "plugins.bettermas.config.settings.activity.chooseGamesFirst": "请先选择要同步的游戏",
+  "plugins.bettermas.config.settings.activity.ledgerTitle": "活动日历总览",
+  "plugins.bettermas.config.settings.activity.ledgerMeta": "共 {total} 个 · 进行中 {ongoing} · 即将结束 {ending} · 未开始 {upcoming}",
+  "plugins.bettermas.config.settings.activity.ledgerEmpty": "还没有活动数据，开启自动同步或点「立即同步」。",
+  "plugins.bettermas.config.settings.activity.startsAt": "开始 {time}",
+  "plugins.bettermas.config.settings.activity.daysLeft": "剩 {days} 天",
+  "plugins.bettermas.config.settings.activity.ended": "已结束",
+  "plugins.bettermas.config.settings.activity.statusEnding": "即将结束",
+  "plugins.bettermas.config.settings.activity.statusOngoing": "进行中",
+  "plugins.bettermas.config.settings.activity.statusUpcoming": "未开始",
+  "plugins.bettermas.config.settings.activity.statusEnded": "已结束",
+  "plugins.bettermas.config.settings.activity.timelineTitle": "未来 7 天时间线",
+  "plugins.bettermas.config.settings.activity.timelineMeta": "{range} · 共 {total} 个节点",
+  "plugins.bettermas.config.settings.activity.timelineEmpty": "暂无时间线数据",
+  "plugins.bettermas.config.settings.activity.today": "今天",
+  "plugins.bettermas.config.settings.activity.tomorrow": "明天",
+  "plugins.bettermas.config.settings.activity.noEvents": "无开始或结束",
+  "plugins.bettermas.config.settings.activity.eventStart": "开始",
+  "plugins.bettermas.config.settings.activity.eventEnd": "结束",
+  "plugins.bettermas.config.settings.activity.weekday1": "周一",
+  "plugins.bettermas.config.settings.activity.weekday2": "周二",
+  "plugins.bettermas.config.settings.activity.weekday3": "周三",
+  "plugins.bettermas.config.settings.activity.weekday4": "周四",
+  "plugins.bettermas.config.settings.activity.weekday5": "周五",
+  "plugins.bettermas.config.settings.activity.weekday6": "周六",
+  "plugins.bettermas.config.settings.activity.weekday7": "周日",
+  "plugins.bettermas.config.settings.activity.calendarTimeline": "未来 7 天节点 · {total}",
+  "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "未来 7 天没有开始或结束节点",
+  "plugins.bettermas.config.settings.activity.calendarHint": "色条按起止日期排在日期轴上：金色圆点是今天，✦ 星标表示即将结束；悬停色条或日期圆点可查看完整时间与节点明细。",
+  "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月"
 }
