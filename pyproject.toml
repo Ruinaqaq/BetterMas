@@ -31,4 +31,4 @@ where = ["src"]
 include = ["bettermas", "bettermas.*"]
 
 [tool.setuptools.package-data]
-bettermas = ["ui/*", "ui/assets/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png", "item_icons.json"]
+bettermas = ["ui/*", "ui/assets/*", "ui/assets/activity/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png", "item_icons.json"]

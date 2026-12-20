@@ -1156,6 +1156,22 @@
     min-width: 0;
   }
 
+  .bettermas-cal-toolbar-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px 8px;
+    margin-left: auto;
+  }
+
+  .bettermas-cal-more {
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
+    font-size: 11px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
   .bettermas-cal-range-title {
     color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
     font-size: 14px;

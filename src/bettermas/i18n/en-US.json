@@ -235,6 +235,8 @@
   "plugins.bettermas.config.settings.activity.calendarAllGames": "All",
   "plugins.bettermas.config.settings.activity.calendarGameFilter": "Filter by game",
   "plugins.bettermas.config.settings.activity.calendarExpand": "Show all activities",
+  "plugins.bettermas.config.settings.activity.calendarExpandAll": "Show all {total} activities",
+  "plugins.bettermas.config.settings.activity.calendarLater": "{count} more upcoming",
   "plugins.bettermas.config.settings.activity.calendarCollapse": "Show one week",
   "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "No activities for this game this week. Expand to see upcoming activities.",
   "plugins.bettermas.config.settings.activity.calendarOpen": "Opens",

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import math
 import os
@@ -76,6 +77,39 @@ _PRTS_IMAGE = re.compile(r'src="(https://media\.prts\.wiki/[^"]+)"')
 _PRTS_THUMB_WIDTH = re.compile(r"/\d+px-")
 _PRTS_TAG = re.compile(r"<[^>]+>")
 _PRTS_START = re.compile(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})")
+
+#: 原神 SRA 缺配图的活动用官方活动公告横幅补齐
+MIHOYO_ANN_LIST_URL = (
+    "https://hk4e-api.mihoyo.com/common/hk4e_cn/announcement/api/getAnnList"
+    "?game=hk4e&game_biz=hk4e_cn&lang=zh-cn&bundle_id=hk4e_cn"
+    "&platform=pc&region=cn_gf01&level=55&uid=100000000"
+)
+MIHOYO_HEADERS = {"Accept": "application/json", "User-Agent": "AutoMas-BetterMas-ActivityCalendar"}
+
+#: 星穹铁道 SRA 缺配图的活动用 Biligame 活动一览补齐
+BILIGAME_SR_ACTIVITY_URL = "https://wiki.biligame.com/sr/%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88"
+BILIGAME_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://wiki.biligame.com/sr/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
+_HTML_IMG = re.compile(r"<img\b[^>]*>", re.I)
+_HTML_ATTR_ALT = re.compile(r'\balt="([^"]*)"', re.I)
+_HTML_ATTR_SRC = re.compile(r'\bsrc="([^"]+)"', re.I)
+_HTML_THUMB_SUFFIX = re.compile(r"/\d+px-[^/]+$")
+
+#: 没有稳定动态图源的常驻玩法 / 尚未发布公告的活动，使用随插件打包的活动图
+STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
+    ("ys", "幻想真境剧诗", "ys-theater.jpg"),
+    ("ys", "深境螺旋", "ys-abyss.jpg"),
+    ("ys", "风之歌与花之名", "ys-windsong.jpg"),
+    ("sr", "混沌回忆", "sr-moc.jpg"),
+)
+STATIC_ACTIVITY_COVER_DIR = Path("ui") / "assets" / "activity"
 
 _STATUS_ORDER = {"ending": 0, "ongoing": 0, "upcoming": 1, "ended": 2}
 _SYNC_FETCH_TIMEOUT = SRA_TIMEOUT_SECONDS
@@ -176,14 +210,17 @@ def activity_cover(value: object) -> str:
 def parse_sra_payload(
     payload: object, *, source: str, now: datetime
 ) -> list[dict[str, Any]]:
-    """解析 SRA 活动列表：丢弃结束超过 24 小时的活动，其余换算成台账条目。"""
+    """解析 SRA 活动列表：丢弃结束超过 24 小时的活动，其余换算成台账条目。
+
+    SRA 的版本封面只是整期版本宣传图，不是单个活动的配图；缺图活动先留空，
+    由同步阶段按游戏从官方公告 / 维基 / 随插件打包的活动图里补齐。
+    """
     if not isinstance(payload, dict):
         return []
     items = payload.get("activities")
     if not isinstance(items, list):
         return []
     horizon = to_tz(now) - timedelta(hours=ACTIVITY_STALE_HOURS)
-    version_cover = activity_cover(payload.get("cover"))
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in items:
@@ -203,7 +240,6 @@ def parse_sra_payload(
             continue
         seen.add(key)
         own_cover = activity_cover(entry.get("cover"))
-        cover = own_cover or version_cover
         out.append(
             {
                 "externalKey": key,
@@ -211,8 +247,8 @@ def parse_sra_payload(
                 "name": name[:MAX_ACTIVITY_NAME],
                 "startAt": iso(start_at) if start_at is not None else None,
                 "endAt": iso(end_at),
-                "cover": cover,
-                "coverFallback": bool(cover and not own_cover),
+                "cover": own_cover,
+                "coverFallback": False,
             }
         )
     return out
@@ -328,6 +364,8 @@ def cache_cover_sync(
     }
     if "hdslb.com" in link or "bilibili.com" in link:
         headers["Referer"] = "https://www.bilibili.com/"
+    elif "biligame.com" in link:
+        headers["Referer"] = "https://wiki.biligame.com/"
     try:
         request = urllib.request.Request(link, headers=headers)
         with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
@@ -454,6 +492,183 @@ def _match_prts_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> st
 
 async def fetch_prts_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_prts_covers_sync)
+
+
+def fetch_mihoyo_ann_covers_sync() -> dict[str, str]:
+    """从原神官方公告接口抓取活动公告横幅，返回 归一化标题 -> 横幅地址。"""
+    try:
+        request = urllib.request.Request(MIHOYO_ANN_LIST_URL, headers=MIHOYO_HEADERS)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            raw = response.read(4 * 1024 * 1024)
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {}
+    data = payload.get("data") if isinstance(payload, Mapping) else None
+    groups = data.get("list") if isinstance(data, Mapping) else None
+    if not isinstance(groups, list):
+        return {}
+    covers: dict[str, str] = {}
+    for group in groups:
+        if not isinstance(group, Mapping):
+            continue
+        entries = group.get("list")
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if not isinstance(item, Mapping):
+                continue
+            title_key = _title_key(item.get("title"))
+            cover = activity_cover(item.get("banner"))
+            if title_key and cover:
+                covers.setdefault(title_key, cover)
+    return covers
+
+
+def _match_title_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> str:
+    """把活动名与公告标题做宽松匹配：完整标题优先，其次匹配书名号/引号里的活动名。"""
+    if not covers:
+        return ""
+    name = str(entry.get("name") or "")
+    full_key = _title_key(name)
+    if full_key and full_key in covers:
+        return covers[full_key]
+    candidates: list[str] = []
+    for segment in re.findall(r"[「『《\"“]([^」』》\"”]+)[」』》\"”]", name):
+        key = _title_key(segment)
+        if key and key != full_key:
+            candidates.append(key)
+    if full_key:
+        candidates.append(full_key)
+    for key in sorted(set(candidates), key=len, reverse=True):
+        if len(key) < 2:
+            continue
+        if key in covers:
+            return covers[key]
+        if len(key) < 3:
+            continue
+        for title_key, cover in covers.items():
+            if key in title_key or (len(title_key) >= 3 and title_key in key):
+                return cover
+    return ""
+
+
+async def fetch_mihoyo_ann_covers() -> dict[str, str]:
+    return await asyncio.to_thread(fetch_mihoyo_ann_covers_sync)
+
+
+def fetch_biligame_sr_covers_sync() -> dict[str, str]:
+    """从 Biligame 星穹铁道活动一览抓取活动配图，返回 归一化活动名 -> 图片地址。"""
+    try:
+        request = urllib.request.Request(
+            BILIGAME_SR_ACTIVITY_URL, headers=BILIGAME_HEADERS
+        )
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            page = response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {}
+    covers: dict[str, str] = {}
+    for tag in _HTML_IMG.findall(page):
+        alt_match = _HTML_ATTR_ALT.search(tag)
+        src_match = _HTML_ATTR_SRC.search(tag)
+        if alt_match is None or src_match is None:
+            continue
+        src = html.unescape(src_match.group(1))
+        if "patchwiki.biligame.com" not in src:
+            continue
+        # 去掉 MediaWiki 缩略图前缀，拿到原图地址（活动图通常 690px 宽，足够时间轴使用）。
+        original = src.replace("/thumb/", "/", 1)
+        original = _HTML_THUMB_SUFFIX.sub("", original)
+        cover = activity_cover(original)
+        name_key = _title_key(html.unescape(alt_match.group(1)))
+        if name_key and cover:
+            covers.setdefault(name_key, cover)
+    return covers
+
+
+def _match_activity_name_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> str:
+    if not covers:
+        return ""
+    name_key = _title_key(entry.get("name"))
+    if not name_key:
+        return ""
+    if name_key in covers:
+        return covers[name_key]
+    for candidate, cover in covers.items():
+        if len(name_key) < 3 or len(candidate) < 3:
+            continue
+        if candidate in name_key or name_key in candidate:
+            return cover
+    return ""
+
+
+async def fetch_biligame_sr_covers() -> dict[str, str]:
+    return await asyncio.to_thread(fetch_biligame_sr_covers_sync)
+
+
+def _match_static_cover(entry: Mapping[str, Any]) -> str:
+    code = str(entry.get("game") or "")
+    name_key = _title_key(entry.get("name"))
+    if not code or not name_key:
+        return ""
+    for game, keyword, asset in STATIC_ACTIVITY_COVERS:
+        if code == game and _title_key(keyword) in name_key:
+            return asset
+    return ""
+
+
+def static_cover_asset_path(asset: object) -> Path | None:
+    text = str(asset or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.(?:jpg|png|webp)", text):
+        return None
+    return Path(__file__).resolve().parent / STATIC_ACTIVITY_COVER_DIR / text
+
+
+def cache_static_cover_sync(
+    asset: object, cache_dir: str | os.PathLike[str] | None
+) -> str:
+    """把随插件打包的活动图复制进本地头图缓存，返回安全文件名；失败返回空串。"""
+    if cache_dir is None:
+        return ""
+    path = static_cover_asset_path(asset)
+    if path is None or not path.is_file():
+        return ""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return ""
+    if not raw or len(raw) > MAX_COVER_BYTES:
+        return ""
+    sniffed = _sniff_image(raw)
+    if sniffed is None:
+        return ""
+    filename = f"{_cover_url_key(f'bettermas-static:{path.name}')}.{sniffed[0]}"
+    target = Path(cache_dir) / filename
+    try:
+        if target.is_file() and target.stat().st_size == len(raw):
+            return filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".cover.", suffix=".tmp", dir=str(target.parent)
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+            os.replace(temp_name, target)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        return ""
+    return filename
+
+
+async def cache_static_cover(
+    asset: object, cache_dir: str | os.PathLike[str] | None
+) -> str:
+    return await asyncio.to_thread(cache_static_cover_sync, asset, cache_dir)
 
 
 # ==================== 存储 ====================
@@ -622,38 +837,86 @@ async def sync_activities(
         for entry in entries:
             fresh[entry["externalKey"]] = entry
 
-    # 明日方舟的 SRA 数据既没有单活动配图也没有版本封面，用 PRTS 活动一览补齐。
-    if cache_dir is not None and "ak" in done:
-        ak_missing = [
+    if cache_dir is not None:
+        # 明日方舟的 SRA 数据既没有单活动配图也没有版本封面，用 PRTS 活动一览补齐。
+        if "ak" in done:
+            ak_missing = [
+                entry
+                for entry in fresh.values()
+                if entry["game"] == "ak" and not entry.get("cover")
+            ]
+            if ak_missing:
+                try:
+                    prts_covers = await fetch_prts_covers()
+                except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                    prts_covers = {}
+                for entry in ak_missing:
+                    cover = activity_cover(_match_prts_cover(entry, prts_covers))
+                    if cover:
+                        entry["cover"] = cover
+                        entry["coverFallback"] = False
+
+        # 原神缺图活动优先用官方活动公告横幅，不用版本封面冒充单活动配图。
+        ys_missing = [
             entry
             for entry in fresh.values()
-            if entry["game"] == "ak" and not entry.get("cover")
+            if entry["game"] == "ys" and not entry.get("cover")
         ]
-        if ak_missing:
+        if ys_missing:
             try:
-                prts_covers = await fetch_prts_covers()
+                ann_covers = await fetch_mihoyo_ann_covers()
             except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
-                prts_covers = {}
-            for entry in ak_missing:
-                cover = activity_cover(_match_prts_cover(entry, prts_covers))
+                ann_covers = {}
+            for entry in ys_missing:
+                cover = activity_cover(_match_title_cover(entry, ann_covers))
                 if cover:
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-    if cache_dir is not None:
-        cover_urls = sorted(
-            {entry["cover"] for entry in fresh.values() if entry.get("cover")}
-        )
+        # 星穹铁道缺图活动用 Biligame 活动一览的单活动配图补齐。
+        sr_missing = [
+            entry
+            for entry in fresh.values()
+            if entry["game"] == "sr" and not entry.get("cover")
+        ]
+        if sr_missing:
+            try:
+                bili_covers = await fetch_biligame_sr_covers()
+            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                bili_covers = {}
+            for entry in sr_missing:
+                cover = activity_cover(_match_activity_name_cover(entry, bili_covers))
+                if cover:
+                    entry["cover"] = cover
+                    entry["coverFallback"] = False
+
+        # 常驻玩法 / 尚未发布公告的活动使用随插件打包的活动图。
+        for entry in fresh.values():
+            if entry.get("cover") or entry.get("coverCache"):
+                continue
+            asset = _match_static_cover(entry)
+            if not asset:
+                continue
+            cached_static = await cache_static_cover(asset, cache_dir)
+            if cached_static:
+                entry["coverCache"] = normalize_cover_cache(cached_static)
+                entry["coverFallback"] = False
+
+        url_entries = [
+            entry
+            for entry in fresh.values()
+            if entry.get("cover") and not entry.get("coverCache")
+        ]
+        cover_urls = sorted({entry["cover"] for entry in url_entries})
         if cover_urls:
             cached = await asyncio.gather(
                 *(cache_cover(url, cache_dir) for url in cover_urls)
             )
             by_url = dict(zip(cover_urls, cached))
-            for entry in fresh.values():
-                if entry.get("cover"):
-                    entry["coverCache"] = normalize_cover_cache(
-                        by_url.get(entry["cover"], "")
-                    )
+            for entry in url_entries:
+                entry["coverCache"] = normalize_cover_cache(
+                    by_url.get(entry["cover"], "")
+                )
 
     old_by_key = {entry["externalKey"]: entry for entry in old_list}
     done_set = set(done)
@@ -881,13 +1144,20 @@ __all__ = [
     "UTC8",
     "activity_cover",
     "activity_external_key",
+    "BILIGAME_SR_ACTIVITY_URL",
     "build_view",
     "cache_cover",
     "cache_cover_sync",
+    "cache_static_cover",
+    "cache_static_cover_sync",
     "clamp_interval_hours",
     "cover_cache_dir",
     "cover_file_path",
     "cover_media_type",
+    "fetch_biligame_sr_covers",
+    "fetch_biligame_sr_covers_sync",
+    "fetch_mihoyo_ann_covers",
+    "fetch_mihoyo_ann_covers_sync",
     "fetch_prts_covers",
     "fetch_prts_covers_sync",
     "fetch_sra_activities",
@@ -897,6 +1167,7 @@ __all__ = [
     "games_text",
     "iso",
     "load_store",
+    "MIHOYO_ANN_LIST_URL",
     "new_store",
     "normalize_activities",
     "normalize_cover_cache",
@@ -906,6 +1177,8 @@ __all__ = [
     "prune_cover_cache",
     "save_store",
     "should_auto_sync",
+    "STATIC_ACTIVITY_COVERS",
+    "static_cover_asset_path",
     "sync_activities",
     "to_tz",
 ]

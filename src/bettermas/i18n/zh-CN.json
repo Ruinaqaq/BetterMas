@@ -235,6 +235,8 @@
   "plugins.bettermas.config.settings.activity.calendarAllGames": "全部",
   "plugins.bettermas.config.settings.activity.calendarGameFilter": "按游戏查看",
   "plugins.bettermas.config.settings.activity.calendarExpand": "展开完整活动",
+  "plugins.bettermas.config.settings.activity.calendarExpandAll": "展开全部 {total} 个活动",
+  "plugins.bettermas.config.settings.activity.calendarLater": "另有 {count} 个后续活动",
   "plugins.bettermas.config.settings.activity.calendarCollapse": "收起为一周",
   "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "本周没有该游戏的活动，展开可查看后续活动。",
   "plugins.bettermas.config.settings.activity.calendarOpen": "开放",

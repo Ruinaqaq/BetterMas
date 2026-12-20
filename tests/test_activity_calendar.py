@@ -377,7 +377,7 @@ def test_save_store_is_valid_json_without_leftover_tmp(activity_calendar, tmp_pa
     assert sorted(p.name for p in tmp_path.iterdir()) == [ac.STORE_FILENAME]
 
 
-def test_parse_sra_payload_uses_version_cover_as_fallback(activity_calendar):
+def test_parse_sra_payload_does_not_use_version_cover_as_activity_cover(activity_calendar):
     ac = activity_calendar
     payload = {
         "cover": "https://example.com/version.jpg",
@@ -399,8 +399,40 @@ def test_parse_sra_payload_uses_version_cover_as_fallback(activity_calendar):
     by_name = {row["name"]: row for row in entries}
     assert by_name["有独立配图"]["cover"] == "https://example.com/own.jpg"
     assert by_name["有独立配图"]["coverFallback"] is False
-    assert by_name["缺配图"]["cover"] == "https://example.com/version.jpg"
-    assert by_name["缺配图"]["coverFallback"] is True
+    assert by_name["缺配图"]["cover"] == ""
+    assert by_name["缺配图"]["coverFallback"] is False
+
+
+def test_match_title_cover_and_static_cover_fallback(activity_calendar, tmp_path):
+    ac = activity_calendar
+    covers = {
+        ac._title_key("「晶石如林生长之地」时限内完成探索任务，可额外获得原石*400奖励"): "https://example.com/a.jpg",
+        ac._title_key("「留馈纪行」活动说明"): "https://example.com/b.jpg",
+        ac._title_key("「七圣召唤」铸境研炼：奕思巧战"): "https://example.com/c.jpg",
+    }
+    assert (
+        ac._match_title_cover(
+            {"name": "「晶石如林生长之地」区域探索限时奖励"}, covers
+        )
+        == "https://example.com/a.jpg"
+    )
+    assert (
+        ac._match_title_cover({"name": "「留馈纪行」"}, covers)
+        == "https://example.com/b.jpg"
+    )
+    assert (
+        ac._match_title_cover(
+            {"name": "「七圣召唤」铸境研炼：奕思巧战"}, covers
+        )
+        == "https://example.com/c.jpg"
+    )
+    assert ac._match_title_cover({"name": "幻想真境剧诗•火水岩"}, covers) == ""
+    assert ac._match_static_cover({"game": "ys", "name": "幻想真境剧诗•火水岩"}) == "ys-theater.jpg"
+    assert ac._match_static_cover({"game": "sr", "name": "混沌回忆•漆黑残响"}) == "sr-moc.jpg"
+
+    cached = ac.cache_static_cover_sync("ys-theater.jpg", tmp_path)
+    assert ac.normalize_cover_cache(cached) == cached
+    assert (tmp_path / cached).is_file()
 
 
 def test_cover_cache_names_and_prune(activity_calendar, tmp_path):

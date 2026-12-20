@@ -235,6 +235,8 @@
   "plugins.bettermas.config.settings.activity.calendarAllGames": "すべて",
   "plugins.bettermas.config.settings.activity.calendarGameFilter": "ゲームで表示切替",
   "plugins.bettermas.config.settings.activity.calendarExpand": "すべてのイベントを表示",
+  "plugins.bettermas.config.settings.activity.calendarExpandAll": "全 {total} 件のイベントを表示",
+  "plugins.bettermas.config.settings.activity.calendarLater": "今後のイベントが他に {count} 件",
   "plugins.bettermas.config.settings.activity.calendarCollapse": "1週間に折りたたむ",
   "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "今週はこのゲームのイベントがありません。展開すると今後のイベントを確認できます。",
   "plugins.bettermas.config.settings.activity.calendarOpen": "開始",

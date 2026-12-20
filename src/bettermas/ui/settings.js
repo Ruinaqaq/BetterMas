@@ -2818,40 +2818,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           year: todayParts.y,
           month: todayParts.m,
         })
-        const renderCalendarFooter = () => {
-          const showToggle = expandedCalendar || hasMoreBeyondWeek
-          return h('div', { class: 'bettermas-cal-footer' }, [
+        const renderCalendarFooter = () =>
+          h('div', { class: 'bettermas-cal-footer' }, [
             h('span', { class: 'bettermas-cal-hint' }, t('settings.activity.calendarHint')),
-            showToggle
-              ? h(
-                  antd.Button,
-                  {
-                    type: 'link',
-                    size: 'small',
-                    class: 'bettermas-cal-expand-btn',
-                    'aria-expanded': expandedCalendar,
-                    onClick: () => {
-                      activityView.expanded = !activityView.expanded
-                    },
-                  },
-                  {
-                    icon: h(icons.DownOutlined, {
-                      class: [
-                        'bettermas-cal-expand-icon',
-                        expandedCalendar ? 'bettermas-cal-expand-icon--up' : null,
-                      ],
-                    }),
-                    default: () =>
-                      t(
-                        expandedCalendar
-                          ? 'settings.activity.calendarCollapse'
-                          : 'settings.activity.calendarExpand'
-                      ),
-                  }
-                )
-              : null,
           ])
-        }
 if (visibleRows.length) {
           const totalDays = winEnd - winStart + 1
           const gridStyle = {
@@ -3096,12 +3066,54 @@ if (visibleRows.length) {
           ])
         }
 
+        const laterActivityCount = expandedCalendar
+          ? 0
+          : Math.max(0, filteredRows.length - visibleRows.length)
+        const showExpandToggle = expandedCalendar || hasMoreBeyondWeek
+        const expandButton = showExpandToggle
+          ? h(
+              antd.Button,
+              {
+                type: 'link',
+                size: 'small',
+                class: 'bettermas-cal-expand-btn',
+                'aria-expanded': expandedCalendar,
+                onClick: () => {
+                  activityView.expanded = !activityView.expanded
+                },
+              },
+              {
+                icon: h(icons.DownOutlined, {
+                  class: [
+                    'bettermas-cal-expand-icon',
+                    expandedCalendar ? 'bettermas-cal-expand-icon--up' : null,
+                  ],
+                }),
+                default: () =>
+                  expandedCalendar
+                    ? t('settings.activity.calendarCollapse')
+                    : t('settings.activity.calendarExpandAll', {
+                        total: filteredRows.length,
+                      }),
+              }
+            )
+          : null
         const toolbar = h('div', { class: 'bettermas-cal-toolbar' }, [
           rangeTitle
             ? h('div', { class: 'bettermas-cal-range' }, [
                 h('span', { class: 'bettermas-cal-range-title' }, rangeTitle),
               ])
             : null,
+          h('div', { class: 'bettermas-cal-toolbar-actions' }, [
+            laterActivityCount > 0
+              ? h(
+                  'span',
+                  { class: 'bettermas-cal-more' },
+                  t('settings.activity.calendarLater', { count: laterActivityCount })
+                )
+              : null,
+            expandButton,
+          ]),
         ])
 
         const gameTabsRow = gameTabs.length
