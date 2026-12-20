@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -33,7 +34,7 @@ from auto_mas_core import (
 )
 from pydantic import Field, model_validator
 
-from . import log_summary
+from . import activity_calendar, log_summary
 from .catalog import build_catalog
 from .runtime import RuntimeController, RuntimeSettings
 
@@ -493,8 +494,27 @@ class LogSummaryFields(ConfigGroup):
     )
 
 
+class ActivityCalendarFields(ConfigGroup):
+    """活动日历：从公开活动源（SRA）自动同步所选游戏的活动起止时间。"""
+
+    Enabled: bool = Field(
+        default=False,
+        description="自动同步活动结束时间：按同步间隔从公开活动源同步所选游戏的活动",
+    )
+    Games: str = Field(
+        default="",
+        description="同步活动的游戏（英文逗号分隔的游戏标识，如 ys,sr）",
+    )
+    IntervalHours: int = Field(
+        default=activity_calendar.DEFAULT_INTERVAL_HOURS,
+        ge=activity_calendar.MIN_INTERVAL_HOURS,
+        le=activity_calendar.MAX_INTERVAL_HOURS,
+        description="活动同步间隔（小时）",
+    )
+
+
 class BetterMasConfig(PluginConfig):
-    """插件自有配置：自动登录提示 + 任务期护航设置。"""
+    """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历。"""
 
     Status: SettingHintFields = Field(
         default_factory=SettingHintFields,
@@ -512,6 +532,10 @@ class BetterMasConfig(PluginConfig):
         default_factory=LogSummaryFields,
         description="日志汇总",
     )
+    ActivityCalendar: ActivityCalendarFields = Field(
+        default_factory=ActivityCalendarFields,
+        description="活动日历",
+    )
 
 
 BetterMasConfig.model_rebuild()
@@ -525,8 +549,10 @@ class BetterMasPlugin(BasePlugin):
     def __init__(self, config: Any = None, record: Any = None) -> None:
         super().__init__(config=config, record=record)
         self._runtime: RuntimeController | None = None
+        self._activity_task: asyncio.Task[None] | None = None
+        self._activity_lock = asyncio.Lock()
 
-    # ── 生命周期：任务期护航 ────────────────────────────────────────────────
+    # ── 生命周期：任务期护航 + 活动日历自动同步 ───────────────────────────
 
     async def on_enable(self) -> None:
         """启用时挂接任务入口，并恢复上次异常中断留下的分辨率 / 输入法改动。"""
@@ -541,9 +567,11 @@ class BetterMasPlugin(BasePlugin):
             await asyncio.to_thread(runtime.recover, include_input=not skip_input)
         except Exception:
             logger.exception("bettermas: 启动任务期护航失败（自动登录功能不受影响）")
+        self._start_activity_loop()
 
     async def on_disable(self) -> None:
         """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
+        self._stop_activity_loop()
         if self._runtime is not None:
             try:
                 self._runtime.detach()
@@ -745,6 +773,118 @@ class BetterMasPlugin(BasePlugin):
             logger.exception("bettermas: 清空日志汇总失败")
             return {"code": 500, "status": "error", "message": str(exc)}
         return {"code": 200, "status": "success", "data": data}
+
+    # ── 活动日历：SRA 活动源同步 + 时效台账 + 未来 7 天时间线 ────────────────
+
+    def _activity_settings(self) -> tuple[bool, list[str], int]:
+        """当前活动日历配置：自动同步开关、同步活动的游戏、同步间隔（小时）。"""
+        cfg = getattr(self, "config", None)
+        group = getattr(cfg, "ActivityCalendar", None)
+        enabled = bool(getattr(group, "Enabled", False))
+        games = activity_calendar.parse_games(getattr(group, "Games", ""))
+        interval = activity_calendar.clamp_interval_hours(
+            getattr(group, "IntervalHours", activity_calendar.DEFAULT_INTERVAL_HOURS)
+        )
+        return enabled, games, interval
+
+    def _activity_view(self) -> dict[str, Any]:
+        enabled, games, interval = self._activity_settings()
+        store = activity_calendar.load_store(self._data_dir())
+        return activity_calendar.build_view(
+            store,
+            enabled=enabled,
+            games=games,
+            interval_hours=interval,
+            now=datetime.now(activity_calendar.UTC8),
+        )
+
+    async def _run_activity_sync(self, games: list[str]) -> dict[str, Any]:
+        """同步所选游戏的活动并写入 data/bettermas/activity_calendar.json。"""
+        async with self._activity_lock:
+            store = activity_calendar.load_store(self._data_dir())
+            activities, outcome = await activity_calendar.sync_activities(
+                games,
+                store.get("activities") or [],
+                datetime.now(activity_calendar.UTC8),
+            )
+            store["activities"] = activities
+            store["lastSyncAt"] = outcome["lastAt"]
+            store["sync"] = outcome
+            await asyncio.to_thread(activity_calendar.save_store, self._data_dir(), store)
+            return outcome
+
+    def _start_activity_loop(self) -> None:
+        if self._activity_task is not None and not self._activity_task.done():
+            return
+        try:
+            self._activity_task = asyncio.create_task(self._activity_loop())
+        except RuntimeError:  # pragma: no cover - 没有运行中的事件循环
+            self._activity_task = None
+            logger.exception("bettermas: 启动活动日历自动同步失败")
+
+    def _stop_activity_loop(self) -> None:
+        task = self._activity_task
+        self._activity_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _activity_auto_tick(self) -> None:
+        enabled, games, interval = self._activity_settings()
+        if not enabled or not games:
+            return
+        store = activity_calendar.load_store(self._data_dir())
+        if not activity_calendar.should_auto_sync(
+            store,
+            enabled=enabled,
+            games=games,
+            interval_hours=interval,
+            now=datetime.now(activity_calendar.UTC8),
+        ):
+            return
+        outcome = await self._run_activity_sync(games)
+        logger.info("bettermas: 活动日历自动同步：%s", outcome.get("message") or "")
+
+    async def _activity_loop(self) -> None:
+        """每 20 秒检查一次：开启自动同步且到达同步间隔时拉取活动源。"""
+        try:
+            while True:
+                try:
+                    await self._activity_auto_tick()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("bettermas: 活动日历自动同步失败")
+                await asyncio.sleep(20)
+        except asyncio.CancelledError:
+            return
+
+    @plugin_route("/activity_calendar")
+    async def activity_calendar_state(self) -> dict[str, Any]:
+        """读取活动日历：同步设置、同步状态、时效台账与未来 7 天时间线。"""
+        try:
+            data = await asyncio.to_thread(self._activity_view)
+        except Exception as exc:
+            logger.exception("bettermas: 读取活动日历失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/activity_calendar/sync", methods=["POST"])
+    async def activity_calendar_sync(self, request: Any) -> dict[str, Any]:
+        """立即同步所选游戏的活动并返回最新的活动日历视图。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权同步活动日历"}
+
+        _enabled, games, _interval = self._activity_settings()
+        if not games:
+            return {"code": 400, "status": "error", "message": "请先选择要同步活动的游戏"}
+        try:
+            outcome = await self._run_activity_sync(games)
+            data = await asyncio.to_thread(self._activity_view)
+        except Exception as exc:
+            logger.exception("bettermas: 同步活动日历失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        message = str(outcome.get("message") or ("同步完成" if outcome.get("ok") else "同步失败"))
+        return {"code": 200, "status": "success", "message": message, "data": data}
 
     @plugin_route("/apply", methods=["POST"])
     async def apply(self, request: Any) -> dict[str, Any]:

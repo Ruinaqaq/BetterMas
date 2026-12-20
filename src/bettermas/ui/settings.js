@@ -40,17 +40,37 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ime: { enabled: false, lock: false, restore: true },
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
       })
-      const behaviorSaving = reactive({ resolution: false, ime: false, log: false })
-      // 启动分辨率固定 / 输入法固定 / 日志汇总卡片每次进入设置页都默认收起（无论是否启用）。
-      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false })
-      // 下面三张功能卡片各自的已保存快照，用于判断是否存在未保存修改。
-      const behaviorBaseline = reactive({ resolution: '', ime: '', log: '' })
-      const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false })
-      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '' })
-      const behaviorSavePromises = { resolution: null, ime: null, log: null }
+      const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false })
+      // 四张功能卡片每次进入设置页都默认收起（无论是否启用）。
+      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false })
+      // 四张功能卡片各自的已保存快照，用于判断是否存在未保存修改。
+      const behaviorBaseline = reactive({ resolution: '', ime: '', log: '', activity: '' })
+      const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false, activity: false })
+      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '', activity: '' })
+      const behaviorSavePromises = { resolution: null, ime: null, log: null, activity: null }
       const BEHAVIOR_AUTO_SAVE_DELAY = 600
-      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null }
+      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null }
       let behaviorSaveChain = Promise.resolve()
+      // 活动日历：自动同步活动结束时间 + 同步活动的游戏 + 同步状态 / 间隔 + 时效台账 + 未来 7 天时间线
+      const activity = reactive({
+        loaded: false,
+        loading: false,
+        syncing: false,
+        error: '',
+        enabled: false,
+        games: [],
+        intervalHours: 6,
+        minIntervalHours: 1,
+        maxIntervalHours: 48,
+        endingSoonDays: 3,
+        gameOptions: [],
+        now: '',
+        today: '',
+        sync: {},
+        summary: { total: 0, ongoing: 0, ending: 0, upcoming: 0, ended: 0 },
+        activities: [],
+        timeline: { start: '', end: '', total: 0, days: [] },
+      })
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
       const LOG_SOFTWARE_GAME_LABELS = {
         bettergi: '原神',
@@ -324,6 +344,150 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
       }
 
+      function activitySnapshot() {
+        return JSON.stringify({
+          enabled: Boolean(activity.enabled),
+          games: [...activity.games].sort(),
+          intervalHours: Number(activity.intervalHours) || 6,
+        })
+      }
+
+      function cancelActivityAutoSaveTimer() {
+        if (behaviorAutoSaveTimers.activity) {
+          clearTimeout(behaviorAutoSaveTimers.activity)
+          behaviorAutoSaveTimers.activity = null
+        }
+      }
+
+      function applyActivityView(data) {
+        const source = data && typeof data === 'object' ? data : {}
+        activity.gameOptions = Array.isArray(source.gameOptions) ? source.gameOptions : []
+        activity.minIntervalHours = Number(source.minIntervalHours) || 1
+        activity.maxIntervalHours = Number(source.maxIntervalHours) || 48
+        activity.endingSoonDays = Number(source.endingSoonDays) || 3
+        activity.now = String(source.now || '')
+        activity.today = String(source.today || '')
+        activity.sync = source.sync && typeof source.sync === 'object' ? source.sync : {}
+        activity.summary = source.summary && typeof source.summary === 'object'
+          ? source.summary
+          : { total: 0, ongoing: 0, ending: 0, upcoming: 0, ended: 0 }
+        activity.activities = Array.isArray(source.activities) ? source.activities : []
+        activity.timeline = source.timeline && typeof source.timeline === 'object'
+          ? source.timeline
+          : { start: '', end: '', total: 0, days: [] }
+      }
+
+      function applyActivitySettings(data) {
+        const source = data && typeof data === 'object' ? data : {}
+        activity.enabled = Boolean(source.enabled)
+        activity.games = Array.isArray(source.games) ? source.games.slice() : []
+        activity.intervalHours = Number(source.intervalHours) || 6
+        behaviorBaseline.activity = activitySnapshot()
+        behaviorLeaveAlert.activity = false
+        behaviorAutoError.activity = ''
+        cancelActivityAutoSaveTimer()
+      }
+
+      async function loadActivity(silent = false, keepSettings = false) {
+        if (activity.loading) return
+        activity.loading = true
+        if (!silent) activity.error = ''
+        try {
+          const result = await panel.request('GET', '/activity_calendar')
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.activity.loadFailed'))
+          }
+          const data = result.data.data || {}
+          const firstLoad = !activity.loaded
+          const wasDirty = Boolean(behaviorBaseline.activity) && activitySnapshot() !== behaviorBaseline.activity
+          applyActivityView(data)
+          if (!keepSettings && (firstLoad || !wasDirty)) applyActivitySettings(data)
+          activity.loaded = true
+          activity.error = ''
+        } catch (exception) {
+          if (!silent) {
+            activity.error = String(exception?.message || exception || t('settings.activity.loadFailed'))
+          }
+          if (!activity.loaded) {
+            // 首次读取失败时不让空快照把卡片标成「未保存」，否则离页确认会被卡住。
+            behaviorBaseline.activity = activitySnapshot()
+          }
+        } finally {
+          activity.loading = false
+        }
+      }
+
+      async function syncActivity(silent = false) {
+        if (activity.syncing) return
+        if (!activity.games.length) {
+          if (!silent) showVerifyToast('fail', t('settings.activity.chooseGamesFirst'))
+          return
+        }
+        activity.syncing = true
+        try {
+          const result = await panel.request('POST', '/activity_calendar/sync', {})
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.activity.syncFailed'))
+          }
+          const data = result.data.data || {}
+          applyActivityView(data)
+          const message = String(result.data?.message || activity.sync?.message || '')
+          if (!silent || !activity.sync?.ok) {
+            if (activity.sync?.ok) showVerifyToast('ok', message || t('settings.activity.syncDone'))
+            else showVerifyToast('fail', message || t('settings.activity.syncFailed'))
+          }
+        } catch (exception) {
+          if (!silent) {
+            showVerifyToast(
+              'fail',
+              String(exception?.message || exception || t('settings.activity.syncFailed'))
+            )
+          }
+        } finally {
+          activity.syncing = false
+        }
+      }
+
+      async function saveActivity() {
+        const savedSnapshot = activitySnapshot()
+        behaviorSaving.activity = true
+        behaviorAutoError.activity = ''
+        try {
+          const saved = await panel.saveConfig(
+            [
+              { group: 'ActivityCalendar', field: 'Enabled', value: Boolean(activity.enabled) },
+              { group: 'ActivityCalendar', field: 'Games', value: activity.games.join(',') },
+              {
+                group: 'ActivityCalendar',
+                field: 'IntervalHours',
+                value: Number(activity.intervalHours) || 6,
+              },
+            ],
+            'commit'
+          )
+          dismissHostMessage()
+          if (!saved?.ok) {
+            throw new Error(saved?.message || t('settings.behavior.saveFailed'))
+          }
+          behaviorBaseline.activity = savedSnapshot
+          behaviorLeaveAlert.activity = false
+          await loadActivity(true, true)
+          if (activity.enabled && activity.games.length) {
+            void syncActivity(true)
+          }
+          return true
+        } catch (exception) {
+          const message = String(
+            exception?.message || exception || t('settings.behavior.saveFailed')
+          )
+          behaviorAutoError.activity = message
+          showVerifyToast('fail', message)
+          return false
+        } finally {
+          behaviorSaving.activity = false
+        }
+      }
+
       function applyBehavior() {
         const values = panel.values?.value || {}
         const resolution = values.Resolution || {}
@@ -367,6 +531,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (Number.isNaN(date.getTime())) return String(isoText)
         const pad = value => String(value).padStart(2, '0')
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+      }
+
+      // 活动日历的时间都是后端按北京时间（+08:00）输出的 ISO 串，直接截取月日时分，避免受本机时区影响。
+      function formatActivityShort(isoText) {
+        const text = String(isoText || '')
+        const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(text)
+        if (!match) return text || ''
+        return `${match[2]}-${match[3]} ${match[4]}:${match[5]}`
       }
 
       async function loadLogSummary() {
@@ -677,6 +849,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           applyStatus(result.data.data)
           await loadCatalog()
           await loadLogSummary()
+          await loadActivity()
           return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
@@ -798,17 +971,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       )
       const imeDirty = computed(() => imeSnapshot() !== behaviorBaseline.ime)
       const logDirty = computed(() => logSnapshot() !== behaviorBaseline.log)
+      const activityDirty = computed(() => activitySnapshot() !== behaviorBaseline.activity)
       const behaviorDirty = {
         resolution: resolutionDirty,
         ime: imeDirty,
         log: logDirty,
+        activity: activityDirty,
       }
       const anyDirty = computed(
         () =>
           dirty.value ||
           resolutionDirty.value ||
           imeDirty.value ||
-          logDirty.value
+          logDirty.value ||
+          activityDirty.value
       )
 
       function triggerShake() {
@@ -881,7 +1057,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ? saveResolution
             : key === 'ime'
               ? saveInputMethod
-              : saveLogSummary
+              : key === 'activity'
+                ? saveActivity
+                : saveLogSummary
         // 串行写入配置，避免分辨率 / 输入法 / 日志汇总几乎同时保存时互相覆盖宿主配置。
         const promise = behaviorSaveChain.then(runner, runner)
         behaviorSaveChain = promise.catch(() => false)
@@ -902,7 +1080,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
         // 同步把所有待保存项排入 behaviorSaveChain（宿主写入仍保持串行），
         // 避免卸载 / 关闭页面时只来得及发起第一张卡片的保存。
-        const keys = ['resolution', 'ime', 'log'].filter(
+        const keys = ['resolution', 'ime', 'log', 'activity'].filter(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
         if (!keys.length) return true
@@ -979,7 +1157,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function showUnsavedWarning(autoOnly = false) {
         // 只有自动登录卡片是手动保存；下面三张卡片尽量先自动保存，仅在规则不完整 / 保存失败时弹窗。
-        const dirtyBehaviorKeys = ['resolution', 'ime', 'log'].filter(
+        const dirtyBehaviorKeys = ['resolution', 'ime', 'log', 'activity'].filter(
           key => behaviorDirty[key].value
         )
         if (dirty.value) expanded.value = true
@@ -1026,7 +1204,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let unregisterBeforeLeave = null
 
       function behaviorNeedsFlush() {
-        return ['resolution', 'ime', 'log'].some(
+        return ['resolution', 'ime', 'log', 'activity'].some(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
       }
@@ -1132,8 +1310,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         () => panel.configRevision?.value,
         () => {
           // 自动保存进行中或用户还有草稿时，避免宿主配置回写覆盖正在编辑的内容。
-          if (behaviorSaving.resolution || behaviorSaving.ime || behaviorSaving.log) return
-          if (resolutionDirty.value || imeDirty.value || logDirty.value) return
+          if (
+            behaviorSaving.resolution ||
+            behaviorSaving.ime ||
+            behaviorSaving.log ||
+            behaviorSaving.activity
+          ) return
+          if (resolutionDirty.value || imeDirty.value || logDirty.value || activityDirty.value) return
           applyBehavior()
         }
       )
@@ -1141,6 +1324,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       watch(resolutionSnapshot, () => handleBehaviorSnapshotChange('resolution'))
       watch(imeSnapshot, () => handleBehaviorSnapshotChange('ime'))
       watch(logSnapshot, () => handleBehaviorSnapshotChange('log'))
+      watch(activitySnapshot, () => handleBehaviorSnapshotChange('activity'))
 
       // 帮助气泡挂载在 body 下，页面滚动（含插件设置页内部滚动容器）时不会跟着问号移动；
       // 滚动时直接收起当前打开的气泡，避免错位漂移。
@@ -2141,6 +2325,357 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ]
       }
 
+      const renderActivityBody = () => {
+        if (!activity.loaded) {
+          if (activity.error) {
+            return [
+              h(antd.Alert, {
+                type: 'error',
+                showIcon: true,
+                class: 'bettermas-settings-alert',
+                message: activity.error,
+                action: h(
+                  antd.Button,
+                  { size: 'small', onClick: () => void loadActivity() },
+                  { default: () => t('settings.retry') }
+                ),
+              }),
+            ]
+          }
+          return [
+            h('div', { class: 'bettermas-log-empty bettermas-activity-loading' }, [
+              h(antd.Spin, { size: 'small' }),
+              h('span', {}, t('settings.activity.loading')),
+            ]),
+          ]
+        }
+
+        const summary = activity.summary || {}
+        const sync = activity.sync || {}
+        const hasSync = Boolean(sync.lastAt)
+        const syncTone = !hasSync ? 'neutral' : sync.ok ? 'success' : 'warning'
+        const syncChipText = !hasSync
+          ? t('settings.activity.neverSynced')
+          : sync.ok
+            ? t('settings.activity.syncOk')
+            : t('settings.activity.syncError')
+        const syncDetail = hasSync
+          ? `${t('settings.activity.lastSyncAt', { time: formatActivityShort(sync.lastAt) })}${sync.message ? ` · ${sync.message}` : ''}`
+          : t('settings.activity.statusEmpty')
+
+        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
+          switchRow(
+            'settings.activity.autoSync',
+            'settings.activity.autoSyncDesc',
+            activity.enabled,
+            value => {
+              activity.enabled = value
+            },
+            behaviorSaving.activity
+          ),
+          h('div', { class: 'bettermas-activity-setting-row' }, [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t('settings.activity.games')),
+                inlineHelp('settings.activity.games', 'settings.activity.gamesDesc'),
+              ]),
+            ]),
+            h('div', { class: 'bettermas-activity-setting-control' }, [
+              h(antd.Select, {
+                mode: 'multiple',
+                value: activity.games,
+                options: activity.gameOptions,
+                placeholder: t('settings.activity.gamesPlaceholder'),
+                class: 'bettermas-activity-games-select',
+                allowClear: true,
+                maxTagCount: 'responsive',
+                optionFilterProp: 'label',
+                disabled: activity.loading,
+                'aria-label': t('settings.activity.games'),
+                onChange: value => {
+                  activity.games = Array.isArray(value) ? value : []
+                },
+              }),
+            ]),
+          ]),
+          h('div', { class: 'bettermas-activity-setting-row' }, [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t('settings.activity.interval')),
+                inlineHelp('settings.activity.interval', 'settings.activity.intervalDesc'),
+              ]),
+            ]),
+            h('div', { class: 'bettermas-activity-setting-control' }, [
+              h(antd.InputNumber, {
+                value: activity.intervalHours,
+                min: activity.minIntervalHours,
+                max: activity.maxIntervalHours,
+                step: 1,
+                precision: 0,
+                class: 'bettermas-activity-interval-input',
+                'aria-label': t('settings.activity.interval'),
+                onChange: value => {
+                  const number = Number(value)
+                  if (!Number.isFinite(number)) return
+                  activity.intervalHours = Math.min(
+                    activity.maxIntervalHours,
+                    Math.max(activity.minIntervalHours, Math.round(number))
+                  )
+                },
+              }),
+              h('span', { class: 'bettermas-activity-unit' }, t('settings.activity.hours')),
+            ]),
+          ]),
+          h('div', { class: 'bettermas-activity-setting-row' }, [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t('settings.activity.status')),
+                inlineHelp('settings.activity.status', 'settings.activity.statusDesc'),
+              ]),
+              h('span', { class: 'bettermas-activity-status-line' }, [
+                h(ui.StatusChip, { tone: syncTone }, { default: () => syncChipText }),
+                h(
+                  'span',
+                  { class: 'bettermas-activity-status-message', title: syncDetail },
+                  syncDetail
+                ),
+              ]),
+            ]),
+            h('div', { class: 'bettermas-activity-setting-control' }, [
+              h(
+                antd.Button,
+                {
+                  size: 'small',
+                  type: 'default',
+                  loading: activity.syncing,
+                  disabled: !activity.games.length,
+                  icon: h(icons.ReloadOutlined),
+                  onClick: () => void syncActivity(),
+                },
+                {
+                  default: () =>
+                    activity.syncing ? t('settings.activity.syncing') : t('settings.activity.syncNow'),
+                }
+              ),
+            ]),
+          ]),
+        ])
+
+        const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
+        const activityStatusTone = status => {
+          if (status === 'ending') return 'warning'
+          if (status === 'ongoing') return 'success'
+          if (status === 'upcoming') return 'processing'
+          return 'neutral'
+        }
+        const activityStatusText = status =>
+          status === 'ending'
+            ? t('settings.activity.statusEnding')
+            : status === 'ongoing'
+              ? t('settings.activity.statusOngoing')
+              : status === 'upcoming'
+                ? t('settings.activity.statusUpcoming')
+                : t('settings.activity.statusEnded')
+        const ledgerPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
+          h('div', { class: 'bettermas-activity-section-head' }, [
+            h('div', { class: 'bettermas-log-section-title' }, [
+              h(icons.UnorderedListOutlined, { class: 'bettermas-log-section-icon' }),
+              h('span', {}, t('settings.activity.ledgerTitle')),
+            ]),
+            h(
+              'span',
+              { class: 'bettermas-activity-section-meta' },
+              t('settings.activity.ledgerMeta', {
+                total: Number(summary.total) || 0,
+                ongoing: Number(summary.ongoing) || 0,
+                ending: Number(summary.ending) || 0,
+                upcoming: Number(summary.upcoming) || 0,
+              })
+            ),
+          ]),
+          ledgerRows.length
+            ? h(
+                'div',
+                { class: 'bettermas-activity-ledger' },
+                ledgerRows.map((row, index) =>
+                  h(
+                    'div',
+                    {
+                      class: [
+                        'bettermas-activity-ledger-row',
+                        `bettermas-activity-ledger-row--${row.status || 'ended'}`,
+                      ],
+                      key: `${row.externalKey || row.name || 'activity'}-${index}`,
+                    },
+                    [
+                      h('div', { class: 'bettermas-activity-ledger-main' }, [
+                        h(
+                          'span',
+                          { class: 'bettermas-activity-ledger-name', title: row.name || '' },
+                          row.name || ''
+                        ),
+                        row.startAt
+                          ? h(
+                              'span',
+                              { class: 'bettermas-activity-ledger-sub' },
+                              t('settings.activity.startsAt', { time: formatActivityShort(row.startAt) })
+                            )
+                          : null,
+                      ]),
+                      h(
+                        'span',
+                        { class: 'bettermas-activity-game-tag' },
+                        row.gameLabel || row.game || ''
+                      ),
+                      h('div', { class: 'bettermas-activity-ledger-time' }, [
+                        h(
+                          'span',
+                          { class: 'bettermas-activity-ledger-end' },
+                          formatActivityShort(row.endAt)
+                        ),
+                        h(
+                          'span',
+                          { class: 'bettermas-activity-ledger-left' },
+                          row.status === 'ended'
+                            ? t('settings.activity.ended')
+                            : t('settings.activity.daysLeft', { days: Number(row.daysLeft) || 0 })
+                        ),
+                      ]),
+                      h(
+                        ui.StatusChip,
+                        { tone: activityStatusTone(row.status) },
+                        { default: () => activityStatusText(row.status) }
+                      ),
+                    ]
+                  )
+                )
+              )
+            : h('div', { class: 'bettermas-log-empty' }, t('settings.activity.ledgerEmpty')),
+        ])
+
+        const timeline = activity.timeline || {}
+        const timelineDays = Array.isArray(timeline.days) ? timeline.days : []
+        const weekdayText = day => t(`settings.activity.weekday${Number(day.weekday) || 1}`)
+        const timelineRange =
+          timeline.start && timeline.end
+            ? `${String(timeline.start).slice(5)} ~ ${String(timeline.end).slice(5)}`
+            : ''
+        const timelinePanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
+          h('div', { class: 'bettermas-activity-section-head' }, [
+            h('div', { class: 'bettermas-log-section-title' }, [
+              h(icons.ClockCircleOutlined, { class: 'bettermas-log-section-icon' }),
+              h('span', {}, t('settings.activity.timelineTitle')),
+            ]),
+            h(
+              'span',
+              { class: 'bettermas-activity-section-meta' },
+              t('settings.activity.timelineMeta', {
+                range: timelineRange,
+                total: Number(timeline.total) || 0,
+              })
+            ),
+          ]),
+          timelineDays.length
+            ? h(
+                'div',
+                { class: 'bettermas-activity-timeline' },
+                timelineDays.map((day, index) =>
+                  h(
+                    'div',
+                    {
+                      class: [
+                        'bettermas-activity-day',
+                        day.isToday ? 'bettermas-activity-day--today' : null,
+                      ],
+                      key: day.date || index,
+                    },
+                    [
+                      h('div', { class: 'bettermas-activity-day-date' }, [
+                        h(
+                          'span',
+                          { class: 'bettermas-activity-day-label' },
+                          day.isToday
+                            ? t('settings.activity.today')
+                            : day.isTomorrow
+                              ? t('settings.activity.tomorrow')
+                              : weekdayText(day)
+                        ),
+                        h(
+                          'span',
+                          { class: 'bettermas-activity-day-number' },
+                          `${String(day.date || '').slice(5)} ${weekdayText(day)}`.trim()
+                        ),
+                      ]),
+                      h(
+                        'div',
+                        { class: 'bettermas-activity-day-events' },
+                        Array.isArray(day.events) && day.events.length
+                          ? day.events.map(event =>
+                              h(
+                                'div',
+                                {
+                                  class: 'bettermas-activity-event',
+                                  key: event.id || `${event.at || ''}-${event.title || ''}`,
+                                },
+                                [
+                                  h('span', {
+                                    class: [
+                                      'bettermas-activity-event-dot',
+                                      `bettermas-activity-event-dot--${event.kind || 'end'}`,
+                                    ],
+                                  }),
+                                  h(
+                                    'span',
+                                    { class: 'bettermas-activity-event-time' },
+                                    event.time || ''
+                                  ),
+                                  h(
+                                    'span',
+                                    {
+                                      class: [
+                                        'bettermas-activity-event-kind',
+                                        `bettermas-activity-event-kind--${event.kind || 'end'}`,
+                                      ],
+                                    },
+                                    event.kind === 'start'
+                                      ? t('settings.activity.eventStart')
+                                      : t('settings.activity.eventEnd')
+                                  ),
+                                  h(
+                                    'span',
+                                    { class: 'bettermas-activity-event-game' },
+                                    event.gameLabel || event.game || ''
+                                  ),
+                                  h(
+                                    'span',
+                                    { class: 'bettermas-activity-event-title', title: event.title || '' },
+                                    event.title || ''
+                                  ),
+                                ]
+                              )
+                            )
+                          : [
+                              h(
+                                'span',
+                                { class: 'bettermas-activity-day-empty' },
+                                t('settings.activity.noEvents')
+                              ),
+                            ]
+                      ),
+                    ]
+                  )
+                )
+              )
+            : h('div', { class: 'bettermas-log-empty' }, t('settings.activity.timelineEmpty')),
+        ])
+
+        const actionBar = h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
+          autoSaveStatus('activity'),
+        ])
+
+        return [settingsPanel, ledgerPanel, timelinePanel, actionBar]
+      }
+
       const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle) =>
         h(
           ui.SectionCard,
@@ -2501,6 +3036,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behavior.log.enabled,
             value => {
               behavior.log.enabled = value
+            }
+          ),
+          behaviorCard(
+            'activity',
+            'settings.activity.title',
+            'settings.activity.help',
+            renderActivityBody(),
+            activity.enabled,
+            value => {
+              activity.enabled = value
             }
           ),
           verifyToastNode,
