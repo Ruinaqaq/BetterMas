@@ -1146,7 +1146,7 @@
     align-items: center;
     gap: 4px 10px;
     margin-bottom: 8px;
-    color: var(--ant-color-text-secondary);
+    color: var(--ant-color-text-secondary, rgba(0, 0, 0, 0.65));
     font-size: 11px;
     line-height: 16px;
   }
@@ -1163,57 +1163,53 @@
     width: 8px;
     height: 8px;
     border-radius: 2px;
-    box-shadow: 0 1px 3px rgba(10, 18, 54, 0.28);
   }
 
-  /* 游戏配色：色条与图例圆点共用（参考深蓝底彩色卡片） */
+  /* 游戏标识：Ant Design 标准纯色色板，扁平无渐变 */
   .bettermas-cal-game--ys {
-    background: linear-gradient(100deg, #f5ad62 0%, #ec8f3d 55%, #dc7a2c 100%);
+    background: #d46b08;
   }
 
   .bettermas-cal-game--sr {
-    background: linear-gradient(100deg, #b7a1f7 0%, #9679ec 55%, #7c60e2 100%);
+    background: #722ed1;
   }
 
   .bettermas-cal-game--zzz {
-    background: linear-gradient(100deg, #74baff 0%, #4f96f0 55%, #3b7de2 100%);
+    background: #0958d9;
   }
 
   .bettermas-cal-game--ww {
-    background: linear-gradient(100deg, #58d8c4 0%, #31bcab 55%, #20a094 100%);
+    background: #08979c;
   }
 
   .bettermas-cal-game--ak {
-    background: linear-gradient(100deg, #f68b9d 0%, #e5617a 55%, #cd4965 100%);
+    background: #cf1322;
   }
 
   .bettermas-cal-game--end {
-    background: linear-gradient(100deg, #92dc8d 0%, #5fc16d 55%, #47aa5c 100%);
+    background: #237804;
   }
 
   .bettermas-cal-game--nte {
-    background: linear-gradient(100deg, #f79ed3 0%, #e271b7 55%, #c75aa1 100%);
+    background: #c41d7f;
   }
 
   .bettermas-cal-game--xtlr {
-    background: linear-gradient(100deg, #91c9f2 0%, #61a9e1 55%, #4b93cd 100%);
+    background: #1d39c4;
   }
 
   .bettermas-cal-game--default {
-    background: linear-gradient(100deg, #9eaac9 0%, #7886aa 55%, #627093 100%);
+    background: #595959;
   }
 
-  /* 未来 7 天节点条 */
+  /* 未来 7 天节点条：与系统卡片一致的中性底色与边框 */
   .bettermas-cal-nodes {
     margin-bottom: 8px;
     padding: 7px 10px;
-    border: 1px solid rgba(146, 166, 255, 0.2);
-    border-radius: 11px;
-    background:
-      radial-gradient(circle at 92% 0%, rgba(255, 203, 112, 0.12), transparent 34%),
-      linear-gradient(135deg, rgba(24, 34, 90, 0.96), rgba(14, 21, 62, 0.96));
-    color: #e6ecff;
-    box-shadow: 0 5px 14px rgba(6, 12, 42, 0.16);
+    border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+    border-radius: var(--ant-border-radius-lg, 8px);
+    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
+    color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
   }
 
   .bettermas-cal-nodes-head {
@@ -1224,16 +1220,8 @@
     min-width: 0;
   }
 
-  .bettermas-cal-nodes-star {
-    flex: 0 0 auto;
-    color: #ffd166;
-    font-size: 11px;
-    line-height: 1;
-    text-shadow: 0 0 8px rgba(255, 209, 102, 0.85);
-  }
-
   .bettermas-cal-nodes-title {
-    color: #f4f7ff;
+    color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.02em;
@@ -1243,7 +1231,7 @@
   .bettermas-cal-nodes-range {
     margin-left: auto;
     flex: 0 0 auto;
-    color: rgba(207, 219, 255, 0.62);
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
     font-size: 10px;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
@@ -1262,10 +1250,10 @@
     gap: 4px;
     max-width: 100%;
     padding: 2px 7px 2px 6px;
-    border: 1px solid rgba(145, 165, 255, 0.2);
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.055);
-    color: #dfe7ff;
+    border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+    border-radius: var(--ant-border-radius-sm, 6px);
+    background: var(--ant-color-bg-container, #ffffff);
+    color: var(--ant-color-text-secondary, rgba(0, 0, 0, 0.65));
     font-size: 10px;
     line-height: 14px;
     white-space: nowrap;
@@ -1276,30 +1264,27 @@
     width: 5px;
     height: 5px;
     border-radius: 50%;
-    background: #7fd7ff;
-    box-shadow: 0 0 6px rgba(127, 215, 255, 0.85);
+    background: var(--ant-color-primary, #1677ff);
   }
 
   .bettermas-cal-node--start .bettermas-cal-node-dot {
-    background: #7ee0a1;
-    box-shadow: 0 0 6px rgba(126, 224, 161, 0.85);
+    background: var(--ant-color-success, #52c41a);
   }
 
   .bettermas-cal-node--end .bettermas-cal-node-dot {
-    background: #ffbf69;
-    box-shadow: 0 0 6px rgba(255, 191, 105, 0.85);
+    background: var(--ant-color-warning, #faad14);
   }
 
   .bettermas-cal-node-day {
     flex: 0 0 auto;
-    color: #fff2c8;
+    color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 
   .bettermas-cal-node-time {
     flex: 0 0 auto;
-    color: rgba(226, 235, 255, 0.82);
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
     font-variant-numeric: tabular-nums;
   }
 
@@ -1312,74 +1297,45 @@
   }
 
   .bettermas-cal-node--start .bettermas-cal-node-kind {
-    background: rgba(126, 224, 161, 0.18);
-    color: #b6f4cb;
+    background: var(--ant-color-success-bg, #f6ffed);
+    color: var(--ant-color-success, #389e0d);
   }
 
   .bettermas-cal-node--end .bettermas-cal-node-kind {
-    background: rgba(255, 191, 105, 0.18);
-    color: #ffe0b3;
+    background: var(--ant-color-warning-bg, #fffbe6);
+    color: var(--ant-color-warning-text, #d48806);
   }
 
   .bettermas-cal-node-title {
     overflow: hidden;
     min-width: 0;
     max-width: 140px;
-    color: #f4f7ff;
+    color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
     font-weight: 500;
     text-overflow: ellipsis;
   }
 
   .bettermas-cal-nodes-empty {
-    color: rgba(207, 219, 255, 0.6);
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
     font-size: 10px;
     line-height: 15px;
   }
 
-  /* 日历画布：深蓝星空底 + 月份栏 + 日期标尺 + 活动色条（宽度自适应，不出现横向滚动条） */
+  /* 日历画布：跟随系统主题的纯色底，宽度自适应，无横向滚动条 */
   .bettermas-activity-calendar-scroll {
     overflow: hidden;
-    border: 1px solid rgba(145, 166, 255, 0.22);
-    border-radius: 12px;
-    background: #0d143e;
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 255, 255, 0.03),
-      0 7px 18px rgba(5, 10, 35, 0.22);
+    border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+    border-radius: var(--ant-border-radius-lg, 8px);
+    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
   }
 
   .bettermas-activity-calendar {
     position: relative;
-    isolation: isolate;
     overflow: hidden;
     width: 100%;
     padding: 10px 12px 12px;
-    color: #eef2ff;
-    background:
-      radial-gradient(circle at 12% 6%, rgba(121, 146, 255, 0.28), transparent 34%),
-      radial-gradient(circle at 88% 0%, rgba(255, 203, 112, 0.13), transparent 30%),
-      radial-gradient(circle at 55% 96%, rgba(102, 126, 255, 0.16), transparent 44%),
-      linear-gradient(165deg, #18215d 0%, #111a4a 46%, #0a1037 100%);
-  }
-
-  .bettermas-activity-calendar::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    pointer-events: none;
-    opacity: 0.62;
-    background-image:
-      radial-gradient(1.2px 1.2px at 6% 16%, rgba(255, 255, 255, 0.9) 50%, transparent 55%),
-      radial-gradient(1px 1px at 18% 66%, rgba(255, 255, 255, 0.7) 50%, transparent 55%),
-      radial-gradient(1.3px 1.3px at 29% 28%, rgba(255, 224, 150, 0.9) 50%, transparent 55%),
-      radial-gradient(1px 1px at 41% 82%, rgba(255, 255, 255, 0.65) 50%, transparent 55%),
-      radial-gradient(1.2px 1.2px at 52% 12%, rgba(255, 255, 255, 0.85) 50%, transparent 55%),
-      radial-gradient(1px 1px at 63% 54%, rgba(255, 255, 255, 0.6) 50%, transparent 55%),
-      radial-gradient(1.3px 1.3px at 74% 22%, rgba(255, 224, 150, 0.85) 50%, transparent 55%),
-      radial-gradient(1px 1px at 86% 72%, rgba(255, 255, 255, 0.7) 50%, transparent 55%),
-      radial-gradient(1.2px 1.2px at 94% 38%, rgba(255, 255, 255, 0.85) 50%, transparent 55%),
-      radial-gradient(1px 1px at 33% 48%, rgba(180, 200, 255, 0.55) 50%, transparent 55%),
-      radial-gradient(1px 1px at 70% 86%, rgba(180, 200, 255, 0.55) 50%, transparent 55%);
+    color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
+    background: transparent;
   }
 
   .bettermas-cal-months,
@@ -1393,18 +1349,17 @@
     display: grid;
     margin-bottom: 4px;
     padding-bottom: 5px;
-    border-bottom: 1px solid rgba(156, 176, 255, 0.2);
+    border-bottom: 1px solid var(--ant-color-border-secondary, #f0f0f0);
   }
 
   .bettermas-cal-month {
     padding: 1px 5px;
-    border-left: 1px solid rgba(170, 188, 255, 0.16);
-    color: #f7e4a8;
+    border-left: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+    color: var(--ant-color-text-secondary, rgba(0, 0, 0, 0.65));
     font-size: 12px;
     font-weight: 600;
     line-height: 16px;
     letter-spacing: 0.03em;
-    text-shadow: 0 0 10px rgba(255, 215, 128, 0.25);
     white-space: nowrap;
   }
 
@@ -1436,68 +1391,44 @@
     flex-direction: column;
     width: 22px;
     height: 22px;
-    border: 1px solid rgba(157, 178, 255, 0.42);
+    border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
     border-radius: 50%;
-    background: rgba(78, 100, 190, 0.42);
-    color: #dfe7ff;
+    background: var(--ant-color-bg-container, #ffffff);
+    color: var(--ant-color-text-secondary, rgba(0, 0, 0, 0.65));
     font-size: 11px;
     font-weight: 600;
     line-height: 1;
     font-variant-numeric: tabular-nums;
-    box-shadow: 0 2px 6px rgba(4, 8, 30, 0.35);
     white-space: nowrap;
   }
 
   .bettermas-cal-bubble--month {
-    border-color: rgba(145, 165, 255, 0.22);
-    background: rgba(60, 80, 160, 0.28);
-    color: rgba(207, 219, 255, 0.68);
+    border-color: transparent;
+    background: var(--ant-color-fill-tertiary, rgba(0, 0, 0, 0.04));
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
     font-weight: 500;
   }
 
   .bettermas-cal-bubble--start {
-    border-color: rgba(126, 224, 161, 0.72);
-    color: #c4f6d4;
+    border-color: var(--ant-color-success-border, #b7eb8f);
+    background: var(--ant-color-success-bg, #f6ffed);
+    color: var(--ant-color-success, #389e0d);
   }
 
   .bettermas-cal-bubble--end {
-    border-color: rgba(255, 191, 105, 0.72);
-    color: #ffe2b8;
+    border-color: var(--ant-color-warning-border, #ffe58f);
+    background: var(--ant-color-warning-bg, #fffbe6);
+    color: var(--ant-color-warning-text, #d48806);
   }
 
   .bettermas-cal-bubble--today {
     z-index: 2;
-    width: 26px;
-    height: 26px;
-    border: 1px solid #fff0c2;
-    background: radial-gradient(circle at 35% 28%, #ffe9a6, #ffc857 62%, #f2a93b 100%);
-    color: #3d2b00;
-    font-size: 11px;
+    width: 24px;
+    height: 24px;
+    border-color: var(--ant-color-primary, #1677ff);
+    background: var(--ant-color-primary, #1677ff);
+    color: var(--ant-color-text-light-solid, #ffffff);
     font-weight: 700;
-    box-shadow:
-      0 0 0 2px rgba(255, 207, 102, 0.18),
-      0 0 12px rgba(255, 196, 84, 0.6);
-  }
-
-  .bettermas-cal-bubble--today::before,
-  .bettermas-cal-bubble--today::after {
-    content: '✦';
-    position: absolute;
-    color: #ffe7a8;
-    font-size: 8px;
-    line-height: 1;
-    text-shadow: 0 0 6px rgba(255, 214, 120, 0.9);
-  }
-
-  .bettermas-cal-bubble--today::before {
-    top: -6px;
-    right: -8px;
-  }
-
-  .bettermas-cal-bubble--today::after {
-    bottom: -5px;
-    left: -8px;
-    font-size: 7px;
   }
 
   .bettermas-cal-bubble-num {
@@ -1517,13 +1448,11 @@
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    background: #ffbf69;
-    box-shadow: 0 0 4px rgba(255, 191, 105, 0.85);
+    background: var(--ant-color-warning, #faad14);
   }
 
   .bettermas-cal-bubble-dot--start {
-    background: #7ee0a1;
-    box-shadow: 0 0 4px rgba(126, 224, 161, 0.85);
+    background: var(--ant-color-success, #52c41a);
   }
 
   .bettermas-cal-body {
@@ -1541,7 +1470,7 @@
   }
 
   .bettermas-cal-grid-cell {
-    border-left: 1px solid rgba(255, 255, 255, 0.045);
+    border-left: 1px solid var(--ant-color-border-secondary, #f0f0f0);
   }
 
   .bettermas-cal-grid-cell:first-child {
@@ -1549,12 +1478,11 @@
   }
 
   .bettermas-cal-grid-cell--month {
-    border-left-color: rgba(255, 214, 128, 0.22);
+    border-left-color: var(--ant-color-border, #d9d9d9);
   }
 
   .bettermas-cal-grid-cell--today {
-    background: linear-gradient(180deg, rgba(255, 205, 98, 0.15), rgba(255, 205, 98, 0.035));
-    box-shadow: inset 0 0 0 1px rgba(255, 209, 102, 0.12);
+    background: var(--ant-color-primary-bg, #e6f4ff);
   }
 
   .bettermas-cal-track {
@@ -1576,51 +1504,17 @@
     height: 36px;
     padding: 4px 9px;
     overflow: hidden;
-    isolation: isolate;
-    border-radius: 9px;
-    color: #fff;
-    box-shadow:
-      0 4px 10px rgba(4, 8, 30, 0.26),
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.12);
-    transition:
-      transform 0.16s ease,
-      box-shadow 0.16s ease,
-      filter 0.16s ease;
-  }
-
-  .bettermas-cal-bar::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    background:
-      radial-gradient(circle at 88% 22%, rgba(255, 255, 255, 0.24), transparent 46%),
-      repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.075) 0 8px, transparent 8px 18px);
-    opacity: 0.85;
-  }
-
-  .bettermas-cal-bar::after {
-    content: '';
-    position: absolute;
-    right: -12px;
-    bottom: -16px;
-    z-index: -1;
-    width: 48px;
-    height: 48px;
-    border: 7px solid rgba(255, 255, 255, 0.12);
-    border-radius: 50%;
+    border-radius: var(--ant-border-radius-sm, 6px);
+    color: #ffffff;
+    transition: filter 0.16s ease;
   }
 
   .bettermas-cal-bar--ending {
-    box-shadow:
-      0 0 0 1px rgba(255, 230, 150, 0.85),
-      0 0 12px rgba(255, 196, 84, 0.34),
-      0 4px 10px rgba(4, 8, 30, 0.28);
+    box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.72);
   }
 
   .bettermas-cal-bar--upcoming {
-    opacity: 0.93;
+    opacity: 0.72;
   }
 
   .bettermas-cal-bar--clip-left {
@@ -1630,11 +1524,7 @@
 
   .bettermas-cal-bar:hover {
     z-index: 3;
-    filter: brightness(1.07);
-    transform: translateY(-1px);
-    box-shadow:
-      0 6px 14px rgba(4, 8, 30, 0.38),
-      0 0 0 1px rgba(255, 255, 255, 0.35);
+    filter: brightness(1.06);
   }
 
   .bettermas-cal-bar-top {
@@ -1644,24 +1534,15 @@
     min-width: 0;
   }
 
-  .bettermas-cal-bar-star {
-    flex: 0 0 auto;
-    color: #fff3c4;
-    font-size: 10px;
-    line-height: 1;
-    text-shadow: 0 0 6px rgba(255, 226, 140, 0.95);
-  }
-
   .bettermas-cal-bar-name {
     overflow: hidden;
     min-width: 0;
-    color: #fff;
+    color: #ffffff;
     font-size: 12px;
     font-weight: 600;
     line-height: 15px;
     letter-spacing: 0.01em;
     text-overflow: ellipsis;
-    text-shadow: 0 1px 2px rgba(20, 20, 60, 0.35);
     white-space: nowrap;
   }
 
@@ -1690,14 +1571,14 @@
   }
 
   .bettermas-cal-bar-chip--ending {
-    background: rgba(63, 35, 0, 0.46);
-    color: #ffe39b;
+    background: rgba(0, 0, 0, 0.26);
+    color: #ffffff;
     font-weight: 600;
   }
 
   .bettermas-cal-bar-chip--upcoming {
-    background: rgba(255, 255, 255, 0.18);
-    color: #f0f4ff;
+    background: rgba(0, 0, 0, 0.18);
+    color: #ffffff;
   }
 
   .bettermas-cal-bar--compact {
@@ -1713,7 +1594,7 @@
 
   .bettermas-cal-hint {
     margin: 7px 2px 0;
-    color: var(--ant-color-text-tertiary);
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
     font-size: 11px;
     line-height: 16px;
   }

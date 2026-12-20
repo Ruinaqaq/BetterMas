@@ -183,7 +183,7 @@
   "plugins.bettermas.config.settings.activity.loading": "Loading activity calendar…",
   "plugins.bettermas.config.settings.activity.loadFailed": "Failed to load activity calendar",
   "plugins.bettermas.config.settings.activity.autoSync": "Auto-sync activity end times",
-  "plugins.bettermas.config.settings.activity.autoSyncDesc": "When enabled, fetches activity schedules for the selected games in the background at the interval below and refreshes the calendar; activities ending soon get a highlighted golden star.",
+  "plugins.bettermas.config.settings.activity.autoSyncDesc": "When enabled, fetches activity schedules for the selected games in the background at the interval below and refreshes the calendar; activities ending soon show a remaining-days badge.",
   "plugins.bettermas.config.settings.activity.games": "Games to sync",
   "plugins.bettermas.config.settings.activity.gamesDesc": "Choose which games to sync activities for (multiple allowed). Unselected games will not appear in the activity calendar.",
   "plugins.bettermas.config.settings.activity.gamesPlaceholder": "Select games",
@@ -229,6 +229,6 @@
   "plugins.bettermas.config.settings.activity.weekday7": "Sun",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "Next 7 days · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "No starts or ends in the next 7 days",
-  "plugins.bettermas.config.settings.activity.calendarHint": "Colored bars are placed on the date axis by start and end date: the golden dot is today and the ✦ star marks activities ending soon. Hover a bar or date dot for full times and event details.",
+  "plugins.bettermas.config.settings.activity.calendarHint": "Bars are placed on the date axis by start and end date: the highlighted dot is today, and bars with a remaining-days badge are ending soon. Hover a bar or date dot for full times and event details.",
   "plugins.bettermas.config.settings.activity.monthLabel": "{month}/{year}"
 }

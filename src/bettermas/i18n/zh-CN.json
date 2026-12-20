@@ -183,7 +183,7 @@
   "plugins.bettermas.config.settings.activity.loading": "正在读取活动日历…",
   "plugins.bettermas.config.settings.activity.loadFailed": "读取活动日历失败",
   "plugins.bettermas.config.settings.activity.autoSync": "自动同步活动结束时间",
-  "plugins.bettermas.config.settings.activity.autoSyncDesc": "开启后按下方间隔在后台自动抓取已选游戏的活动时间，并刷新活动日历；临近结束的活动会带上金色星标高亮显示。",
+  "plugins.bettermas.config.settings.activity.autoSyncDesc": "开启后按下方间隔在后台自动抓取已选游戏的活动时间，并刷新活动日历；临近结束的活动会显示剩余天数标签。",
   "plugins.bettermas.config.settings.activity.games": "同步活动的游戏",
   "plugins.bettermas.config.settings.activity.gamesDesc": "选择需要同步活动的游戏，可多选；取消勾选的游戏不会出现在活动日历里。",
   "plugins.bettermas.config.settings.activity.gamesPlaceholder": "请选择游戏",
@@ -229,6 +229,6 @@
   "plugins.bettermas.config.settings.activity.weekday7": "周日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "未来 7 天节点 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "未来 7 天没有开始或结束节点",
-  "plugins.bettermas.config.settings.activity.calendarHint": "色条按起止日期排在日期轴上：金色圆点是今天，✦ 星标表示即将结束；悬停色条或日期圆点可查看完整时间与节点明细。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "色条按起止日期排在日期轴上：高亮圆点是今天，带「剩 N 天」标签的色条表示即将结束；悬停色条或日期圆点可查看完整时间与节点明细。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月"
 }

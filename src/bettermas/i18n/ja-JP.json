@@ -183,7 +183,7 @@
   "plugins.bettermas.config.settings.activity.loading": "イベントカレンダーを読み込み中…",
   "plugins.bettermas.config.settings.activity.loadFailed": "イベントカレンダーの読み込みに失敗しました",
   "plugins.bettermas.config.settings.activity.autoSync": "イベント終了時刻を自動同期",
-  "plugins.bettermas.config.settings.activity.autoSyncDesc": "有効にすると下の間隔で選択ゲームのイベント時間をバックグラウンド取得し、活動カレンダーを更新します。終了が近いイベントには金色の星印が付きます。",
+  "plugins.bettermas.config.settings.activity.autoSyncDesc": "有効にすると下の間隔で選択ゲームのイベント時間をバックグラウンド取得し、活動カレンダーを更新します。終了が近いイベントには残り日数バッジが表示されます。",
   "plugins.bettermas.config.settings.activity.games": "同期するゲーム",
   "plugins.bettermas.config.settings.activity.gamesDesc": "イベントを同期するゲームを選択します（複数可）。選択を外したゲームは活動カレンダーに表示されません。",
   "plugins.bettermas.config.settings.activity.gamesPlaceholder": "ゲームを選択",
@@ -229,6 +229,6 @@
   "plugins.bettermas.config.settings.activity.weekday7": "日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "今後 7 日間の予定 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "今後 7 日間に開始・終了の予定はありません",
-  "plugins.bettermas.config.settings.activity.calendarHint": "色付きバーは開始・終了日時に応じて日付軸に配置されます。金色の丸が今日、✦ の星印が終了間近のイベントです。バーや日付の丸にカーソルを合わせると、詳細な時刻と予定を確認できます。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "バーは開始・終了日時に応じて日付軸に配置されます。強調表示された丸が今日、残り日数バッジ付きのバーが終了間近のイベントです。バーや日付の丸にカーソルを合わせると、詳細な時刻と予定を確認できます。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月"
 }

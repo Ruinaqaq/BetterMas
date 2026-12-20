@@ -2604,7 +2604,6 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
 
         const nodesRibbon = h('div', { class: 'bettermas-cal-nodes' }, [
           h('div', { class: 'bettermas-cal-nodes-head' }, [
-            h('span', { class: 'bettermas-cal-nodes-star' }, '✦'),
             h(
               'span',
               { class: 'bettermas-cal-nodes-title' },
@@ -2850,9 +2849,6 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
                 },
                 [
                   h('div', { class: 'bettermas-cal-bar-top' }, [
-                    row.status === 'ending'
-                      ? h('span', { class: 'bettermas-cal-bar-star' }, '✦')
-                      : null,
                     h(
                       'span',
                       { class: 'bettermas-cal-bar-name' },
