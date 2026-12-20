@@ -7,6 +7,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   // 安全提示告示的关闭记录：保存关闭时的插件版本。
   // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
   const NOTICE_STORAGE_KEY = 'bettermas.permissionHintDismissed'
+  // 记录插件脚本自身地址，供面板静态资源（游戏图标）基于当前 revision 拼出 URL。
+  const PLUGIN_SCRIPT_URL = (() => {
+    try {
+      const current = typeof document !== 'undefined' ? document.currentScript : null
+      return current && current.src ? String(current.src) : ''
+    } catch {
+      return ''
+    }
+  })()
 
   function readDismissedVersion() {
     try {
@@ -70,6 +79,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         summary: { total: 0, ongoing: 0, ending: 0, upcoming: 0, ended: 0 },
         activities: [],
         timeline: { start: '', end: '', total: 0, days: [] },
+      })
+      const activityView = reactive({
+        expanded: false,
+        game: 'all',
       })
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
       const LOG_SOFTWARE_GAME_LABELS = {
@@ -2474,10 +2487,47 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         // ---- 活动日历：把时效台账与未来 7 天时间线聚合到同一条日期轴上 ----
         const CAL_DAY_MS = 24 * 60 * 60 * 1000
         const CAL_GAME_KEYS = ['ys', 'sr', 'zzz', 'ww', 'ak', 'end', 'nte', 'xtlr']
+        const CAL_GAME_ICON_FILES = {
+          ys: 'game-ys.webp',
+          sr: 'game-sr.webp',
+          zzz: 'game-zzz.webp',
+          ww: 'game-ww.webp',
+          ak: 'game-ak.webp',
+          end: 'game-end.webp',
+          nte: 'game-nte.webp',
+          xtlr: 'game-xtlr.webp',
+        }
         const calGameKey = code => {
           const key = String(code || '').toLowerCase()
           return CAL_GAME_KEYS.includes(key) ? key : 'default'
         }
+        const calAssetUrl = file => {
+          if (!file) return ''
+          if (PLUGIN_SCRIPT_URL) {
+            try {
+              const scriptUrl = new URL(
+                PLUGIN_SCRIPT_URL,
+                typeof window !== 'undefined' ? window.location.href : undefined
+              )
+              const basePath = scriptUrl.pathname.slice(0, scriptUrl.pathname.lastIndexOf('/'))
+              return `${scriptUrl.origin}${basePath}/assets/${file}`
+            } catch {
+              // 回退到面板挂载信息。
+            }
+          }
+          const mount = panel.mount || {}
+          if (!mount.pluginName || !mount.revision) return ''
+          const origin =
+            typeof window !== 'undefined' &&
+            window.location &&
+            /^https?:$/.test(window.location.protocol)
+              ? window.location.origin
+              : 'http://127.0.0.1:36163'
+          return `${origin}/api/plugin/${encodeURIComponent(mount.pluginName)}/ui/${encodeURIComponent(
+            mount.revision
+          )}/assets/${file}`
+        }
+        const calGameIconUrl = gameKey => calAssetUrl(CAL_GAME_ICON_FILES[gameKey] || '')
         const padCal = value => String(value).padStart(2, '0')
         const parseCalParts = text => {
           if (!text) return null
@@ -2521,18 +2571,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         // 未来 7 天节点：按日期归集，既画在日期标尺上，也在日历上方列出明细。
         const timeline = activity.timeline || {}
         const timelineDays = Array.isArray(timeline.days) ? timeline.days : []
-        const calendarEvents = {}
-        let nextEvents = []
+        const allNextEvents = []
         timelineDays.forEach(day => {
           if (!day || !Array.isArray(day.events) || !day.events.length) return
           const parts = parseCalParts(day.date)
           if (!parts) return
-          const key = calDateKey(parts)
           const serial = calSerial(parts)
-          const events = day.events.slice()
-          calendarEvents[serial] = (calendarEvents[serial] || []).concat(events)
-          events.forEach(event => {
-            nextEvents.push({
+          day.events.forEach(event => {
+            allNextEvents.push({
               ...event,
               serial,
               parts,
@@ -2543,8 +2589,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })
         })
 
-        // 日历窗口：只展示今天及以后的数据（时间轴从今天开始，不再显示今天之前的日期与色条）。
-        const activeRows = ledgerRows
+        // 日历窗口：只展示今天及以后的数据（默认显示未来 7 天，展开后显示完整活动时间轴）。
+        const futureRows = ledgerRows
           .filter(row => row && row.status !== 'ended' && row.endAt)
           .map(row => {
             const start = parseCalParts(row.startAt)
@@ -2563,6 +2609,55 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               a.endSerial - b.endSerial ||
               String(a.row.name || '').localeCompare(String(b.row.name || ''))
           )
+
+        // 按游戏分组：只列出当前有未来活动的游戏，并用作筛选标签。
+        const gameBuckets = new Map()
+        futureRows.forEach(item => {
+          const key = calGameKey(item.row.game)
+          if (!gameBuckets.has(key)) {
+            gameBuckets.set(key, {
+              key,
+              label: item.row.gameLabel || item.row.game || key,
+              count: 0,
+            })
+          }
+          gameBuckets.get(key).count += 1
+        })
+        const gameTabs = CAL_GAME_KEYS.filter(key => gameBuckets.has(key)).map(key =>
+          gameBuckets.get(key)
+        )
+        const filterGame =
+          activityView.game !== 'all' && gameBuckets.has(activityView.game)
+            ? activityView.game
+            : 'all'
+        const filteredRows =
+          filterGame === 'all'
+            ? futureRows
+            : futureRows.filter(item => calGameKey(item.row.game) === filterGame)
+        const nextEvents =
+          filterGame === 'all'
+            ? allNextEvents
+            : allNextEvents.filter(event => calGameKey(event.game) === filterGame)
+        const calendarEvents = {}
+        nextEvents.forEach(event => {
+          calendarEvents[event.serial] = (calendarEvents[event.serial] || []).concat(event)
+        })
+        // 默认一周窗口；展开后以筛选结果的结束日作为窗口终点。
+        const weekEndSerial = todaySerial + 6
+        const expandedCalendar = Boolean(activityView.expanded)
+        const hasMoreBeyondWeek = filteredRows.some(
+          item => item.startSerial > weekEndSerial || item.endSerial > weekEndSerial
+        )
+        const winStart = todaySerial
+        let winEnd = weekEndSerial
+        if (expandedCalendar) {
+          filteredRows.forEach(item => {
+            winEnd = Math.max(winEnd, item.endSerial)
+          })
+        }
+        const visibleRows = expandedCalendar
+          ? filteredRows
+          : filteredRows.filter(item => item.startSerial <= weekEndSerial && item.endSerial >= winStart)
 
         const legendRow = h(
           'div',
@@ -2588,7 +2683,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               'span',
               { class: 'bettermas-cal-nodes-title' },
               t('settings.activity.calendarTimeline', {
-                total: Number(timeline.total) || nextEvents.length,
+                total:
+                  filterGame === 'all'
+                    ? Number(timeline.total) || nextEvents.length
+                    : nextEvents.length,
               })
             ),
             timeline.start && timeline.end
@@ -2612,6 +2710,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   const title = `${dayLabel} ${event.time || ''} ${eventKindText(event.kind)} · ${
                     event.gameLabel || event.game || ''
                   } ${event.title || ''}`
+                  const nodeGameIcon = calGameIconUrl(calGameKey(event.game))
                   return h(
                     'span',
                     {
@@ -2629,6 +2728,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                       h('span', { class: 'bettermas-cal-node-day' }, dayLabel),
                       h('span', { class: 'bettermas-cal-node-time' }, event.time || ''),
                       h('span', { class: 'bettermas-cal-node-kind' }, eventKindText(event.kind)),
+                      nodeGameIcon
+                        ? h('img', {
+                            class: 'bettermas-cal-node-game',
+                            src: nodeGameIcon,
+                            alt: '',
+                            'aria-hidden': 'true',
+                            draggable: false,
+                            loading: 'lazy',
+                          })
+                        : null,
                       h('span', { class: 'bettermas-cal-node-title' }, event.title || ''),
                     ]
                   )
@@ -2642,14 +2751,45 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ])
 
         let calendarCanvas = null
-        let rangeTitle = null
-        if (activeRows.length) {
-          // 时间轴固定从今天开始，只向后延伸到最晚结束日（至少覆盖未来 7 天）。
-          const winStart = todaySerial
-          let winEnd = todaySerial + 6
-          activeRows.forEach(item => {
-            winEnd = Math.max(winEnd, item.endSerial)
-          })
+        let rangeTitle = t('settings.activity.monthLabel', {
+          year: todayParts.y,
+          month: todayParts.m,
+        })
+        const renderCalendarFooter = () => {
+          const showToggle = expandedCalendar || hasMoreBeyondWeek
+          return h('div', { class: 'bettermas-cal-footer' }, [
+            h('span', { class: 'bettermas-cal-hint' }, t('settings.activity.calendarHint')),
+            showToggle
+              ? h(
+                  antd.Button,
+                  {
+                    type: 'link',
+                    size: 'small',
+                    class: 'bettermas-cal-expand-btn',
+                    'aria-expanded': expandedCalendar,
+                    onClick: () => {
+                      activityView.expanded = !activityView.expanded
+                    },
+                  },
+                  {
+                    icon: h(icons.DownOutlined, {
+                      class: [
+                        'bettermas-cal-expand-icon',
+                        expandedCalendar ? 'bettermas-cal-expand-icon--up' : null,
+                      ],
+                    }),
+                    default: () =>
+                      t(
+                        expandedCalendar
+                          ? 'settings.activity.calendarCollapse'
+                          : 'settings.activity.calendarExpand'
+                      ),
+                  }
+                )
+              : null,
+          ])
+        }
+        if (visibleRows.length) {
           const totalDays = winEnd - winStart + 1
           const gridStyle = {
             gridTemplateColumns: `repeat(${totalDays}, minmax(0, 1fr))`,
@@ -2682,7 +2822,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               events,
               isToday,
               isMonthStart,
-              showBubble: isToday || isMonthStart || events.length > 0,
+              showBubble: totalDays <= 7 || isToday || isMonthStart || events.length > 0,
             })
           }
           rangeTitle = monthSegments.length
@@ -2791,13 +2931,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
           const labelCells = []
           const laneRows = []
-          activeRows.forEach((item, index) => {
+          visibleRows.forEach((item, index) => {
             const row = item.row
             const startClamped = Math.max(item.startSerial, winStart)
             const endClamped = Math.min(item.endSerial, winEnd)
             const leftPct = ((startClamped - winStart) / totalDays) * 100
             const widthPct = Math.max(0.8, ((endClamped - startClamped + 1) / totalDays) * 100)
             const clippedLeft = item.startSerial < winStart
+            const clippedRight = item.endSerial > winEnd
             const gameKey = calGameKey(row.game)
             const statusClass =
               row.status === 'ending'
@@ -2813,6 +2954,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               : `~${calMd(item.end)}`
             const labelMeta = [gameLabel, rangeText].filter(Boolean).join(' · ')
             const avatarText = String(gameLabel || '?').trim().slice(0, 1) || '?'
+            const avatarIcon = calGameIconUrl(gameKey)
             const startShort =
               item.startSerial < winStart
                 ? calMd(todayParts)
@@ -2824,11 +2966,24 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             const rowKey = `${row.externalKey || row.name || 'activity'}-${index}`
             labelCells.push(
               h('div', { class: 'bettermas-cal-label', key: rowKey, title: tooltip }, [
-                h(
-                  'span',
-                  { class: ['bettermas-cal-avatar', `bettermas-cal-game--${gameKey}`] },
-                  avatarText
-                ),
+                avatarIcon
+                  ? h('img', {
+                      class: [
+                        'bettermas-cal-avatar',
+                        'bettermas-cal-avatar--img',
+                        `bettermas-cal-game--${gameKey}`,
+                      ],
+                      src: avatarIcon,
+                      alt: '',
+                      'aria-hidden': 'true',
+                      draggable: false,
+                      loading: 'lazy',
+                    })
+                  : h(
+                      'span',
+                      { class: ['bettermas-cal-avatar', `bettermas-cal-game--${gameKey}`] },
+                      avatarText
+                    ),
                 h('span', { class: 'bettermas-cal-label-text' }, [
                   h('span', { class: 'bettermas-cal-label-name' }, row.name || ''),
                   h('span', { class: 'bettermas-cal-label-meta' }, labelMeta),
@@ -2844,6 +2999,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     'bettermas-cal-bar',
                     statusClass,
                     clippedLeft ? 'bettermas-cal-bar--clip-left' : null,
+                    clippedRight ? 'bettermas-cal-bar--clip-right' : null,
                   ],
                   style: { left: `${leftPct}%`, width: `${widthPct}%` },
                   title: tooltip,
@@ -2883,7 +3039,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const board = h('div', { class: 'bettermas-cal-board' }, [sideCol, mainCol])
           calendarCanvas = h('div', { class: 'bettermas-activity-calendar-scroll' }, [
             h('div', { class: 'bettermas-activity-calendar' }, board),
-            h('p', { class: 'bettermas-cal-hint' }, t('settings.activity.calendarHint')),
+            renderCalendarFooter(),
+          ])
+        } else if (filteredRows.length) {
+          calendarCanvas = h('div', { class: 'bettermas-activity-calendar-scroll' }, [
+            h(
+              'div',
+              { class: 'bettermas-cal-empty' },
+              t('settings.activity.calendarWeekEmpty')
+            ),
+            renderCalendarFooter(),
           ])
         }
 
@@ -2895,6 +3060,90 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             : null,
           legendRow,
         ])
+
+        const gameTabsRow = gameTabs.length
+          ? h(
+              'div',
+              {
+                class: 'bettermas-cal-games',
+                role: 'tablist',
+                'aria-label': t('settings.activity.calendarGameFilter'),
+              },
+              [
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: [
+                      'bettermas-cal-game-tab',
+                      filterGame === 'all' ? 'bettermas-cal-game-tab--active' : null,
+                    ],
+                    role: 'tab',
+                    'aria-selected': filterGame === 'all',
+                    title: t('settings.activity.calendarAllGames'),
+                    onClick: () => {
+                      activityView.game = 'all'
+                    },
+                  },
+                  [
+                    h(
+                      'span',
+                      { class: 'bettermas-cal-game-tab-label' },
+                      t('settings.activity.calendarAllGames')
+                    ),
+                    h(
+                      'span',
+                      { class: 'bettermas-cal-game-tab-count' },
+                      String(futureRows.length)
+                    ),
+                  ]
+                ),
+                ...gameTabs.map(tab => {
+                  const iconUrl = calGameIconUrl(tab.key)
+                  const active = filterGame === tab.key
+                  return h(
+                    'button',
+                    {
+                      type: 'button',
+                      key: tab.key,
+                      class: [
+                        'bettermas-cal-game-tab',
+                        active ? 'bettermas-cal-game-tab--active' : null,
+                      ],
+                      role: 'tab',
+                      'aria-selected': active,
+                      title: tab.label,
+                      onClick: () => {
+                        activityView.game = tab.key
+                      },
+                    },
+                    [
+                      iconUrl
+                        ? h('img', {
+                            class: 'bettermas-cal-game-tab-icon',
+                            src: iconUrl,
+                            alt: '',
+                            'aria-hidden': 'true',
+                            draggable: false,
+                            loading: 'lazy',
+                          })
+                        : null,
+                      h('span', { class: 'bettermas-cal-game-tab-label' }, tab.label),
+                      h(
+                        'span',
+                        { class: 'bettermas-cal-game-tab-count' },
+                        String(tab.count)
+                      ),
+                    ]
+                  )
+                }),
+              ]
+            )
+          : null
+
+        const metaOngoing = filteredRows.filter(item => item.row.status === 'ongoing').length
+        const metaEnding = filteredRows.filter(item => item.row.status === 'ending').length
+        const metaUpcoming = filteredRows.filter(item => item.row.status === 'upcoming').length
 
         const calendarPanel = h(
           'div',
@@ -2909,14 +3158,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 'span',
                 { class: 'bettermas-activity-section-meta' },
                 t('settings.activity.ledgerMeta', {
-                  total: Number(summary.total) || 0,
-                  ongoing: Number(summary.ongoing) || 0,
-                  ending: Number(summary.ending) || 0,
-                  upcoming: Number(summary.upcoming) || 0,
+                  total: filteredRows.length,
+                  ongoing: metaOngoing,
+                  ending: metaEnding,
+                  upcoming: metaUpcoming,
                 })
               ),
             ]),
             toolbar,
+            gameTabsRow,
             nodesRibbon,
             calendarCanvas ||
               h('div', { class: 'bettermas-log-empty' }, t('settings.activity.ledgerEmpty')),

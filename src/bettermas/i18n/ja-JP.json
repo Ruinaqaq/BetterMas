@@ -179,7 +179,7 @@
   "plugins.bettermas.config.settings.log.notifyNoChannel": "AUTO-MAS の通知チャネルが未設定または無効です",
   "plugins.bettermas.config.settings.log.notifyFailed": "集計画像の送信に失敗しました",
   "plugins.bettermas.config.settings.activity.title": "イベントカレンダー",
-  "plugins.bettermas.config.settings.activity.help": "SRA のイベントソースから各ゲームのイベント開始・終了時刻を同期し、期限台帳と今後 7 日間のタイムラインを 1 つの活動カレンダーにまとめます。イベントは開始・終了日時に応じて日付軸に並び、今後 7 日間の開始・終了予定は日付目盛りに表示され詳細も一覧できます。有効にすると設定した間隔でバックグラウンド同期し、「今すぐ同期」も利用できます。",
+  "plugins.bettermas.config.settings.activity.help": "SRA のイベントソースから各ゲームのイベント開始・終了時刻を同期し、期限台帳と今後 7 日間のタイムラインを 1 つの活動カレンダーにまとめます。既定では今後 7 日間を表示し、ゲームごとに切り替えたり、展開して今後のイベントをすべて表示したりできます。今後 7 日間の開始・終了予定は日付目盛りに表示され詳細も一覧できます。有効にすると設定した間隔でバックグラウンド同期し、「今すぐ同期」も利用できます。",
   "plugins.bettermas.config.settings.activity.loading": "イベントカレンダーを読み込み中…",
   "plugins.bettermas.config.settings.activity.loadFailed": "イベントカレンダーの読み込みに失敗しました",
   "plugins.bettermas.config.settings.activity.autoSync": "イベント終了時刻を自動同期",
@@ -229,7 +229,12 @@
   "plugins.bettermas.config.settings.activity.weekday7": "日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "今後 7 日間の予定 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "今後 7 日間に開始・終了の予定はありません",
-  "plugins.bettermas.config.settings.activity.calendarHint": "タイムラインは今日から始まり、バーは開始・終了日時に応じて配置されます。青い縦線が今日、青いバーが進行中、オレンジ赤のバーが終了間近、点線のバーが開始前です。バーや日付の丸にカーソルを合わせると、詳細な時刻と予定を確認できます。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "既定では今後 7 日間を表示し、白い縦線が今日を示します。上部でゲームを切り替え、展開するとすべてのイベントを表示します。バーや日付の丸にカーソルを合わせると詳細な時刻と予定を確認できます。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月",
-  "plugins.bettermas.config.settings.activity.calendarColumn": "イベント"
+  "plugins.bettermas.config.settings.activity.calendarColumn": "イベント",
+  "plugins.bettermas.config.settings.activity.calendarAllGames": "すべて",
+  "plugins.bettermas.config.settings.activity.calendarGameFilter": "ゲームで表示切替",
+  "plugins.bettermas.config.settings.activity.calendarExpand": "すべてのイベントを表示",
+  "plugins.bettermas.config.settings.activity.calendarCollapse": "1週間に折りたたむ",
+  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "今週はこのゲームのイベントがありません。展開すると今後のイベントを確認できます。"
 }

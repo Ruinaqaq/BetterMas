@@ -179,7 +179,7 @@
   "plugins.bettermas.config.settings.log.notifyNoChannel": "未配置或未启用 AUTO-MAS 通知渠道",
   "plugins.bettermas.config.settings.log.notifyFailed": "发送汇总图失败",
   "plugins.bettermas.config.settings.activity.title": "活动日历",
-  "plugins.bettermas.config.settings.activity.help": "自动从 SRA 活动源同步各游戏的活动开始与结束时间，把时效台账与未来 7 天时间线聚合成一份活动日历：活动按起止日期排在日期轴上，未来 7 天的开始 / 结束节点标在日期标尺上并列出明细。开启后按设定间隔在后台自动同步，也可以手动点「立即同步」。",
+  "plugins.bettermas.config.settings.activity.help": "自动从 SRA 活动源同步各游戏的活动开始与结束时间，把时效台账与未来 7 天时间线聚合成一份活动日历：默认显示未来 7 天的日期轴，可按游戏切换查看，展开后显示全部未来活动，未来 7 天的开始 / 结束节点标在日期标尺上并列出明细。开启后按设定间隔在后台自动同步，也可以手动点「立即同步」。",
   "plugins.bettermas.config.settings.activity.loading": "正在读取活动日历…",
   "plugins.bettermas.config.settings.activity.loadFailed": "读取活动日历失败",
   "plugins.bettermas.config.settings.activity.autoSync": "自动同步活动结束时间",
@@ -229,7 +229,12 @@
   "plugins.bettermas.config.settings.activity.weekday7": "周日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "未来 7 天节点 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "未来 7 天没有开始或结束节点",
-  "plugins.bettermas.config.settings.activity.calendarHint": "时间轴从今天开始，色条按起止日期排在日期轴上：蓝色竖线标出今天，蓝色色条为进行中、橙红色为即将结束、虚线为未开始；悬停色条或日期圆点可查看完整时间与节点明细。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "默认显示未来 7 天，白色竖线标出今天；顶部可按游戏切换查看，展开后显示全部活动；悬停色条或日期圆点可查看完整时间与节点明细。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月",
-  "plugins.bettermas.config.settings.activity.calendarColumn": "活动"
+  "plugins.bettermas.config.settings.activity.calendarColumn": "活动",
+  "plugins.bettermas.config.settings.activity.calendarAllGames": "全部",
+  "plugins.bettermas.config.settings.activity.calendarGameFilter": "按游戏查看",
+  "plugins.bettermas.config.settings.activity.calendarExpand": "展开完整活动",
+  "plugins.bettermas.config.settings.activity.calendarCollapse": "收起为一周",
+  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "本周没有该游戏的活动，展开可查看后续活动。"
 }

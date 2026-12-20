@@ -179,7 +179,7 @@
   "plugins.bettermas.config.settings.log.notifyNoChannel": "No AUTO-MAS notification channel is configured or enabled",
   "plugins.bettermas.config.settings.log.notifyFailed": "Failed to send summary images",
   "plugins.bettermas.config.settings.activity.title": "Activity Calendar",
-  "plugins.bettermas.config.settings.activity.help": "Automatically syncs activity start and end times for each game from the SRA activity feed and combines the expiry ledger with the 7-day timeline into one activity calendar: activities sit on the date axis by start/end date, and starts/ends in the next 7 days are marked on the date ruler with a detail strip. When enabled it syncs in the background at the configured interval, and you can also click \"Sync now\".",
+  "plugins.bettermas.config.settings.activity.help": "Automatically syncs activity start and end times for each game from the SRA activity feed and combines the expiry ledger with the 7-day timeline into one activity calendar: shows the next 7 days by default, lets you switch between games, and expands to all upcoming activities, with starts and ends in the next 7 days marked on the date ruler and listed in the detail strip. When enabled it syncs in the background at the configured interval, and you can also click \"Sync now\".",
   "plugins.bettermas.config.settings.activity.loading": "Loading activity calendar…",
   "plugins.bettermas.config.settings.activity.loadFailed": "Failed to load activity calendar",
   "plugins.bettermas.config.settings.activity.autoSync": "Auto-sync activity end times",
@@ -229,7 +229,12 @@
   "plugins.bettermas.config.settings.activity.weekday7": "Sun",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "Next 7 days · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "No starts or ends in the next 7 days",
-  "plugins.bettermas.config.settings.activity.calendarHint": "The timeline starts today, and bars are placed by start and end date: the blue vertical line marks today; blue bars are ongoing, orange-red bars end soon, and dashed bars are upcoming. Hover a bar or date dot for full times and event details.",
+  "plugins.bettermas.config.settings.activity.calendarHint": "Shows the next 7 days by default, with a white vertical line marking today. Switch games above or expand to see all activities; hover a bar or date dot for full times and event details.",
   "plugins.bettermas.config.settings.activity.monthLabel": "{month}/{year}",
-  "plugins.bettermas.config.settings.activity.calendarColumn": "Activity"
+  "plugins.bettermas.config.settings.activity.calendarColumn": "Activity",
+  "plugins.bettermas.config.settings.activity.calendarAllGames": "All",
+  "plugins.bettermas.config.settings.activity.calendarGameFilter": "Filter by game",
+  "plugins.bettermas.config.settings.activity.calendarExpand": "Show all activities",
+  "plugins.bettermas.config.settings.activity.calendarCollapse": "Show one week",
+  "plugins.bettermas.config.settings.activity.calendarWeekEmpty": "No activities for this game this week. Expand to see upcoming activities."
 }
