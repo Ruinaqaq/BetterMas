@@ -2810,7 +2810,7 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
             const endClamped = Math.min(item.endSerial, winEnd)
             const leftPct = ((startClamped - winStart) / totalDays) * 100
             const widthPct = Math.max(0.8, ((endClamped - startClamped + 1) / totalDays) * 100)
-            const compact = widthPct < 8
+            const compact = widthPct < 6
             const clippedLeft = item.startSerial < winStart
             const gameKey = calGameKey(row.game)
             const rangeText = item.start
@@ -2886,10 +2886,7 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
             { class: 'bettermas-activity-calendar-scroll' },
             h(
               'div',
-              {
-                class: 'bettermas-activity-calendar',
-                style: { minWidth: `${Math.max(680, totalDays * 16)}px` },
-              },
+              { class: 'bettermas-activity-calendar' },
               [monthsRow, rulerRow, body]
             )
           )
