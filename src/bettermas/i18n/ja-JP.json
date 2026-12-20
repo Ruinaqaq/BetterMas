@@ -229,6 +229,7 @@
   "plugins.bettermas.config.settings.activity.weekday7": "日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "今後 7 日間の予定 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "今後 7 日間に開始・終了の予定はありません",
-  "plugins.bettermas.config.settings.activity.calendarHint": "バーは開始・終了日時に応じて日付軸に配置されます。強調表示された丸が今日、残り日数バッジ付きのバーが終了間近のイベントです。バーや日付の丸にカーソルを合わせると、詳細な時刻と予定を確認できます。",
-  "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月"
+  "plugins.bettermas.config.settings.activity.calendarHint": "バーは開始・終了日時に応じて日付軸に配置されます。青い縦線が今日、青いバーが進行中、オレンジ赤のバーが終了間近、点線のバーが開始前です。バーや日付の丸にカーソルを合わせると、詳細な時刻と予定を確認できます。",
+  "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月",
+  "plugins.bettermas.config.settings.activity.calendarColumn": "イベント"
 }

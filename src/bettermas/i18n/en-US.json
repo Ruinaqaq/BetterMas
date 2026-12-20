@@ -229,6 +229,7 @@
   "plugins.bettermas.config.settings.activity.weekday7": "Sun",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "Next 7 days · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "No starts or ends in the next 7 days",
-  "plugins.bettermas.config.settings.activity.calendarHint": "Bars are placed on the date axis by start and end date: the highlighted dot is today, and bars with a remaining-days badge are ending soon. Hover a bar or date dot for full times and event details.",
-  "plugins.bettermas.config.settings.activity.monthLabel": "{month}/{year}"
+  "plugins.bettermas.config.settings.activity.calendarHint": "Bars are placed on the date axis by start and end date: the blue vertical line marks today; blue bars are ongoing, orange-red bars end soon, and dashed bars are upcoming. Hover a bar or date dot for full times and event details.",
+  "plugins.bettermas.config.settings.activity.monthLabel": "{month}/{year}",
+  "plugins.bettermas.config.settings.activity.calendarColumn": "Activity"
 }

@@ -2461,7 +2461,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
-const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
+        const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
         const statusTextOf = status =>
           status === 'ending'
             ? t('settings.activity.statusEnding')
@@ -2518,7 +2518,7 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
           })()
         const todaySerial = calSerial(todayParts)
 
-        // 未来 7 天节点：按日期归集，既画在日期标尺上，也在日历下方列出明细。
+        // 未来 7 天节点：按日期归集，既画在日期标尺上，也在日历上方列出明细。
         const timeline = activity.timeline || {}
         const timelineDays = Array.isArray(timeline.days) ? timeline.days : []
         const calendarEvents = {}
@@ -2563,39 +2563,18 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
               String(a.row.name || '').localeCompare(String(b.row.name || ''))
           )
 
-        const gameLegend = []
-        const seenGames = new Map()
-        activeRows.forEach(item => {
-          const key = calGameKey(item.row.game)
-          if (!seenGames.has(key)) {
-            const entry = {
-              key,
-              label: item.row.gameLabel || item.row.game || key,
-              count: 0,
-            }
-            seenGames.set(key, entry)
-            gameLegend.push(entry)
-          }
-          seenGames.get(key).count += 1
-        })
-
-        const legendRow = gameLegend.length
-          ? h(
-              'div',
-              { class: 'bettermas-cal-legend' },
-              gameLegend.map(entry =>
-                h('span', { class: 'bettermas-cal-legend-item', key: entry.key }, [
-                  h('span', {
-                    class: [
-                      'bettermas-cal-legend-dot',
-                      `bettermas-cal-game--${entry.key}`,
-                    ],
-                  }),
-                  h('span', {}, `${entry.label} · ${entry.count}`),
-                ])
-              )
-            )
-          : null
+        const legendRow = h(
+          'div',
+          { class: 'bettermas-cal-legend' },
+          ['ongoing', 'ending', 'upcoming'].map(status =>
+            h('span', { class: 'bettermas-cal-legend-item', key: status }, [
+              h('span', {
+                class: `bettermas-cal-legend-dot bettermas-cal-legend-dot--${status}`,
+              }),
+              h('span', {}, statusTextOf(status)),
+            ])
+          )
+        )
 
         const eventKindText = kind =>
           kind === 'start'
@@ -2662,6 +2641,7 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
         ])
 
         let calendarCanvas = null
+        let rangeTitle = null
         if (activeRows.length) {
           let winStart = todaySerial
           let winEnd = todaySerial + 6
@@ -2704,6 +2684,11 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
               showBubble: isToday || isMonthStart || events.length > 0,
             })
           }
+          rangeTitle = monthSegments.length
+            ? monthSegments.length === 1
+              ? monthSegments[0].label
+              : `${monthSegments[0].label} — ${monthSegments[monthSegments.length - 1].label}`
+            : null
           const monthsRow = h(
             'div',
             { class: 'bettermas-cal-months', style: gridStyle },
@@ -2796,97 +2781,104 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
               h('div', {
                 class: [
                   'bettermas-cal-grid-cell',
-                  cell.isToday ? 'bettermas-cal-grid-cell--today' : null,
                   cell.isMonthStart ? 'bettermas-cal-grid-cell--month' : null,
                 ],
                 key: cell.serial,
               })
             )
           )
-          const trackRows = activeRows.map((item, index) => {
+
+          const labelCells = []
+          const laneRows = []
+          activeRows.forEach((item, index) => {
             const row = item.row
             const startClamped = Math.max(item.startSerial, winStart)
             const endClamped = Math.min(item.endSerial, winEnd)
             const leftPct = ((startClamped - winStart) / totalDays) * 100
             const widthPct = Math.max(0.8, ((endClamped - startClamped + 1) / totalDays) * 100)
-            const compact = widthPct < 6
             const clippedLeft = item.startSerial < winStart
             const gameKey = calGameKey(row.game)
-            const rangeText = item.start
-              ? `${calMd(item.start)} ~ ${calMd(item.end)}`
-              : `~ ${calMd(item.end)}`
-            const chipText =
+            const statusClass =
               row.status === 'ending'
-                ? t('settings.activity.daysLeft', { days: Number(row.daysLeft) || 0 })
+                ? 'bettermas-cal-status--ending'
                 : row.status === 'upcoming'
-                  ? t('settings.activity.statusUpcoming')
-                  : ''
+                  ? 'bettermas-cal-status--upcoming'
+                  : 'bettermas-cal-status--ongoing'
+            const gameLabel = row.gameLabel || row.game || ''
+            const rangeText = item.start
+              ? `${calMd(item.start)}–${calMd(item.end)}`
+              : `~${calMd(item.end)}`
+            const labelMeta = [gameLabel, rangeText].filter(Boolean).join(' · ')
+            const avatarText = String(gameLabel || '?').trim().slice(0, 1) || '?'
             const timeRange = `${formatActivityShort(row.startAt) || '—'} ~ ${formatActivityShort(row.endAt)}`
-            const tooltip = `${row.gameLabel || row.game || ''} · ${row.name || ''}\n${timeRange}\n${statusTextOf(
+            const tooltip = `${gameLabel} · ${row.name || ''}\n${timeRange}\n${statusTextOf(
               row.status
             )}${row.status === 'ending' ? ` · ${t('settings.activity.daysLeft', { days: Number(row.daysLeft) || 0 })}` : ''}`
-            return h(
-              'div',
-              {
-                class: 'bettermas-cal-track',
-                key: `${row.externalKey || row.name || 'activity'}-${index}`,
-                style: gridStyle,
-              },
+            const rowKey = `${row.externalKey || row.name || 'activity'}-${index}`
+            labelCells.push(
+              h('div', { class: 'bettermas-cal-label', key: rowKey, title: tooltip }, [
+                h(
+                  'span',
+                  { class: ['bettermas-cal-avatar', `bettermas-cal-game--${gameKey}`] },
+                  avatarText
+                ),
+                h('span', { class: 'bettermas-cal-label-text' }, [
+                  h('span', { class: 'bettermas-cal-label-name' }, row.name || ''),
+                  h('span', { class: 'bettermas-cal-label-meta' }, labelMeta),
+                ]),
+              ])
+            )
+            laneRows.push(
               h(
                 'div',
-                {
+                { class: 'bettermas-cal-lane-row', key: rowKey },
+                h('div', {
                   class: [
                     'bettermas-cal-bar',
-                    `bettermas-cal-game--${gameKey}`,
-                    row.status === 'ending' ? 'bettermas-cal-bar--ending' : null,
-                    row.status === 'upcoming' ? 'bettermas-cal-bar--upcoming' : null,
-                    compact ? 'bettermas-cal-bar--compact' : null,
+                    statusClass,
                     clippedLeft ? 'bettermas-cal-bar--clip-left' : null,
                   ],
                   style: { left: `${leftPct}%`, width: `${widthPct}%` },
                   title: tooltip,
                   'aria-label': tooltip.replace(/\n/g, ' · '),
-                },
-                [
-                  h('div', { class: 'bettermas-cal-bar-top' }, [
-                    h(
-                      'span',
-                      { class: 'bettermas-cal-bar-name' },
-                      row.name || ''
-                    ),
-                  ]),
-                  h('div', { class: 'bettermas-cal-bar-meta' }, [
-                    h('span', { class: 'bettermas-cal-bar-date' }, rangeText),
-                    chipText
-                      ? h(
-                          'span',
-                          {
-                            class: [
-                              'bettermas-cal-bar-chip',
-                              row.status === 'ending'
-                                ? 'bettermas-cal-bar-chip--ending'
-                                : 'bettermas-cal-bar-chip--upcoming',
-                            ],
-                          },
-                          chipText
-                        )
-                      : null,
-                  ]),
-                ]
+                })
               )
             )
           })
-          const body = h('div', { class: 'bettermas-cal-body' }, [gridOverlay, ...trackRows])
-          calendarCanvas = h(
-            'div',
-            { class: 'bettermas-activity-calendar-scroll' },
+
+          const nowRatio = (todaySerial - winStart + 0.5) / totalDays
+          const sideCol = h('div', { class: 'bettermas-cal-side' }, [
+            h('div', { class: 'bettermas-cal-corner' }, t('settings.activity.calendarColumn')),
+            ...labelCells,
+          ])
+          const mainCol = h('div', { class: 'bettermas-cal-main' }, [
+            h('div', { class: 'bettermas-cal-axis' }, [monthsRow, rulerRow]),
+            h('div', { class: 'bettermas-cal-lanes' }, [gridOverlay, ...laneRows]),
             h(
               'div',
-              { class: 'bettermas-activity-calendar' },
-              [monthsRow, rulerRow, body]
-            )
-          )
+              { class: 'bettermas-cal-now', style: { left: `${nowRatio * 100}%` } },
+              h(
+                'span',
+                { class: 'bettermas-cal-now-pill' },
+                `${t('settings.activity.today')} ${todayParts.m}/${todayParts.d}`
+              )
+            ),
+          ])
+          const board = h('div', { class: 'bettermas-cal-board' }, [sideCol, mainCol])
+          calendarCanvas = h('div', { class: 'bettermas-activity-calendar-scroll' }, [
+            h('div', { class: 'bettermas-activity-calendar' }, board),
+            h('p', { class: 'bettermas-cal-hint' }, t('settings.activity.calendarHint')),
+          ])
         }
+
+        const toolbar = h('div', { class: 'bettermas-cal-toolbar' }, [
+          rangeTitle
+            ? h('div', { class: 'bettermas-cal-range' }, [
+                h('span', { class: 'bettermas-cal-range-title' }, rangeTitle),
+              ])
+            : null,
+          legendRow,
+        ])
 
         const calendarPanel = h(
           'div',
@@ -2908,11 +2900,10 @@ const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
                 })
               ),
             ]),
+            toolbar,
             nodesRibbon,
-            legendRow,
             calendarCanvas ||
               h('div', { class: 'bettermas-log-empty' }, t('settings.activity.ledgerEmpty')),
-            h('p', { class: 'bettermas-cal-hint' }, t('settings.activity.calendarHint')),
           ]
         )
 
