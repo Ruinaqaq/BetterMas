@@ -375,3 +375,53 @@ def test_save_store_is_valid_json_without_leftover_tmp(activity_calendar, tmp_pa
     assert raw["version"] == ac.STORE_VERSION
     assert raw["activities"] == []
     assert sorted(p.name for p in tmp_path.iterdir()) == [ac.STORE_FILENAME]
+
+
+def test_parse_sra_payload_uses_version_cover_as_fallback(activity_calendar):
+    ac = activity_calendar
+    payload = {
+        "cover": "https://example.com/version.jpg",
+        "activities": [
+            {
+                "name": "有独立配图",
+                "startTime": "2026-12-01T04:00:00",
+                "endTime": "2027-01-01T03:59:59",
+                "cover": "https://example.com/own.jpg",
+            },
+            {
+                "name": "缺配图",
+                "startTime": "2026-12-02T04:00:00",
+                "endTime": "2027-01-02T03:59:59",
+            },
+        ],
+    }
+    entries = ac.parse_sra_payload(payload, source="ys", now=_now())
+    by_name = {row["name"]: row for row in entries}
+    assert by_name["有独立配图"]["cover"] == "https://example.com/own.jpg"
+    assert by_name["有独立配图"]["coverFallback"] is False
+    assert by_name["缺配图"]["cover"] == "https://example.com/version.jpg"
+    assert by_name["缺配图"]["coverFallback"] is True
+
+
+def test_cover_cache_names_and_prune(activity_calendar, tmp_path):
+    ac = activity_calendar
+    now = _now()
+    assert ac.normalize_cover_cache("0123456789abcdef01234567.jpg") == "0123456789abcdef01234567.jpg"
+    assert ac.normalize_cover_cache("../evil.jpg") == ""
+    assert ac.normalize_cover_cache("not-a-hash.png") == ""
+    assert ac.cover_media_type("0123456789abcdef01234567.webp") == "image/webp"
+    assert ac.cover_file_path(tmp_path, "../evil.jpg") is None
+
+    cover_dir = ac.cover_cache_dir(tmp_path)
+    cover_dir.mkdir(parents=True)
+    keep = cover_dir / "0123456789abcdef01234567.jpg"
+    stale = cover_dir / "111111111111111111111111.png"
+    keep.write_bytes(b"x")
+    stale.write_bytes(b"y")
+    entry = _entry(ac, key="ys:A", game="ys", name="A", start=now, end=now + timedelta(days=2))
+    entry["coverCache"] = keep.name
+    ac.save_store(tmp_path, {"activities": [entry]})
+    assert keep.exists()
+    assert not stale.exists()
+    loaded = ac.load_store(tmp_path)
+    assert loaded["activities"][0]["coverCache"] == keep.name

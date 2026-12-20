@@ -2566,9 +2566,50 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           xtlr: '#429e58',
         }
         const calAccentOf = gameKey => CAL_GAME_ACCENTS[gameKey] || '#748196'
+        const calPluginBaseUrl = () => {
+          if (PLUGIN_SCRIPT_URL) {
+            try {
+              const scriptUrl = new URL(
+                PLUGIN_SCRIPT_URL,
+                typeof window !== 'undefined' ? window.location.href : undefined
+              )
+              const marker = scriptUrl.pathname.lastIndexOf('/ui/')
+              if (marker > 0) {
+                return `${scriptUrl.origin}${scriptUrl.pathname.slice(0, marker)}`
+              }
+            } catch {
+              // 回退到面板挂载信息。
+            }
+          }
+          const mount = panel.mount || {}
+          if (!mount.pluginName) return ''
+          const origin =
+            typeof window !== 'undefined' &&
+            window.location &&
+            /^https?:$/.test(window.location.protocol)
+              ? window.location.origin
+              : 'http://127.0.0.1:36163'
+          return `${origin}/api/plugin/${encodeURIComponent(mount.pluginName)}`
+        }
         const calCoverUrl = row => {
+          const file = String(row?.coverCache || '').trim()
+          if (file && /^[0-9a-f]{24}\.(?:jpg|png|webp|gif)$/i.test(file)) {
+            const base = calPluginBaseUrl()
+            if (base) {
+              return `${base}/activity_calendar/cover?file=${encodeURIComponent(file)}`
+            }
+          }
           const text = String(row?.cover || '').trim()
           return /^https?:\/\//i.test(text) ? text : ''
+        }
+        const calArtPos = row => {
+          if (!row?.coverFallback) return '50% 36%'
+          const seed = String(row?.externalKey || row?.name || '')
+          let hash = 0
+          for (let index = 0; index < seed.length; index += 1) {
+            hash = (hash * 31 + seed.charCodeAt(index)) >>> 0
+          }
+          return `${18 + (hash % 65)}% 42%`
         }
         const calStampText = (row, clippedRight = false) => {
           const startParts = parseCalParts(row?.startAt)
@@ -2983,9 +3024,15 @@ if (visibleRows.length) {
                   src: cover,
                   alt: '',
                   draggable: false,
-                  loading: 'lazy',
+                  loading: 'eager',
                   decoding: 'async',
                   referrerpolicy: 'no-referrer',
+                  style: { objectPosition: calArtPos(row) },
+                  onLoad: event => {
+                    const image = event.target
+                    const bar = image?.closest?.('.bettermas-cal-bar')
+                    if (bar) bar.classList.add('bettermas-cal-bar--art')
+                  },
                   onError: event => {
                     const image = event.target
                     const bar = image?.closest?.('.bettermas-cal-bar')
@@ -3008,7 +3055,7 @@ if (visibleRows.length) {
                 h(
                   'div',
                   {
-                    class: ['bettermas-cal-bar', hasArt ? 'bettermas-cal-bar--art' : null],
+                    class: 'bettermas-cal-bar',
                     style: barStyle,
                     title: tooltip,
                     'aria-label': tooltip.replace(/\n/g, ' · '),

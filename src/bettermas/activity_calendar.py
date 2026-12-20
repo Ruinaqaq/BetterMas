@@ -56,6 +56,26 @@ DEFAULT_INTERVAL_HOURS = 6
 MAX_ACTIVITY_NAME = 80
 MAX_ACTIVITY_COVER = 500
 MAX_SYNC_MESSAGE = 300
+#: 活动头图本地缓存目录（相对 data/bettermas）
+COVER_DIR_NAME = "activity_covers"
+MAX_COVER_BYTES = 5 * 1024 * 1024
+_COVER_NAME_RE = re.compile(r"^[0-9a-f]{24}\.(?:jpg|png|webp|gif)$")
+COVER_MEDIA_TYPES = {
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "gif": "image/gif",
+}
+#: 明日方舟 SRA 数据不带配图，用 PRTS 活动一览补齐
+PRTS_ACTIVITY_URL = "https://prts.wiki/w/%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88"
+PRTS_HEADERS = {"User-Agent": "AUTO-MAS"}
+_PRTS_ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
+_PRTS_CELL = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
+_PRTS_NAME = re.compile(r"<a[^>]*>(.*?)</a>", re.S)
+_PRTS_IMAGE = re.compile(r'src="(https://media\.prts\.wiki/[^"]+)"')
+_PRTS_THUMB_WIDTH = re.compile(r"/\d+px-")
+_PRTS_TAG = re.compile(r"<[^>]+>")
+_PRTS_START = re.compile(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})")
 
 _STATUS_ORDER = {"ending": 0, "ongoing": 0, "upcoming": 1, "ended": 2}
 _SYNC_FETCH_TIMEOUT = SRA_TIMEOUT_SECONDS
@@ -163,6 +183,7 @@ def parse_sra_payload(
     if not isinstance(items, list):
         return []
     horizon = to_tz(now) - timedelta(hours=ACTIVITY_STALE_HOURS)
+    version_cover = activity_cover(payload.get("cover"))
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in items:
@@ -181,6 +202,8 @@ def parse_sra_payload(
         if key in seen:
             continue
         seen.add(key)
+        own_cover = activity_cover(entry.get("cover"))
+        cover = own_cover or version_cover
         out.append(
             {
                 "externalKey": key,
@@ -188,7 +211,8 @@ def parse_sra_payload(
                 "name": name[:MAX_ACTIVITY_NAME],
                 "startAt": iso(start_at) if start_at is not None else None,
                 "endAt": iso(end_at),
-                "cover": activity_cover(entry.get("cover")),
+                "cover": cover,
+                "coverFallback": bool(cover and not own_cover),
             }
         )
     return out
@@ -230,6 +254,208 @@ async def fetch_sra_activities(source: str) -> dict[str, Any]:
 Fetcher = Callable[[str], Awaitable[Mapping[str, Any]]]
 
 
+# ==================== 活动头图缓存 ====================
+
+
+def cover_cache_dir(data_dir: str | os.PathLike[str]) -> Path:
+    return Path(data_dir) / COVER_DIR_NAME
+
+
+def normalize_cover_cache(value: object) -> str:
+    """校验本地头图缓存文件名，只接受 SHA1 前缀 + 常见图片后缀。"""
+    text = str(value or "").strip().lower()
+    return text if _COVER_NAME_RE.match(text) else ""
+
+
+def cover_media_type(name: object) -> str:
+    text = normalize_cover_cache(name)
+    if not text:
+        return "application/octet-stream"
+    return COVER_MEDIA_TYPES.get(text.rsplit(".", 1)[-1], "application/octet-stream")
+
+
+def cover_file_path(
+    data_dir: str | os.PathLike[str], name: object
+) -> Path | None:
+    safe = normalize_cover_cache(name)
+    if not safe:
+        return None
+    return cover_cache_dir(data_dir) / safe
+
+
+def _cover_url_key(url: str) -> str:
+    return hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+
+
+def _sniff_image(data: bytes) -> tuple[str, str] | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg", "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif", "image/gif"
+    return None
+
+
+def cache_cover_sync(
+    url: object, cache_dir: str | os.PathLike[str] | None
+) -> str:
+    """下载并缓存活动头图到本地，返回安全文件名；失败返回空串。
+
+    活动源图片多为第三方图床，浏览器直连可能被防盗链/网络环境拦掉，
+    同步时顺手落盘，页面统一走本地接口取图。
+    """
+    link = activity_cover(url)
+    if not link or cache_dir is None:
+        return ""
+    directory = Path(cache_dir)
+    key = _cover_url_key(link)
+    try:
+        for suffix in COVER_MEDIA_TYPES:
+            existing = directory / f"{key}.{suffix}"
+            if existing.is_file() and 0 < existing.stat().st_size <= MAX_COVER_BYTES:
+                return existing.name
+    except OSError:
+        pass
+    headers = {
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+        ),
+    }
+    if "hdslb.com" in link or "bilibili.com" in link:
+        headers["Referer"] = "https://www.bilibili.com/"
+    try:
+        request = urllib.request.Request(link, headers=headers)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            raw = response.read(MAX_COVER_BYTES + 1)
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return ""
+    if not raw or len(raw) > MAX_COVER_BYTES:
+        return ""
+    sniffed = _sniff_image(raw)
+    if sniffed is None:
+        return ""
+    filename = f"{key}.{sniffed[0]}"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".cover.", suffix=".tmp", dir=str(directory)
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+            os.replace(temp_name, directory / filename)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        return ""
+    return filename
+
+
+async def cache_cover(url: object, cache_dir: str | os.PathLike[str] | None) -> str:
+    return await asyncio.to_thread(cache_cover_sync, url, cache_dir)
+
+
+def prune_cover_cache(
+    data_dir: str | os.PathLike[str], activities: Iterable[Mapping[str, Any]]
+) -> None:
+    """清理不再被任何活动引用的缓存头图。"""
+    directory = cover_cache_dir(data_dir)
+    if not directory.is_dir():
+        return
+    keep = {
+        normalize_cover_cache(row.get("coverCache"))
+        for row in activities
+        if isinstance(row, Mapping)
+    }
+    keep.discard("")
+    try:
+        for child in directory.iterdir():
+            if child.is_file() and child.name not in keep:
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _prts_text(fragment: str) -> str:
+    return re.sub(r"\s+", " ", _PRTS_TAG.sub("", fragment)).strip()
+
+
+def _title_key(text: object) -> str:
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(text or "").lower())
+
+
+def fetch_prts_covers_sync() -> dict[str, str]:
+    """从 PRTS 活动一览抓取配图索引：按活动名与开始时间双键保存，失败返回空表。"""
+    try:
+        request = urllib.request.Request(PRTS_ACTIVITY_URL, headers=PRTS_HEADERS)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            page = response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {}
+    covers: dict[str, str] = {}
+    for row in _PRTS_ROW.findall(page):
+        cells = _PRTS_CELL.findall(row)
+        if len(cells) < 2:
+            continue
+        cover_match = _PRTS_IMAGE.search(row)
+        if cover_match is None:
+            continue
+        cover = _PRTS_THUMB_WIDTH.sub("/1300px-", cover_match.group(1))
+        cover = activity_cover(cover)
+        if not cover:
+            continue
+        name_match = _PRTS_NAME.search(cells[1])
+        if name_match is not None:
+            name = _prts_text(name_match.group(1))
+            name_key = _title_key(name)
+            if name_key:
+                covers.setdefault(f"name:{name_key}", cover)
+        start_match = _PRTS_START.search(_prts_text(cells[0]))
+        if start_match is not None:
+            year, month, day, hour, minute = start_match.groups()
+            covers.setdefault(f"at:{year}-{month}-{day}T{hour}:{minute}", cover)
+    return covers
+
+
+def _match_prts_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> str:
+    if not covers:
+        return ""
+    start_at = parse_time(entry.get("startAt")) if entry.get("startAt") else None
+    if start_at is not None:
+        exact = covers.get(f"at:{start_at:%Y-%m-%dT%H:%M}")
+        if exact:
+            return exact
+    name_key = _title_key(entry.get("name"))
+    if not name_key:
+        return ""
+    direct = covers.get(f"name:{name_key}")
+    if direct:
+        return direct
+    for key, cover in covers.items():
+        if not key.startswith("name:"):
+            continue
+        candidate = key[5:]
+        if candidate and (candidate in name_key or name_key in candidate):
+            return cover
+    return ""
+
+
+async def fetch_prts_covers() -> dict[str, str]:
+    return await asyncio.to_thread(fetch_prts_covers_sync)
+
+
 # ==================== 存储 ====================
 
 
@@ -262,6 +488,8 @@ def _normalize_activity(raw: object) -> dict[str, Any] | None:
         "startAt": iso(start_at) if start_at is not None else None,
         "endAt": iso(end_at),
         "cover": activity_cover(raw.get("cover")),
+        "coverFallback": bool(raw.get("coverFallback")),
+        "coverCache": normalize_cover_cache(raw.get("coverCache")),
     }
 
 
@@ -325,6 +553,7 @@ def save_store(data_dir: str | os.PathLike[str], store: Mapping[str, Any]) -> No
         except OSError:
             pass
         raise
+    prune_cover_cache(directory, payload["activities"])
 
 
 # ==================== 同步与合并 ====================
@@ -349,10 +578,12 @@ async def sync_activities(
     now: datetime,
     *,
     fetch: Fetcher | None = None,
+    cache_dir: str | os.PathLike[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """按所选游戏同步活动：成功同步的游戏以最新列表为准，失败的游戏保留旧数据。
 
     返回 ``(activities, outcome)``；``activities`` 已按结束时间排序，可直接落盘。
+    传入 ``cache_dir`` 时顺带下载活动头图到本地缓存并写入 ``coverCache``。
     """
     now = to_tz(now)
     selected = parse_games(games)
@@ -391,6 +622,39 @@ async def sync_activities(
         for entry in entries:
             fresh[entry["externalKey"]] = entry
 
+    # 明日方舟的 SRA 数据既没有单活动配图也没有版本封面，用 PRTS 活动一览补齐。
+    if cache_dir is not None and "ak" in done:
+        ak_missing = [
+            entry
+            for entry in fresh.values()
+            if entry["game"] == "ak" and not entry.get("cover")
+        ]
+        if ak_missing:
+            try:
+                prts_covers = await fetch_prts_covers()
+            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                prts_covers = {}
+            for entry in ak_missing:
+                cover = activity_cover(_match_prts_cover(entry, prts_covers))
+                if cover:
+                    entry["cover"] = cover
+                    entry["coverFallback"] = False
+
+    if cache_dir is not None:
+        cover_urls = sorted(
+            {entry["cover"] for entry in fresh.values() if entry.get("cover")}
+        )
+        if cover_urls:
+            cached = await asyncio.gather(
+                *(cache_cover(url, cache_dir) for url in cover_urls)
+            )
+            by_url = dict(zip(cover_urls, cached))
+            for entry in fresh.values():
+                if entry.get("cover"):
+                    entry["coverCache"] = normalize_cover_cache(
+                        by_url.get(entry["cover"], "")
+                    )
+
     old_by_key = {entry["externalKey"]: entry for entry in old_list}
     done_set = set(done)
     selected_set = set(selected)
@@ -405,6 +669,8 @@ async def sync_activities(
             or old_entry.get("startAt") != entry["startAt"]
             or old_entry.get("name") != entry["name"]
             or old_entry.get("cover", "") != entry.get("cover", "")
+            or bool(old_entry.get("coverFallback")) != bool(entry.get("coverFallback"))
+            or old_entry.get("coverCache", "") != entry.get("coverCache", "")
         ):
             updated += 1
         kept[key] = entry
@@ -599,10 +865,14 @@ def build_view(
 
 __all__ = [
     "ACTIVITY_STALE_HOURS",
+    "COVER_DIR_NAME",
+    "COVER_MEDIA_TYPES",
     "DEFAULT_INTERVAL_HOURS",
     "ENDING_SOON_DAYS",
+    "MAX_COVER_BYTES",
     "MAX_INTERVAL_HOURS",
     "MIN_INTERVAL_HOURS",
+    "PRTS_ACTIVITY_URL",
     "SRA_ACTIVITY_BASE",
     "SRA_GAMES",
     "SRA_GAME_LABELS",
@@ -612,7 +882,14 @@ __all__ = [
     "activity_cover",
     "activity_external_key",
     "build_view",
+    "cache_cover",
+    "cache_cover_sync",
     "clamp_interval_hours",
+    "cover_cache_dir",
+    "cover_file_path",
+    "cover_media_type",
+    "fetch_prts_covers",
+    "fetch_prts_covers_sync",
     "fetch_sra_activities",
     "fetch_sra_activities_sync",
     "game_label",
@@ -622,9 +899,11 @@ __all__ = [
     "load_store",
     "new_store",
     "normalize_activities",
+    "normalize_cover_cache",
     "parse_games",
     "parse_sra_payload",
     "parse_time",
+    "prune_cover_cache",
     "save_store",
     "should_auto_sync",
     "sync_activities",

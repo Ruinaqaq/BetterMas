@@ -32,6 +32,7 @@ from auto_mas_core import (
     plugin_route,
     ui,
 )
+from fastapi import Response
 from pydantic import Field, model_validator
 
 from . import activity_calendar, log_summary
@@ -806,6 +807,7 @@ class BetterMasPlugin(BasePlugin):
                 games,
                 store.get("activities") or [],
                 datetime.now(activity_calendar.UTC8),
+                cache_dir=activity_calendar.cover_cache_dir(self._data_dir()),
             )
             store["activities"] = activities
             store["lastSyncAt"] = outcome["lastAt"]
@@ -867,6 +869,23 @@ class BetterMasPlugin(BasePlugin):
             logger.exception("bettermas: 读取活动日历失败")
             return {"code": 500, "status": "error", "message": str(exc)}
         return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/activity_calendar/cover")
+    async def activity_calendar_cover(self, request: Any) -> Response:
+        """返回同步时缓存的本地活动头图，避免第三方图床防盗链导致图片裂开。"""
+        name = request.query_params.get("file", "")
+        path = activity_calendar.cover_file_path(self._data_dir(), name)
+        if path is None or not path.is_file():
+            return Response(status_code=404)
+        try:
+            content = await asyncio.to_thread(path.read_bytes)
+        except OSError:
+            return Response(status_code=404)
+        return Response(
+            content=content,
+            media_type=activity_calendar.cover_media_type(name),
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     @plugin_route("/activity_calendar/sync", methods=["POST"])
     async def activity_calendar_sync(self, request: Any) -> dict[str, Any]:

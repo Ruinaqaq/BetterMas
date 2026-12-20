@@ -1652,6 +1652,7 @@
     left: 0;
     top: 0;
     z-index: 0;
+    display: none;
     width: var(--cal-art-width, 100%);
     max-width: none;
     height: 100%;
@@ -1669,6 +1670,10 @@
       #000 var(--cal-art-fade-start, 66.67%),
       transparent var(--cal-art-fade-end, 100%)
     );
+  }
+
+  .bettermas-cal-bar--art .bettermas-cal-art {
+    display: block;
   }
 
   .bettermas-cal-bar-title {
