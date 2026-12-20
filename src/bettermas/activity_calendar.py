@@ -644,8 +644,12 @@ def cache_static_cover_sync(
     filename = f"{_cover_url_key(f'bettermas-static:{path.name}')}.{sniffed[0]}"
     target = Path(cache_dir) / filename
     try:
-        if target.is_file() and target.stat().st_size == len(raw):
-            return filename
+        if target.is_file():
+            try:
+                if target.read_bytes() == raw:
+                    return filename
+            except OSError:
+                pass
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, temp_name = tempfile.mkstemp(
             prefix=".cover.", suffix=".tmp", dir=str(target.parent)
