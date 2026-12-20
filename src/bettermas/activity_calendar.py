@@ -335,6 +335,49 @@ def _sniff_image(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _trim_biligame_activity_frame(data: bytes) -> bytes:
+    """裁掉 Biligame 星铁活动图里自带的游戏公告窗口深色边框。
+
+    活动一览里的截图是 690×320（约 2.15:1）：外圈 4px 深色窗口边 + 3px 浅色描边，
+    顶部还有 14px 深色标题栏 + 3px 浅色描边。只处理同比例模板图，失败时保持原图。
+    """
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+    except ImportError:
+        return data
+    try:
+        with Image.open(BytesIO(data)) as image:
+            width, height = image.size
+            if width < 80 or height < 80:
+                return data
+            ratio = width / height
+            if ratio < 2.0 or ratio > 2.3:
+                return data
+            left = max(4, round(width * 7 / 690))
+            right = max(4, round(width * 7 / 690))
+            top = max(8, round(height * 17 / 320))
+            bottom = max(4, round(height * 7 / 320))
+            if width - left - right < 40 or height - top - bottom < 40:
+                return data
+            cropped = image.convert("RGB").crop(
+                (left, top, width - right, height - bottom)
+            )
+            out = BytesIO()
+            if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                cropped.save(out, "PNG", optimize=True)
+            elif data.startswith(b"\xff\xd8\xff"):
+                cropped.save(out, "JPEG", quality=90, optimize=True)
+            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                cropped.save(out, "WEBP", quality=90)
+            else:
+                return data
+            return out.getvalue()
+    except Exception:  # noqa: BLE001 - 图片处理失败时退回原图，不影响同步
+        return data
+
+
 def cache_cover_sync(
     url: object, cache_dir: str | os.PathLike[str] | None
 ) -> str:
@@ -347,7 +390,9 @@ def cache_cover_sync(
     if not link or cache_dir is None:
         return ""
     directory = Path(cache_dir)
-    key = _cover_url_key(link)
+    is_biligame = "biligame.com" in link
+    key_source = f"biligame-frame-v1:{link}" if is_biligame else link
+    key = _cover_url_key(key_source)
     try:
         for suffix in COVER_MEDIA_TYPES:
             existing = directory / f"{key}.{suffix}"
@@ -364,7 +409,7 @@ def cache_cover_sync(
     }
     if "hdslb.com" in link or "bilibili.com" in link:
         headers["Referer"] = "https://www.bilibili.com/"
-    elif "biligame.com" in link:
+    elif is_biligame:
         headers["Referer"] = "https://wiki.biligame.com/"
     try:
         request = urllib.request.Request(link, headers=headers)
@@ -374,6 +419,8 @@ def cache_cover_sync(
         return ""
     if not raw or len(raw) > MAX_COVER_BYTES:
         return ""
+    if is_biligame:
+        raw = _trim_biligame_activity_frame(raw)
     sniffed = _sniff_image(raw)
     if sniffed is None:
         return ""
@@ -641,7 +688,7 @@ def cache_static_cover_sync(
     sniffed = _sniff_image(raw)
     if sniffed is None:
         return ""
-    filename = f"{_cover_url_key(f'bettermas-static:{path.name}')}.{sniffed[0]}"
+    filename = f"{hashlib.sha1(raw).hexdigest()[:24]}.{sniffed[0]}"
     target = Path(cache_dir) / filename
     try:
         if target.is_file():

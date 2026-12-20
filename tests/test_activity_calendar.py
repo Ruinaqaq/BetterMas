@@ -435,6 +435,27 @@ def test_match_title_cover_and_static_cover_fallback(activity_calendar, tmp_path
     assert (tmp_path / cached).is_file()
 
 
+def test_trim_biligame_activity_frame_removes_window_border(activity_calendar):
+    pytest = __import__("pytest")
+    Image = pytest.importorskip("PIL.Image")
+    from io import BytesIO
+
+    ac = activity_calendar
+    image = Image.new("RGB", (690, 320), (59, 59, 59))
+    from PIL import ImageDraw
+
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((4, 14, 685, 315), fill=(230, 230, 230))
+    draw.rectangle((7, 17, 682, 312), fill=(120, 150, 180))
+    buffer = BytesIO()
+    image.save(buffer, "PNG")
+    trimmed = ac._trim_biligame_activity_frame(buffer.getvalue())
+    result = Image.open(BytesIO(trimmed)).convert("RGB")
+    assert result.size == (676, 296)
+    assert result.getpixel((0, 0)) == (120, 150, 180)
+    assert result.getpixel((result.width - 1, result.height - 1)) == (120, 150, 180)
+
+
 def test_cover_cache_names_and_prune(activity_calendar, tmp_path):
     ac = activity_calendar
     now = _now()
