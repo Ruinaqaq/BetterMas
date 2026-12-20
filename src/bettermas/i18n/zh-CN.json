@@ -229,7 +229,7 @@
   "plugins.bettermas.config.settings.activity.weekday7": "周日",
   "plugins.bettermas.config.settings.activity.calendarTimeline": "未来 7 天节点 · {total}",
   "plugins.bettermas.config.settings.activity.calendarTimelineEmpty": "未来 7 天没有开始或结束节点",
-  "plugins.bettermas.config.settings.activity.calendarHint": "色条按起止日期排在日期轴上：蓝色竖线标出今天，蓝色色条为进行中、橙红色为即将结束、虚线为未开始；悬停色条或日期圆点可查看完整时间与节点明细。",
+  "plugins.bettermas.config.settings.activity.calendarHint": "时间轴从今天开始，色条按起止日期排在日期轴上：蓝色竖线标出今天，蓝色色条为进行中、橙红色为即将结束、虚线为未开始；悬停色条或日期圆点可查看完整时间与节点明细。",
   "plugins.bettermas.config.settings.activity.monthLabel": "{year}年{month}月",
   "plugins.bettermas.config.settings.activity.calendarColumn": "活动"
 }

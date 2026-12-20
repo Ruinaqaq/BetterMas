@@ -2543,7 +2543,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })
         })
 
-        // 日历窗口：从最早一条未结束活动的开始日，到最晚一条活动的结束日（至少覆盖未来 7 天）。
+        // 日历窗口：只展示今天及以后的数据（时间轴从今天开始，不再显示今天之前的日期与色条）。
         const activeRows = ledgerRows
           .filter(row => row && row.status !== 'ended' && row.endAt)
           .map(row => {
@@ -2556,6 +2556,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             return { row, start, end, startSerial, endSerial }
           })
           .filter(Boolean)
+          .filter(item => item.endSerial >= todaySerial)
           .sort(
             (a, b) =>
               a.startSerial - b.startSerial ||
@@ -2643,10 +2644,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         let calendarCanvas = null
         let rangeTitle = null
         if (activeRows.length) {
-          let winStart = todaySerial
+          // 时间轴固定从今天开始，只向后延伸到最晚结束日（至少覆盖未来 7 天）。
+          const winStart = todaySerial
           let winEnd = todaySerial + 6
           activeRows.forEach(item => {
-            winStart = Math.min(winStart, item.startSerial)
             winEnd = Math.max(winEnd, item.endSerial)
           })
           const totalDays = winEnd - winStart + 1
@@ -2805,12 +2806,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   ? 'bettermas-cal-status--upcoming'
                   : 'bettermas-cal-status--ongoing'
             const gameLabel = row.gameLabel || row.game || ''
-            const rangeText = item.start
-              ? `${calMd(item.start)}–${calMd(item.end)}`
+            // 今天之前已经开始的活动，展示区间从今天起算，不再显示过去的起止日期。
+            const visibleStart = item.startSerial < winStart ? todayParts : item.start
+            const rangeText = visibleStart
+              ? `${calMd(visibleStart)}–${calMd(item.end)}`
               : `~${calMd(item.end)}`
             const labelMeta = [gameLabel, rangeText].filter(Boolean).join(' · ')
             const avatarText = String(gameLabel || '?').trim().slice(0, 1) || '?'
-            const timeRange = `${formatActivityShort(row.startAt) || '—'} ~ ${formatActivityShort(row.endAt)}`
+            const startShort =
+              item.startSerial < winStart
+                ? calMd(todayParts)
+                : formatActivityShort(row.startAt) || '—'
+            const timeRange = `${startShort} ~ ${formatActivityShort(row.endAt)}`
             const tooltip = `${gameLabel} · ${row.name || ''}\n${timeRange}\n${statusTextOf(
               row.status
             )}${row.status === 'ending' ? ` · ${t('settings.activity.daysLeft', { days: Number(row.daysLeft) || 0 })}` : ''}`
@@ -2846,7 +2853,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             )
           })
 
-          const nowRatio = (todaySerial - winStart + 0.5) / totalDays
+          const nowShifted = new Date(Date.now() + 8 * 60 * 60 * 1000)
+          const nowDayFraction =
+            (nowShifted.getUTCHours() * 60 + nowShifted.getUTCMinutes()) / (24 * 60)
+          const nowRatio = (todaySerial - winStart + nowDayFraction) / totalDays
           const sideCol = h('div', { class: 'bettermas-cal-side' }, [
             h('div', { class: 'bettermas-cal-corner' }, t('settings.activity.calendarColumn')),
             ...labelCells,
@@ -2856,7 +2866,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h('div', { class: 'bettermas-cal-lanes' }, [gridOverlay, ...laneRows]),
             h(
               'div',
-              { class: 'bettermas-cal-now', style: { left: `${nowRatio * 100}%` } },
+              {
+                class: [
+                  'bettermas-cal-now',
+                  nowRatio < 0.12 ? 'bettermas-cal-now--near-start' : null,
+                ],
+                style: { left: `${nowRatio * 100}%` },
+              },
               h(
                 'span',
                 { class: 'bettermas-cal-now-pill' },

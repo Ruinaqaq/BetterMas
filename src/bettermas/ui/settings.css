@@ -1698,6 +1698,11 @@
     transform: translateX(-50%);
   }
 
+  .bettermas-cal-now--near-start .bettermas-cal-now-pill {
+    left: 4px;
+    transform: none;
+  }
+
   .bettermas-cal-hint {
     margin: 0;
     padding: 7px 12px;
