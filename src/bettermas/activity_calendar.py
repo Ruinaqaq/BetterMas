@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 UTC8 = timezone(timedelta(hours=8))
 DAY = timedelta(days=1)
@@ -102,12 +103,61 @@ _HTML_ATTR_ALT = re.compile(r'\balt="([^"]*)"', re.I)
 _HTML_ATTR_SRC = re.compile(r'\bsrc="([^"]+)"', re.I)
 _HTML_THUMB_SUFFIX = re.compile(r"/\d+px-[^/]+$")
 
+#: 绝区零官方公告接口（只取「…活动说明」公告的横幅，补齐 SRA 缺图活动）
+ZZZ_ANN_LIST_URL = (
+    "https://announcement-api.mihoyo.com/common/nap_cn/announcement/api/getAnnList"
+    "?game=nap&game_biz=nap_cn&lang=zh-cn&bundle_id=nap_cn"
+    "&platform=pc&region=prod_gf_cn&level=60&uid=100000000"
+)
+
+#: 异环 NodWiki 活动列表（服务端 HTML 内含每个活动的官方活动背景图）
+NTE_NODWIKI_EVENTS_URL = "https://nod.wiki/zh-cn/nte/wiki?nte=events"
+_NODWIKI_CARD = re.compile(
+    r'<a\b[^>]*class="[^"]*\bev-card\b[^"]*"[^>]*>(.*?)</a>', re.S | re.I
+)
+_NODWIKI_TITLE = re.compile(r"<strong[^>]*>(.*?)</strong>", re.S | re.I)
+_NODWIKI_CI = re.compile(r'data-ci-r2="([^"]+)"', re.I)
+_NODWIKI_TAG = re.compile(r"<[^>]+>")
+
+#: 星塔旅人官方公告列表（活动说明的 thumbnail 即活动封面）
+XTLR_NEWS_URL = "https://stellasora.yostar.cn/api/resource/news?index={index}"
+XTLR_NEWS_PAGES = 6
+XTLR_HEADERS = {
+    "Accept": "application/json,text/plain,*/*",
+    "Referer": "https://stellasora.yostar.cn/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
+
 #: 没有稳定动态图源的常驻玩法 / 尚未发布公告的活动，使用随插件打包的活动图
+#: （动态图源全部不可用时也会作为兜底，保证每个活动都有封面）
 STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("ys", "幻想真境剧诗", "ys-theater.jpg"),
     ("ys", "深境螺旋", "ys-abyss.jpg"),
     ("ys", "风之歌与花之名", "ys-windsong.jpg"),
     ("sr", "混沌回忆", "sr-moc.jpg"),
+    ("zzz", "满格音浪大作战", "zzz-mange.jpg"),
+    ("zzz", "星途赴约", "zzz-xingtu.jpg"),
+    ("zzz", "「嗯呢」从天降", "zzz-enen.jpg"),
+    ("zzz", "畅所欲言茶话会", "zzz-chahua.jpg"),
+    ("zzz", "心意不可思议", "zzz-xinyi.jpg"),
+    ("zzz", "启幕编演", "zzz-qimu.jpg"),
+    ("zzz", "迷宫诡域", "zzz-migong.jpg"),
+    ("zzz", "惊喜派送中", "zzz-jingxi.jpg"),
+    ("zzz", "数据悬赏", "zzz-shuju.jpg"),
+    ("zzz", "咔嚓！热点追踪", "zzz-kacha.jpg"),
+    ("nte", "环期赏令", "nte-huanqi-ling.jpg"),
+    ("nte", "异象竞逐", "nte-yixiang.jpg"),
+    ("nte", "昔日旧影", "nte-xiri.jpg"),
+    ("nte", "环期赠礼", "nte-huanqi-gift.jpg"),
+    ("nte", "零度同行", "nte-lingdu.jpg"),
+    ("nte", "活力焕能", "nte-huoli.jpg"),
+    ("ww", "风之所向", "ww-fengzhi.jpg"),
+    ("xtlr", "紧急悬赏", "xtlr-xuanshang.jpg"),
+    ("xtlr", "灾变防线", "xtlr-zaiabian.jpg"),
+    ("xtlr", "巅峰巡回", "xtlr-xunhui.jpg"),
 )
 STATIC_ACTIVITY_COVER_DIR = Path("ui") / "assets" / "activity"
 
@@ -652,6 +702,146 @@ async def fetch_biligame_sr_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_biligame_sr_covers_sync)
 
 
+def fetch_zzz_ann_covers_sync() -> dict[str, str]:
+    """从绝区零官方公告接口抓取「…活动说明」横幅，返回 归一化标题 -> 横幅地址。"""
+    try:
+        request = urllib.request.Request(ZZZ_ANN_LIST_URL, headers=MIHOYO_HEADERS)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            raw = response.read(4 * 1024 * 1024)
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {}
+    data = payload.get("data") if isinstance(payload, Mapping) else None
+    groups = data.get("list") if isinstance(data, Mapping) else None
+    if not isinstance(groups, list):
+        return {}
+    covers: dict[str, str] = {}
+    for group in groups:
+        if not isinstance(group, Mapping):
+            continue
+        entries = group.get("list")
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if not isinstance(item, Mapping):
+                continue
+            title = re.sub(r"<[^>]+>", "", html.unescape(str(item.get("title") or "")))
+            # 只收「活动说明」公告：修改说明 / 维护公告的横幅是通用公告图，会张冠李戴。
+            if "活动说明" not in title:
+                continue
+            title_key = _title_key(title)
+            cover = activity_cover(item.get("banner"))
+            if title_key and cover:
+                covers.setdefault(title_key, cover)
+    return covers
+
+
+async def fetch_zzz_ann_covers() -> dict[str, str]:
+    return await asyncio.to_thread(fetch_zzz_ann_covers_sync)
+
+
+def fetch_nte_nodwiki_covers_sync() -> dict[str, str]:
+    """从 NodWiki 异环活动列表抓取每个活动的官方背景图，返回 归一化活动名 -> 图片地址。"""
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": "https://nod.wiki/",
+        "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    }
+    try:
+        request = urllib.request.Request(NTE_NODWIKI_EVENTS_URL, headers=headers)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            page = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return {}
+    covers: dict[str, str] = {}
+    for card in _NODWIKI_CARD.findall(page):
+        title_match = _NODWIKI_TITLE.search(card)
+        image_match = _NODWIKI_CI.search(card)
+        if title_match is None or image_match is None:
+            continue
+        name = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
+        path = html.unescape(image_match.group(1)).strip()
+        if not name or not path:
+            continue
+        cover = activity_cover(urljoin(NTE_NODWIKI_EVENTS_URL, path))
+        name_key = _title_key(name)
+        if name_key and cover:
+            covers.setdefault(name_key, cover)
+    return covers
+
+
+async def fetch_nte_nodwiki_covers() -> dict[str, str]:
+    return await asyncio.to_thread(fetch_nte_nodwiki_covers_sync)
+
+
+def _fetch_xtlr_news_page_sync(index: int) -> list[Mapping[str, Any]]:
+    url = XTLR_NEWS_URL.format(index=index)
+    try:
+        request = urllib.request.Request(url, headers=XTLR_HEADERS)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            raw = response.read(4 * 1024 * 1024)
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        return []
+    data = payload.get("data") if isinstance(payload, Mapping) else None
+    rows = data.get("rows") if isinstance(data, Mapping) else None
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, Mapping)]
+
+
+async def fetch_xtlr_covers() -> dict[str, list[tuple[float, str]]]:
+    """抓取星塔旅人官方公告缩略图，返回 归一化标题 -> [(发布时间毫秒, 图片地址)]。"""
+    pages = await asyncio.gather(
+        *(
+            asyncio.to_thread(_fetch_xtlr_news_page_sync, index)
+            for index in range(1, XTLR_NEWS_PAGES + 1)
+        )
+    )
+    covers: dict[str, list[tuple[float, str]]] = {}
+    for rows in pages:
+        for item in rows:
+            title_key = _title_key(item.get("title"))
+            cover = activity_cover(item.get("thumbnail"))
+            if not title_key or not cover:
+                continue
+            publish_raw = item.get("publishTime")
+            published = (
+                float(publish_raw)
+                if isinstance(publish_raw, (int, float)) and not isinstance(publish_raw, bool)
+                else 0.0
+            )
+            covers.setdefault(title_key, []).append((published, cover))
+    return covers
+
+
+def _match_xtlr_cover(
+    entry: Mapping[str, Any], covers: Mapping[str, list[tuple[float, str]]]
+) -> str:
+    """同名活动（复刻/新一期）有多条公告时，选发布时间最接近活动开始时间的那条。"""
+    if not covers:
+        return ""
+    name_key = _title_key(entry.get("name"))
+    if not name_key:
+        return ""
+    options = covers.get(name_key)
+    if not options:
+        for candidate, items in covers.items():
+            if len(name_key) < 3 or len(candidate) < 3:
+                continue
+            if candidate in name_key or name_key in candidate:
+                options = items
+                break
+    if not options:
+        return ""
+    start_at = parse_time(entry.get("startAt")) if entry.get("startAt") else None
+    if start_at is None:
+        return max(options, key=lambda item: item[0])[1]
+    target_ms = start_at.timestamp() * 1000
+    return min(options, key=lambda item: abs(item[0] - target_ms))[1]
+
+
 def _match_static_cover(entry: Mapping[str, Any]) -> str:
     code = str(entry.get("game") or "")
     name_key = _title_key(entry.get("name"))
@@ -941,7 +1131,58 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-        # 常驻玩法 / 尚未发布公告的活动使用随插件打包的活动图。
+        # 绝区零缺图活动用官方「活动说明」公告横幅补齐。
+        zzz_missing = [
+            entry
+            for entry in fresh.values()
+            if entry["game"] == "zzz" and not entry.get("cover")
+        ]
+        if zzz_missing:
+            try:
+                zzz_covers = await fetch_zzz_ann_covers()
+            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                zzz_covers = {}
+            for entry in zzz_missing:
+                cover = activity_cover(_match_title_cover(entry, zzz_covers))
+                if cover:
+                    entry["cover"] = cover
+                    entry["coverFallback"] = False
+
+        # 异环缺图活动用 NodWiki 活动列表中的单活动背景图补齐。
+        nte_missing = [
+            entry
+            for entry in fresh.values()
+            if entry["game"] == "nte" and not entry.get("cover")
+        ]
+        if nte_missing:
+            try:
+                nte_covers = await fetch_nte_nodwiki_covers()
+            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                nte_covers = {}
+            for entry in nte_missing:
+                cover = activity_cover(_match_activity_name_cover(entry, nte_covers))
+                if cover:
+                    entry["cover"] = cover
+                    entry["coverFallback"] = False
+
+        # 星塔旅人缺图活动用官方公告列表里的活动缩略图补齐。
+        xtlr_missing = [
+            entry
+            for entry in fresh.values()
+            if entry["game"] == "xtlr" and not entry.get("cover")
+        ]
+        if xtlr_missing:
+            try:
+                xtlr_covers = await fetch_xtlr_covers()
+            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                xtlr_covers = {}
+            for entry in xtlr_missing:
+                cover = activity_cover(_match_xtlr_cover(entry, xtlr_covers))
+                if cover:
+                    entry["cover"] = cover
+                    entry["coverFallback"] = False
+
+        # 常驻玩法 / 尚未发布公告的活动 / 动态图源不可用时，使用随插件打包的活动图。
         for entry in fresh.values():
             if entry.get("cover") or entry.get("coverCache"):
                 continue
