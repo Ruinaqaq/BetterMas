@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.util
+import io
 import json
 import re
 import sys
@@ -25,6 +27,25 @@ def log_summary():
     sys.modules[package_name] = package
     spec = importlib.util.spec_from_file_location(
         f"{package_name}.log_summary", SRC_DIR / "log_summary.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    yield module
+    for name in [n for n in list(sys.modules) if n.startswith(package_name)]:
+        sys.modules.pop(name, None)
+
+
+@pytest.fixture(scope="module")
+def log_summary_image():
+    """加载日志汇总通知图模块（仍使用独立包名，避免依赖宿主）。"""
+    package_name = "_bettermas_log_summary_image_testpkg"
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(SRC_DIR)]
+    sys.modules[package_name] = package
+    spec = importlib.util.spec_from_file_location(
+        f"{package_name}.log_summary_image", SRC_DIR / "log_summary_image.py"
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -526,3 +547,127 @@ def test_discover_sources_m9a_view_without_business_logs_still_allows_autodiscov
         and source["files"] == [str(auto_log)]
         for source in sources
     )
+
+
+def _write_full_material_store(tmp_path: Path, log_summary, count: int = 40) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    items = [
+        {"name": f"测试材料{index:02d}", "qty": count - index + 1}
+        for index in range(1, count + 1)
+    ]
+    entry = {
+        "key": "full-materials",
+        "software": "bettergi",
+        "script": "原神",
+        "scriptType": "BetterGI",
+        "date": today,
+        "title": "掉落与拾取",
+        "items": items,
+        "notes": [],
+        "file": "0.log",
+        "collectedAt": f"{today}T10:00:00+08:00",
+    }
+    (data_dir / "log_summary.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "parserVersion": log_summary.PARSER_VERSION,
+                "scannedAt": "",
+                "entries": {entry["key"]: entry},
+                "files": {},
+                "sources": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return data_dir
+
+
+def test_summary_notification_image_contains_all_materials_and_no_text_list(
+    tmp_path, monkeypatch, log_summary_image
+):
+    from PIL import Image
+
+    lsi = log_summary_image
+    package = lsi.__package__
+    item_icons = importlib.import_module(f"{package}.item_icons")
+    monkeypatch.setattr(item_icons, "prefetch_icons", lambda *args, **kwargs: None)
+    monkeypatch.setattr(item_icons, "ensure_icon", lambda *args, **kwargs: None)
+    ls = importlib.import_module(f"{package}.log_summary")
+
+    data_dir = _write_full_material_store(tmp_path, ls, count=40)
+    specs = lsi.build_summary_specs(data_dir, days=7)
+    assert len(specs) == 1
+    spec = specs[0]
+    assert spec["materialCount"] == 40
+    assert "40 种材料" in spec["text"]
+    assert "完整汇总见图片" in spec["text"]
+    assert "测试材料01" not in spec["text"]
+    assert "<img" in spec["html"]
+    assert spec["imageId"] in spec["html"]
+    assert "测试材料01" not in spec["html"]
+
+    with Image.open(io.BytesIO(spec["png"])) as image:
+        # 旧的 32 种截断图高度为 998px；40 种材料完整绘制时应明显更高。
+        assert image.size[0] == lsi.IMAGE_WIDTH
+        assert image.size[1] > 1100
+
+
+def test_summary_notification_sends_one_caption_plus_image_payload(
+    tmp_path, monkeypatch, log_summary_image
+):
+    lsi = log_summary_image
+    package = lsi.__package__
+    item_icons = importlib.import_module(f"{package}.item_icons")
+    monkeypatch.setattr(item_icons, "prefetch_icons", lambda *args, **kwargs: None)
+    monkeypatch.setattr(item_icons, "ensure_icon", lambda *args, **kwargs: None)
+    ls = importlib.import_module(f"{package}.log_summary")
+    data_dir = _write_full_material_store(tmp_path, ls, count=40)
+
+    captured = []
+
+    class FakePayload:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class FakeImage:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class FakeDispatch:
+        succeeded = ("qq",)
+        attempted = 1
+        failed = ()
+
+    class FakeNotify:
+        @staticmethod
+        async def send_global(payload, **kwargs):
+            captured.append((payload, kwargs))
+            return FakeDispatch()
+
+    host = types.ModuleType("auto_mas_core")
+    notify_module = types.ModuleType("auto_mas_core.notify")
+    notify_module.NotifyPayload = FakePayload
+    notify_module.NotificationImage = FakeImage
+    notify_module.Notify = FakeNotify
+    host.notify = notify_module
+    monkeypatch.setitem(sys.modules, "auto_mas_core", host)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.notify", notify_module)
+
+    result = asyncio.run(lsi.send_summary_notifications(data_dir, days=7))
+
+    assert result["sent"] == 1
+    assert len(captured) == 1
+    payload, kwargs = captured[0]
+    assert kwargs["include_system"] is False
+    assert kwargs["empty_policy"] == "skip"
+    assert "40 种材料" in payload.text
+    assert "测试材料01" not in payload.text
+    assert "<img" in payload.html
+    assert payload.text in payload.html
+    assert len(payload.images) == 1
+    assert payload.images[0].data.startswith(b"\x89PNG")
+    assert payload.images[0].id == "log-summary-bettergi"
