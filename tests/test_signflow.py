@@ -339,7 +339,7 @@ def test_engine_waiting_login_captcha_and_reset(sf, tmp_path):
     engine = _make_engine(sf, tmp_path, clock, [target], runners={"demo": runner})
 
     async def scenario():
-        # 登录失效 → waiting(login)，不占用重试次数，也不进入自动巡检
+        # 登录失效 → waiting(login)，自动触发受 maxAttempts 限制
         assert await engine.trigger_all() == ["u1:demo"]
         await engine.wait_idle()
         view = (await engine.snapshot())["targets"][0]
@@ -390,6 +390,155 @@ def test_engine_waiting_login_captcha_and_reset(sf, tmp_path):
         assert view["state"] == state.STATE_DONE
 
     asyncio.run(scenario())
+
+
+def test_engine_waiting_login_retry_cap_and_token_update_reset(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+    calls: list[str] = []
+
+    async def runner(target):
+        calls.append(target.id)
+        raise sf.state.SignError("登录已过期", code=state.ERR_AUTH)
+
+    target = sf.state.Target(id="u1:demo", provider="demo", account_uid="u1")
+    engine = _make_engine(
+        sf,
+        tmp_path,
+        clock,
+        [target],
+        runners={"demo": runner},
+        settings=_settings(sf, enabled=True, max_attempts=3),
+    )
+
+    async def scenario():
+        # 连续 trigger_all：每次消耗一次尝试，达到上限转 blocked，不再重复请求平台
+        assert await engine.trigger_all() == ["u1:demo"]
+        await engine.wait_idle()
+        first = (await engine.snapshot())["targets"][0]
+        assert first["state"] == state.STATE_WAITING
+        assert first["waitKind"] == state.WAIT_LOGIN
+        assert first["attempt"] == 1
+
+        assert await engine.trigger_all() == ["u1:demo"]
+        await engine.wait_idle()
+        second = (await engine.snapshot())["targets"][0]
+        assert second["state"] == state.STATE_WAITING
+        assert second["attempt"] == 2
+
+        assert await engine.trigger_all() == ["u1:demo"]
+        await engine.wait_idle()
+        blocked = (await engine.snapshot())["targets"][0]
+        assert blocked["state"] == state.STATE_BLOCKED
+        assert blocked["errorCode"] == state.ERR_AUTH
+        assert blocked["attempt"] == 3
+        assert len(calls) == 3
+
+        # 达到上限后再次触发不会请求平台
+        assert await engine.trigger_all() == []
+        assert await engine.run_due() == 0
+        assert len(calls) == 3
+
+        # 更新 Token 后重置该账号的登录失效状态 → 可再次触发
+        reset_ids = await engine.reset_account_targets("u1")
+        assert reset_ids == ["u1:demo"]
+        view = (await engine.snapshot())["targets"][0]
+        assert view["state"] == state.STATE_PENDING
+        assert view["attempt"] == 0
+        assert view["errorCode"] == ""
+        assert await engine.trigger_all() == ["u1:demo"]
+        await engine.wait_idle()
+        assert len(calls) == 4
+
+        # 其他账号不受影响
+        assert await engine.reset_account_targets("other") == []
+
+    asyncio.run(scenario())
+
+
+def test_engine_manual_force_false_enabled_and_captcha_guard(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+    mode = {"value": "ok"}
+    calls: list[str] = []
+
+    async def runner(target):
+        calls.append(target.id)
+        if mode["value"] == "risk":
+            return sf.state.Outcome(
+                results=[
+                    sf.state.GameResult(
+                        key="sign",
+                        name="米游社签到",
+                        status=state.RESULT_RISK,
+                        reason="触发人机验证",
+                    )
+                ]
+            )
+        return sf.state.Outcome(
+            results=[sf.state.GameResult(key="sign", status=state.RESULT_SUCCESS)]
+        )
+
+    target = sf.state.Target(id="u1:demo", provider="demo", account_uid="u1")
+    engine = _make_engine(sf, tmp_path, clock, [target], runners={"demo": runner})
+
+    async def scenario():
+        # pending 目标：普通手动执行（force=False）可以立即执行
+        record = await engine.run_target("u1:demo", force=False)
+        assert record["state"] == state.STATE_DONE
+        assert len(calls) == 1
+
+        # 已完成：普通手动执行不重跑
+        record = await engine.run_target("u1:demo", force=False)
+        assert record["state"] == state.STATE_DONE
+        assert len(calls) == 1
+
+        # 显式 force 才重跑
+        record = await engine.run_target("u1:demo", force=True)
+        assert record["state"] == state.STATE_DONE
+        assert record["attempt"] == 2
+        assert len(calls) == 2
+
+        # 风控等待：force 也不能绕过，需等待周期结束或手动重置
+        mode["value"] = "risk"
+        await engine.reset_target("u1:demo")
+        record = await engine.run_target("u1:demo", force=False)
+        view = (await engine.snapshot())["targets"][0]
+        assert view["state"] == state.STATE_WAITING
+        assert view["waitKind"] == state.WAIT_CAPTCHA
+        with pytest.raises(sf.engine.SignFlowBusyError):
+            await engine.run_target("u1:demo", force=True)
+        assert len(calls) == 3
+
+    asyncio.run(scenario())
+
+    # 总开关关闭：手动触发 / 强制重跑均拒绝，后台 trigger_all 仍为空
+    disabled = _make_engine(
+        sf,
+        tmp_path / "disabled-manual",
+        clock,
+        [target],
+        runners={"demo": runner},
+        settings=_settings(sf, enabled=False),
+    )
+
+    async def scenario_disabled():
+        with pytest.raises(ValueError):
+            await disabled.run_target("u1:demo", force=False)
+        with pytest.raises(ValueError):
+            await disabled.run_target("u1:demo", force=True)
+        with pytest.raises(ValueError):
+            await disabled.run_all(force=False)
+        with pytest.raises(ValueError):
+            await disabled.start_target("u1:demo", force=False)
+        with pytest.raises(ValueError):
+            await disabled.start_all(force=False)
+        assert await disabled.trigger_all() == []
+        assert len(calls) == 3
+
+    asyncio.run(scenario_disabled())
 
 
 def test_engine_blocked_optional_and_result_failures(sf, tmp_path):
@@ -676,12 +825,16 @@ def test_accounts_store_roundtrip_and_public_view(sf, tmp_path):
     assert raw["accounts"][0]["MiyousheToken"] == "enc:mi-token"
     assert raw["accounts"][0]["MiyousheToken"] != "mi-token"
     assert raw["accounts"][0]["SklandToken"] == ""
+    # 米游社设备字段同样加密落盘，不再明文写入 accounts.json
+    assert raw["accounts"][0]["miyoushe_device_id"] == "enc:device-1"
+    assert '"miyoushe_device_id": "device-1"' not in raw_text
 
     # 重新加载：Token 还原为明文；公开视图不泄露明文 / 密文
     reloaded = accounts.AccountsStore(tmp_path, codec=codec)
     loaded = reloaded.get("u1")
     assert loaded is not None
     assert loaded.name == "测试账号"
+    assert loaded.miyoushe_device_id == "device-1"
     assert loaded.token("MiyousheToken") == "mi-token"
     assert loaded.token("miyoushe_token") == "mi-token"
     assert loaded.token_available()["MiyousheToken"] is True
@@ -708,20 +861,49 @@ def test_accounts_store_roundtrip_and_public_view(sf, tmp_path):
     assert reloaded.count() == 0
     assert reloaded.get("u1") is None
 
-    # 未知凭据字段拒绝；不透明旧密文原样保留
+    # 未知凭据字段拒绝；不透明旧密文解密失败时清空并标记，绝不把密文当凭据
     with pytest.raises(ValueError):
         record.token("NotAToken")
     dirty = accounts.AccountRecord.from_storage(
         {"uid": "u2", "MiyousheToken": "DPAPI:opaque"}, codec
     )
     assert dirty is not None
-    assert dirty.MiyousheToken == "DPAPI:opaque"
+    assert dirty.MiyousheToken == ""
+    assert "MiyousheToken" in dirty.credential_errors
+    assert "DPAPI:opaque" not in json.dumps(dirty.to_public(), ensure_ascii=False)
     storage = dirty.to_storage(codec)
-    assert storage["MiyousheToken"] == "DPAPI:opaque"
+    assert storage["MiyousheToken"] == ""
 
-    # 损坏账号文件回退为空
-    (tmp_path / accounts.ACCOUNTS_FILE).write_text("{oops", encoding="utf-8")
+    # 宿主加密不可用时失败关闭，绝不静默降级为明文
+    def _unavailable():
+        raise RuntimeError("host crypto missing")
+
+    original_host_codec = accounts.HostSecretCodec
+    accounts.HostSecretCodec = _unavailable
+    try:
+        with pytest.raises(accounts.CredentialError):
+            accounts.default_codec()
+    finally:
+        accounts.HostSecretCodec = original_host_codec
+
+    # HostSecretCodec 对密文解密失败必须抛 CredentialError，而不是返回密文
+    host_codec = accounts.HostSecretCodec.__new__(accounts.HostSecretCodec)
+    host_codec._decrypt = lambda value: value  # 模拟 DPAPI 失败时原样返回
+    host_codec._looks_like = None
+    with pytest.raises(accounts.CredentialError):
+        host_codec.reveal("DPAPI:opaque")
+    host_codec._decrypt = lambda value: (_ for _ in ()).throw(RuntimeError("boom"))
+    with pytest.raises(accounts.CredentialError):
+        host_codec.reveal("DPAPI:opaque")
+
+    # 损坏账号文件先备份为 .corrupt，再从空库重建
+    corrupt_path = tmp_path / accounts.ACCOUNTS_FILE
+    corrupt_path.write_text("{oops", encoding="utf-8")
     assert accounts.AccountsStore(tmp_path, codec=codec).count() == 0
+    backup = tmp_path / (accounts.ACCOUNTS_FILE + ".corrupt")
+    assert backup.is_file()
+    assert backup.read_text(encoding="utf-8") == "{oops"
+    assert not corrupt_path.exists()
 
 
 # ── migrate：来源优先级 / 幂等 / 各种来源格式 ────────────────────────────────
@@ -971,6 +1153,82 @@ def test_migrate_falls_back_to_host_config_and_legacy(sf, tmp_path):
     assert not migrate.marker_path(base_empty).exists()
 
 
+def test_migrate_host_device_fields_decrypt_before_clamp_and_encrypt_on_disk(
+    sf, tmp_path
+):
+    """宿主旧账号的设备字段是加密字段：迁移先解密再截断，落盘仍保持加密。"""
+
+    migrate = sf.migrate
+    accounts = sf.accounts
+    plain_device = "device-" + "x" * 180
+    plain_fp = "fp-" + "y" * 320
+    cipher_device = "DPAPI:" + "A" * 240
+    cipher_fp = "DPAPI:" + "B" * 320
+    assert len(cipher_device) > 128 and len(cipher_fp) > 256
+
+    class _DeviceCodec:
+        def protect(self, value: str) -> str:
+            text = str(value or "")
+            return f"enc:{text}" if text else ""
+
+        def reveal(self, value: str) -> str:
+            text = str(value or "")
+            if text == cipher_device:
+                return plain_device
+            if text == cipher_fp:
+                return plain_fp
+            if text.startswith("enc:"):
+                return text[4:]
+            if text.startswith("DPAPI:"):
+                raise accounts.CredentialError("无法解密")
+            return text
+
+    class _Group:
+        def model_dump(self):
+            return {
+                "Name": "宿主设备号",
+                "Enabled": True,
+                "MiyousheToken": "DPAPI:token-cipher",
+                "MiyousheDeviceId": cipher_device,
+                "MiyousheDeviceFp": cipher_fp,
+            }
+
+    class _Entry:
+        GameSignAccount = _Group()
+
+    class _Tools:
+        GameSign_Accounts = {"host-dev-uid": _Entry()}
+
+    class _HostConfig:
+        ToolsConfig = _Tools()
+
+    base = tmp_path / "host_device"
+    store = accounts.AccountsStore(base, codec=_DeviceCodec())
+    report = migrate.migrate_accounts(
+        base,
+        store,
+        signflow_accounts_file=tmp_path / "missing.json",
+        host_config=_HostConfig(),
+    )
+    assert report.imported == 1
+    record = store.get("host-dev-uid")
+    assert record is not None
+    assert record.miyoushe_device_id == plain_device[:128]
+    assert record.miyoushe_device_fp == plain_fp[:256]
+    # Token 解密失败：清空并标记，不保留密文
+    assert record.MiyousheToken == ""
+    assert "MiyousheToken" in record.credential_errors
+    # 落盘仍是密文，不是截断后的明文或“DPAPI:密文”
+    raw = json.loads(store.file_path.read_text(encoding="utf-8"))
+    stored = raw["accounts"][0]
+    assert stored["miyoushe_device_id"].startswith("enc:")
+    assert stored["miyoushe_device_fp"].startswith("enc:")
+    assert stored["miyoushe_device_id"] != plain_device[:128]
+    assert stored["miyoushe_device_fp"] != plain_fp[:256]
+    assert stored["miyoushe_device_id"] != cipher_device
+    assert "DPAPI:" not in json.dumps(stored, ensure_ascii=False)
+
+
 # ── service：装配层 + 假 Provider 全链路 ─────────────────────────────────────
 
 
@@ -1190,13 +1448,43 @@ def test_service_account_admin_and_start_helpers(sf, tmp_path):
         assert stored.MiyousheToken == "mi-token"
         assert stored.SklandToken == "sk-token"
 
-        # 编辑页详情：返回已保存的凭据明文，但快照列表仍只暴露是否已配置
+        # 编辑页详情：只返回「是否已配置」，绝不回传 Token 明文或密文
         detail = service.account_detail("u-new")
-        assert detail["tokens"]["MiyousheToken"] == "mi-token"
-        assert detail["tokens"]["SklandToken"] == "sk-token"
+        assert detail["tokens"]["MiyousheToken"] is True
+        assert detail["tokens"]["SklandToken"] is True
+        assert "mi-token" not in json.dumps(detail, ensure_ascii=False)
+        assert "sk-token" not in json.dumps(detail, ensure_ascii=False)
         assert "mi-token" not in json.dumps(await service.snapshot(), ensure_ascii=False)
         with pytest.raises(KeyError):
             service.account_detail("missing")
+
+        # 新账号扫码/短信登录：Token 只换回一次性 credentialId，保存时解析
+        credential_id = service.stash_login_token("KuroToken", "kuro-from-login")
+        assert isinstance(credential_id, str) and credential_id
+        assert "kuro-from-login" not in credential_id
+        with_pending = service.save_account(
+            {
+                "uid": "u-new",
+                "pendingTokens": {"KuroToken": credential_id},
+            }
+        )
+        assert with_pending["tokens"]["KuroToken"] is True
+        stored_now = service._accounts.get("u-new")
+        assert stored_now is not None
+        assert stored_now.KuroToken == "kuro-from-login"
+        # 一次性凭据用后即失效
+        with pytest.raises(ValueError):
+            service.save_account(
+                {"uid": "u-new", "pendingTokens": {"KuroToken": credential_id}}
+            )
+
+        # 已存在账号登录：Token 直接写入账号，返回公开视图（不含明文）
+        written = service.write_login_token("u-new", "TaygedoToken", "tay-from-login")
+        assert written is not None
+        assert written["tokens"]["TaygedoToken"] is True
+        assert "tay-from-login" not in json.dumps(written, ensure_ascii=False)
+        assert service._accounts.get("u-new").TaygedoToken == "tay-from-login"
+        assert service.write_login_token("missing-uid", "TaygedoToken", "x") is None
 
         # 仅切换启用状态（开关调用方式）：不传 name 时不覆盖名称
         disabled = service.save_account({"uid": "u-new", "enabled": False})
@@ -1228,6 +1516,167 @@ def test_service_account_admin_and_start_helpers(sf, tmp_path):
         assert snap["targets"] == []
 
         await service.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        sf.providers.clear_providers()
+        sf.providers.base.PROVIDERS.clear()
+
+
+def test_service_delete_cancels_inflight_and_does_not_resurrect(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+    started = None
+    cancelled = None
+
+    class BlockingProvider:
+        name = "block"
+        label = "阻塞平台"
+
+        def build_targets(self, account):
+            if not account.enabled or not account.MiyousheToken:
+                return []
+            return [
+                state.Target(
+                    id=f"{account.uid}:{self.name}",
+                    name=account.name,
+                    provider=self.name,
+                    account_uid=account.uid,
+                    account_name=account.name,
+                )
+            ]
+
+        async def sign(self, ctx):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    settings = sf.engine.SignFlowSettings(
+        enabled=True, daily_time="08:00", reset_hour=4, max_attempts=3, notify=False
+    )
+    service = sf.service.SignFlowService(
+        tmp_path / "data" / "delete_race",
+        codec=FakeCodec(),
+        settings_provider=lambda: settings,
+        host_config_provider=lambda: None,
+        signflow_accounts_file=tmp_path / "missing.json",
+        legacy_config_dir=None,
+    )
+    service.engine._clock = clock
+    service.register_provider(BlockingProvider())
+
+    async def scenario():
+        nonlocal started, cancelled
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        service.save_account(
+            {"uid": "u-del", "name": "待删号", "tokens": {"MiyousheToken": "mi"}}
+        )
+        record = await service.start_target("u-del:block", force=False)
+        assert record["state"] == state.STATE_RUNNING
+        await asyncio.wait_for(started.wait(), timeout=2)
+
+        # 删除接口：先取消并等待在途任务，再删账号
+        removed = await service.delete_account_and_cancel("u-del")
+        assert removed is True
+        assert cancelled.is_set()
+        assert "u-del:block" not in service.engine._inflight
+        snap = await service.snapshot()
+        assert snap["accounts"] == []
+        assert snap["targets"] == []
+
+        # 后台回调即使晚到，也只能更新已存在账号，不能把已删账号重新插回
+        assert service._accounts.update_token_if_exists("u-del", "MiyousheToken", "x") is False
+        assert service._accounts.update_name_if_exists("u-del", "幽灵") is False
+        assert service._accounts.mark_coin_blocked_if_exists("u-del", "2026-12-22") is False
+        assert service._accounts.get("u-del") is None
+        assert "u-del" not in {
+            item["uid"] for item in json.loads(
+                (tmp_path / "data" / "delete_race" / "accounts.json").read_text(
+                    encoding="utf-8"
+                )
+            )["accounts"]
+        }
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        sf.providers.clear_providers()
+        sf.providers.base.PROVIDERS.clear()
+
+
+def test_service_token_update_resets_login_blocked_targets(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+
+    class AuthFailProvider:
+        name = "authfail"
+        label = "登录失效平台"
+
+        def build_targets(self, account):
+            if not account.enabled or not account.MiyousheToken:
+                return []
+            return [
+                state.Target(
+                    id=f"{account.uid}:{self.name}",
+                    name=account.name,
+                    provider=self.name,
+                    account_uid=account.uid,
+                    account_name=account.name,
+                )
+            ]
+
+        async def sign(self, ctx):
+            raise state.SignError("登录已过期", code=state.ERR_AUTH)
+
+    settings = sf.engine.SignFlowSettings(
+        enabled=True, daily_time="08:00", reset_hour=4, max_attempts=2, notify=False
+    )
+    service = sf.service.SignFlowService(
+        tmp_path / "data" / "reset_auth",
+        codec=FakeCodec(),
+        settings_provider=lambda: settings,
+        host_config_provider=lambda: None,
+        signflow_accounts_file=tmp_path / "missing.json",
+        legacy_config_dir=None,
+    )
+    service.engine._clock = clock
+    service.register_provider(AuthFailProvider())
+
+    async def scenario():
+        service.save_account(
+            {"uid": "u-auth", "name": "失效号", "tokens": {"MiyousheToken": "old"}}
+        )
+        for _ in range(2):
+            assert await service.engine.trigger_all() == ["u-auth:authfail"]
+            await service.engine.wait_idle()
+        blocked = (await service.snapshot())["targets"][0]
+        assert blocked["state"] == state.STATE_BLOCKED
+        assert blocked["errorCode"] == state.ERR_AUTH
+
+        # 保存新 Token（不传 enabled 等其他字段）→ 重置该账号登录失效目标
+        account, changed = service.save_account_ex(
+            {"uid": "u-auth", "tokens": {"MiyousheToken": "new-token"}}
+        )
+        assert changed == {"MiyousheToken"}
+        assert account["tokens"]["MiyousheToken"] is True
+        reset_ids = await service.reset_login_blocked_targets("u-auth")
+        assert reset_ids == ["u-auth:authfail"]
+        view = (await service.snapshot())["targets"][0]
+        assert view["state"] == state.STATE_PENDING
+        assert view["attempt"] == 0
+
+        # 只改名字不传 Token：不触发重置逻辑
+        _, changed_name = service.save_account_ex(
+            {"uid": "u-auth", "name": "失效号-改名"}
+        )
+        assert changed_name == set()
 
     try:
         asyncio.run(scenario())

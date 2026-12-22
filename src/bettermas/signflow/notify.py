@@ -227,7 +227,10 @@ async def send_signflow_test_notification() -> dict[str, Any]:
         }
 
     title = "签到结果（测试通知）"
-    note = "这是一条 BetterMas 签到测试通知，以下为虚假签到数据，不会触发真实签到。"
+    note = (
+        "这是一条 BetterMas 签到测试通知，以下为虚假签到数据，不会触发真实签到；"
+        "附带的图片仅用于测试通知效果，真实签到通知只发送文字结果。"
+    )
     image_id = "bettermas-signflow-test"
     text = f"{note}\n\n{summary['text']}"
     lines_html = "".join(

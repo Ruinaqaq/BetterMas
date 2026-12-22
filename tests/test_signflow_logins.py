@@ -47,6 +47,8 @@ def sf():
     modules.accounts = importlib.import_module(f"{package_name}.accounts")
     modules.providers = importlib.import_module(f"{package_name}.providers")
     modules.sms = importlib.import_module(f"{package_name}.sms")
+    modules.qr = importlib.import_module(f"{package_name}.qr")
+    modules.credentials = importlib.import_module(f"{package_name}.credentials")
     modules.state = importlib.import_module(f"{package_name}.state")
     yield modules
     for name in [n for n in list(sys.modules) if n.startswith(package_name)]:
@@ -697,6 +699,77 @@ def test_miyoushe_sms_aigis_challenge_and_login(sf):
 # ── 短信登录会话管理器 ────────────────────────────────────────────────────────
 
 
+class _FakeQrProvider:
+    name = "miyoushe"
+    label = "米游社"
+
+    def __init__(self) -> None:
+        self.polls = 0
+
+    def build_targets(self, account):
+        return []
+
+    async def sign(self, ctx):
+        raise NotImplementedError
+
+    async def create_qr_login(self):
+        return {"ticket": "ticket-1", "qrUrl": "https://example.test/qr", "device": "dev"}
+
+    async def query_qr_login(self, ticket, device):
+        self.polls += 1
+        if self.polls == 1:
+            return {"status": "Init"}
+        return {
+            "status": "Confirmed",
+            "token": "qr-token-secret",
+            "tokenField": "MiyousheToken",
+        }
+
+
+def test_qr_login_manager_returns_credential_reference_not_token(sf):
+    original = sf.providers.get_provider("miyoushe")
+    fake = _FakeQrProvider()
+    sf.providers.register_provider(fake, override=True)
+    try:
+        pending = sf.credentials.PendingTokenStore()
+        manager = sf.qr.QrLoginManager(pending_store=pending)
+        started = asyncio.run(manager.start("miyoushe", uid="new-account"))
+        polled = asyncio.run(manager.poll(started["loginId"]))
+        assert polled["status"] == "Init"
+        confirmed = asyncio.run(manager.poll(started["loginId"]))
+        assert confirmed["status"] == "Confirmed"
+        assert "token" not in confirmed
+        assert "qr-token-secret" not in json.dumps(confirmed, ensure_ascii=False)
+        credential_id = confirmed["credentialId"]
+        assert credential_id and "qr-token-secret" not in credential_id
+        assert confirmed["account"] is None
+        assert pending.pop(credential_id) == ("MiyousheToken", "qr-token-secret")
+        assert pending.pop(credential_id) is None
+
+        # 已存在账号：Token 直接写入账号，只返回公开信息
+        written: list[tuple] = []
+
+        def writer(uid, field, token):
+            written.append((uid, field, token))
+            return {"uid": uid, "name": "已有号", "tokens": {"MiyousheToken": True}}
+
+        manager2 = sf.qr.QrLoginManager(pending_store=pending, token_writer=writer)
+        started2 = asyncio.run(manager2.start("miyoushe", uid="existing"))
+        asyncio.run(manager2.poll(started2["loginId"]))
+        result = asyncio.run(manager2.poll(started2["loginId"]))
+        assert result["status"] == "Confirmed"
+        assert "token" not in result
+        assert result["credentialId"] == ""
+        assert result["account"]["uid"] == "existing"
+        assert written == [("existing", "MiyousheToken", "qr-token-secret")]
+        assert len(pending) == 0
+    finally:
+        if original is not None:
+            sf.providers.register_provider(original, override=True)
+        else:
+            sf.providers.unregister_provider("miyoushe")
+
+
 class _FakeProvider:
     def __init__(self, name: str) -> None:
         self.name = name
@@ -760,7 +833,11 @@ def test_sms_login_manager_sessions_and_cooldown(sf):
             asyncio.run(manager.login(login_id, "123"))
         result = asyncio.run(manager.login(login_id, "123456"))
         assert result["tokenField"] == "KuroToken"
-        assert result["token"] == "fake-credential"
+        assert "token" not in result
+        credential_id = result["credentialId"]
+        assert credential_id and "fake-credential" not in credential_id
+        assert manager._pending.pop(credential_id) == ("KuroToken", "fake-credential")
+        assert manager._pending.pop(credential_id) is None
         assert kuro.login_calls[-1][1] == "123456"
         assert len(kuro.login_calls[-1]) == 4
         with pytest.raises(ValueError):
@@ -830,7 +907,11 @@ def test_sms_login_manager_dynamic_captcha_and_metadata(sf):
 
         result = asyncio.run(manager.login(login_id, "123456"))
         assert result["tokenField"] == "MiyousheToken"
-        assert result["token"] == "miyoushe-cookie"
+        assert "token" not in result
+        assert manager._pending.pop(result["credentialId"]) == (
+            "MiyousheToken",
+            "miyoushe-cookie",
+        )
         args, kwargs = miyoushe.login_calls[-1]
         assert args[0] == "13800138000"
         assert args[1] == "123456"

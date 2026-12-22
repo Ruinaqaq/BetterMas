@@ -388,7 +388,7 @@
   "plugins.bettermas.config.settings.signflow.qrExpired": "二维码已过期",
   "plugins.bettermas.config.settings.signflow.qrCanceled": "已取消扫码",
   "plugins.bettermas.config.settings.signflow.qrFailed": "扫码登录失败",
-  "plugins.bettermas.config.settings.signflow.qrSuccess": "扫码登录成功，凭据已填入，请保存账号",
+  "plugins.bettermas.config.settings.signflow.qrSuccess": "扫码登录成功，凭据已绑定，请保存账号",
   "plugins.bettermas.config.settings.signflow.qrRegenerate": "重新生成二维码",
   "plugins.bettermas.config.settings.signflow.smsLogin": "验证码登录",
   "plugins.bettermas.config.settings.signflow.smsTitle": "短信验证码登录",
@@ -405,10 +405,16 @@
   "plugins.bettermas.config.settings.signflow.smsCooldown": "{seconds}s 后重发",
   "plugins.bettermas.config.settings.signflow.smsSent": "验证码已发送，请查收短信",
   "plugins.bettermas.config.settings.signflow.smsSubmit": "验证并登录",
-  "plugins.bettermas.config.settings.signflow.smsSuccess": "验证码登录成功，凭据已填入，请保存账号",
+  "plugins.bettermas.config.settings.signflow.smsSuccess": "验证码登录成功，凭据已绑定，请保存账号",
   "plugins.bettermas.config.settings.signflow.smsNeedCode": "请先获取短信验证码",
   "plugins.bettermas.config.settings.signflow.smsFailed": "验证码登录失败",
   "plugins.bettermas.config.settings.signflow.smsCaptchaTitle": "完成人机验证",
   "plugins.bettermas.config.settings.signflow.smsCaptchaFailed": "人机验证加载失败，请重试",
-  "plugins.bettermas.config.settings.signflow.smsCaptchaRetry": "重新加载"
+  "plugins.bettermas.config.settings.signflow.smsCaptchaRetry": "重新加载",
+  "plugins.bettermas.config.settings.signflow.forceRunAll": "强制重跑",
+  "plugins.bettermas.config.settings.signflow.forceRunConfirm": "将忽略本周期已完成状态并重新执行全部可见签到（风控等待中的目标仍会跳过），确定继续？",
+  "plugins.bettermas.config.settings.signflow.forceRunOk": "强制重跑",
+  "plugins.bettermas.config.settings.signflow.forceRunCancel": "取消",
+  "plugins.bettermas.config.settings.signflow.credentialInvalid": "以下凭据解密失败，请重新填写：{names}",
+  "plugins.bettermas.config.settings.signflow.credentialDevice": "米游社设备凭据"
 }

@@ -388,7 +388,7 @@
   "plugins.bettermas.config.settings.signflow.qrExpired": "QR code expired",
   "plugins.bettermas.config.settings.signflow.qrCanceled": "QR login canceled",
   "plugins.bettermas.config.settings.signflow.qrFailed": "QR login failed",
-  "plugins.bettermas.config.settings.signflow.qrSuccess": "QR login succeeded; the credential has been filled in, please save the account",
+  "plugins.bettermas.config.settings.signflow.qrSuccess": "QR login succeeded; the credential has been bound, please save the account",
   "plugins.bettermas.config.settings.signflow.qrRegenerate": "Regenerate QR code",
   "plugins.bettermas.config.settings.signflow.smsLogin": "SMS login",
   "plugins.bettermas.config.settings.signflow.smsTitle": "SMS verification login",
@@ -405,10 +405,16 @@
   "plugins.bettermas.config.settings.signflow.smsCooldown": "Resend in {seconds}s",
   "plugins.bettermas.config.settings.signflow.smsSent": "Code sent; please check your SMS",
   "plugins.bettermas.config.settings.signflow.smsSubmit": "Verify & sign in",
-  "plugins.bettermas.config.settings.signflow.smsSuccess": "SMS login succeeded; the credential has been filled in, please save the account",
+  "plugins.bettermas.config.settings.signflow.smsSuccess": "SMS login succeeded; the credential has been bound, please save the account",
   "plugins.bettermas.config.settings.signflow.smsNeedCode": "Please request an SMS code first",
   "plugins.bettermas.config.settings.signflow.smsFailed": "SMS login failed",
   "plugins.bettermas.config.settings.signflow.smsCaptchaTitle": "Human verification",
   "plugins.bettermas.config.settings.signflow.smsCaptchaFailed": "Failed to load verification, please try again",
-  "plugins.bettermas.config.settings.signflow.smsCaptchaRetry": "Reload"
+  "plugins.bettermas.config.settings.signflow.smsCaptchaRetry": "Reload",
+  "plugins.bettermas.config.settings.signflow.forceRunAll": "Force rerun",
+  "plugins.bettermas.config.settings.signflow.forceRunConfirm": "This will ignore the completed state for this cycle and rerun all visible check-ins (targets waiting for risk-control verification are still skipped). Continue?",
+  "plugins.bettermas.config.settings.signflow.forceRunOk": "Force rerun",
+  "plugins.bettermas.config.settings.signflow.forceRunCancel": "Cancel",
+  "plugins.bettermas.config.settings.signflow.credentialInvalid": "These credentials could not be decrypted; please fill them in again: {names}",
+  "plugins.bettermas.config.settings.signflow.credentialDevice": "Miyoushe device credential"
 }

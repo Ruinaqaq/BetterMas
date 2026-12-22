@@ -15,6 +15,7 @@ import logging
 import os
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -23,6 +24,11 @@ logger = logging.getLogger("bettermas.signflow.accounts")
 
 ACCOUNTS_FILE = "accounts.json"
 ACCOUNTS_VERSION = 1
+DEVICE_FIELDS: tuple[str, ...] = ("miyoushe_device_id", "miyoushe_device_fp")
+
+
+class CredentialError(RuntimeError):
+    """凭据加解密不可用或解密失败；必须失败关闭，不能继续当作明文使用。"""
 
 TOKEN_FIELDS: tuple[str, ...] = (
     "SklandToken",
@@ -80,14 +86,17 @@ class HostSecretCodec:
 
             self._normalize = host_utils.normalize_stored_secret
             self._decrypt = host_utils.decrypt_stored_secret
+            self._looks_like = getattr(host_utils, "looks_like_dpapi_blob", None)
         except Exception:
             from app.utils.common.security import (  # type: ignore[import-not-found]
                 decrypt_stored_secret,
+                looks_like_dpapi_blob,
                 normalize_stored_secret,
             )
 
             self._normalize = normalize_stored_secret
             self._decrypt = decrypt_stored_secret
+            self._looks_like = looks_like_dpapi_blob
 
     def protect(self, value: str) -> str:
         if not value:
@@ -97,15 +106,26 @@ class HostSecretCodec:
     def reveal(self, value: str) -> str:
         if not value:
             return ""
+        text = str(value)
         try:
-            return self._decrypt(str(value))
-        except Exception:  # noqa: BLE001 - 单条密文解不开不该拖垮整个账号库
-            logger.warning("bettermas.signflow: 凭据解密失败，保留原文")
-            return str(value)
+            result = self._decrypt(text)
+        except Exception as error:  # noqa: BLE001 - 失败关闭，绝不把密文当凭据
+            raise CredentialError("凭据解密失败，请重新填写该凭据") from error
+        encrypted = is_protected(text) or bool(
+            self._looks_like and self._looks_like(text)
+        )
+        if result == text and encrypted:
+            raise CredentialError("凭据解密失败，请重新填写该凭据")
+        if is_protected(str(result or "")):
+            raise CredentialError("凭据解密失败，请重新填写该凭据")
+        return str(result or "")
 
 
 class PlainCodec:
-    """非宿主环境（纯单测 / 工具脚本）的兜底：不做加密，原样存取。"""
+    """显式注入的测试 / 工具脚本编解码器：不做加密，原样存取。
+
+    运行时不再自动回退到该类；宿主加密不可用时 :func:`default_codec` 会抛错。
+    """
 
     def protect(self, value: str) -> str:
         return str(value or "")
@@ -115,15 +135,14 @@ class PlainCodec:
 
 
 def default_codec() -> SecretCodec:
-    """优先使用宿主加密；宿主不可用时退回原样存取并给出提示。"""
+    """使用宿主加密；宿主不可用时失败关闭，绝不静默降级为明文落盘。"""
 
     try:
         return HostSecretCodec()
     except Exception as error:  # noqa: BLE001 - 宿主 SDK 缺失 / 版本不兼容
-        logger.warning(
-            "bettermas.signflow: 宿主凭据加密不可用（%s），账号 Token 不做加密", error
-        )
-        return PlainCodec()
+        raise CredentialError(
+            f"宿主凭据加密不可用（{type(error).__name__}: {error}），已拒绝读写签到凭据"
+        ) from error
 
 
 def is_protected(value: str) -> bool:
@@ -148,6 +167,8 @@ class AccountRecord:
     CloudGenshinToken: str = ""
     KuroToken: str = ""
     TaygedoToken: str = ""
+    # 解密失败的字段名（仅内存态，不落盘）：值为空，UI 据此提示重新填写。
+    credential_errors: set[str] = field(default_factory=set)
 
     # ── 凭据访问 ──
 
@@ -178,15 +199,15 @@ class AccountRecord:
     # ── 序列化 ──
 
     def to_storage(self, codec: SecretCodec) -> dict[str, Any]:
-        """落盘格式：Token 经 codec 加密；空值保持空串。"""
+        """落盘格式：Token 与米游社设备字段均经 codec 加密；空值保持空串。"""
 
         data: dict[str, Any] = {
             "uid": self.uid,
             "name": self.name,
             "enabled": bool(self.enabled),
             "last_signed_on": self.last_signed_on,
-            "miyoushe_device_id": self.miyoushe_device_id,
-            "miyoushe_device_fp": self.miyoushe_device_fp,
+            "miyoushe_device_id": codec.protect(self.miyoushe_device_id),
+            "miyoushe_device_fp": codec.protect(self.miyoushe_device_fp),
             "coin_blocked_on": self.coin_blocked_on,
             "game_switches": {
                 str(key): bool(value) for key, value in self.game_switches.items()
@@ -217,23 +238,23 @@ class AccountRecord:
             name=str(raw.get("name") or "").strip()[:_NAME_MAX],
             enabled=bool(raw.get("enabled", True)),
             last_signed_on=str(raw.get("last_signed_on") or "")[:32],
-            miyoushe_device_id=str(raw.get("miyoushe_device_id") or "")[:128],
-            miyoushe_device_fp=str(raw.get("miyoushe_device_fp") or "")[:256],
             coin_blocked_on=str(raw.get("coin_blocked_on") or "")[:32],
             game_switches=switches,
         )
+        for name, limit in (("miyoushe_device_id", 128), ("miyoushe_device_fp", 256)):
+            stored = str(raw.get(name) or "")
+            setattr(
+                record,
+                name,
+                _reveal_stored(codec, stored, record, name)[:limit],
+            )
         for name in TOKEN_FIELDS:
             raw_value = raw.get(name)
             if raw_value in (None, ""):
                 alias_value = raw.get(name.lower()) or raw.get(_snake(name))
                 raw_value = alias_value
             stored = str(raw_value or "")
-            try:
-                record_value = codec.reveal(stored) if stored else ""
-            except Exception:  # noqa: BLE001 - 单条凭据异常不影响其他字段
-                logger.warning("bettermas.signflow: 账号 %s 的 %s 解密失败", uid, name)
-                record_value = stored
-            setattr(record, name, record_value)
+            setattr(record, name, _reveal_stored(codec, stored, record, name))
         return record
 
     def to_public(self) -> dict[str, Any]:
@@ -251,7 +272,35 @@ class AccountRecord:
                 str(key): bool(value) for key, value in self.game_switches.items()
             },
             "tokens": self.token_available(),
+            "credentialErrors": sorted(self.credential_errors),
         }
+
+
+def _reveal_stored(
+    codec: SecretCodec,
+    stored: str,
+    record: AccountRecord,
+    field_name: str,
+) -> str:
+    """解密单个落盘字段；失败时返回空串并标记，绝不返回密文。"""
+
+    if not stored:
+        return ""
+    try:
+        value = codec.reveal(stored)
+    except Exception:  # noqa: BLE001 - 单条凭据异常不影响其他字段
+        record.credential_errors.add(field_name)
+        logger.warning("bettermas.signflow: 账号 %s 的 %s 解密失败", record.uid, field_name)
+        return ""
+    if is_protected(stored) and value == stored:
+        record.credential_errors.add(field_name)
+        logger.warning(
+            "bettermas.signflow: 账号 %s 的 %s 解密失败（密文无法还原）",
+            record.uid,
+            field_name,
+        )
+        return ""
+    return str(value or "")
 
 
 def _snake(name: str) -> str:
@@ -318,7 +367,7 @@ def record_from_mapping(raw: Any) -> AccountRecord | None:
                 "",
             )
             or ""
-        )[:128],
+        ),
         miyoushe_device_fp=str(
             _first(
                 raw,
@@ -326,7 +375,7 @@ def record_from_mapping(raw: Any) -> AccountRecord | None:
                 "",
             )
             or ""
-        )[:256],
+        ),
         coin_blocked_on=str(
             _first(raw, ("coin_blocked_on", "coinBlockedOn"), "") or ""
         )[:32],
@@ -382,14 +431,38 @@ class AccountsStore:
                     self.file_path,
                     error,
                 )
+                self._backup_corrupt()
                 return
             items = raw.get("accounts") if isinstance(raw, dict) else raw
             if not isinstance(items, list):
+                logger.warning(
+                    "bettermas.signflow: 账号库结构异常（%s），已备份并重建",
+                    self.file_path,
+                )
+                self._backup_corrupt()
                 return
             for item in items:
                 record = AccountRecord.from_storage(item, self._codec)
                 if record is not None:
                     self._accounts[record.uid] = record
+
+    def _backup_corrupt(self) -> None:
+        """损坏的 accounts.json 先改名备份为 ``.corrupt``，避免下次保存直接覆盖。"""
+
+        if not self.file_path.exists():
+            return
+        backup = self.file_path.with_name(self.file_path.name + ".corrupt")
+        if backup.exists():
+            backup = self.file_path.with_name(
+                f"{self.file_path.name}.corrupt.{int(time.time())}"
+            )
+        try:
+            os.replace(self.file_path, backup)
+            logger.warning(
+                "bettermas.signflow: 已将损坏的账号库备份到 %s", backup
+            )
+        except OSError:
+            logger.exception("bettermas.signflow: 备份损坏的账号库失败")
 
     def save(self) -> None:
         with self._lock:
@@ -473,6 +546,42 @@ class AccountsStore:
             record.set_token(field_name, value)
             self.save()
             return record
+
+    # 后台签到回调专用：只更新仍存在的账号，账号被删除后绝不重新插入。
+
+    def update_token_if_exists(self, uid: str, field_name: str, value: str) -> bool:
+        with self._lock:
+            record = self._accounts.get(str(uid))
+            if record is None:
+                return False
+            record.set_token(field_name, value)
+            record.credential_errors.discard(normalize_token_field(field_name) or field_name)
+            self.save()
+            return True
+
+    def update_name_if_exists(self, uid: str, name: str) -> bool:
+        clean = str(name or "").strip()[:_NAME_MAX]
+        if not clean:
+            return False
+        with self._lock:
+            record = self._accounts.get(str(uid))
+            if record is None or record.name == clean:
+                return False
+            record.name = clean
+            self.save()
+            return True
+
+    def mark_coin_blocked_if_exists(self, uid: str, day: str) -> bool:
+        value = str(day or "").strip()[:32]
+        if not value:
+            return False
+        with self._lock:
+            record = self._accounts.get(str(uid))
+            if record is None or record.coin_blocked_on == value:
+                return False
+            record.coin_blocked_on = value
+            self.save()
+            return True
 
     def merge_records(
         self,

@@ -1262,14 +1262,22 @@ class BetterMasPlugin(BasePlugin):
         if self._signflow_qr is None:
             from .signflow.qr import QrLoginManager
 
-            self._signflow_qr = QrLoginManager()
+            service = self._get_signflow()
+            self._signflow_qr = QrLoginManager(
+                pending_store=service.pending_tokens,
+                token_writer=service.write_login_token,
+            )
         return self._signflow_qr
 
     def _signflow_sms_manager(self) -> Any:
         if self._signflow_sms is None:
             from .signflow.sms import SmsLoginManager
 
-            self._signflow_sms = SmsLoginManager()
+            service = self._get_signflow()
+            self._signflow_sms = SmsLoginManager(
+                pending_store=service.pending_tokens,
+                token_writer=service.write_login_token,
+            )
         return self._signflow_sms
 
     async def _signflow_loop(self) -> None:
@@ -1305,7 +1313,7 @@ class BetterMasPlugin(BasePlugin):
 
     @plugin_route("/signflow/run", methods=["POST"])
     async def signflow_run(self, request: Any) -> dict[str, Any]:
-        """手动执行签到：传 targetId 执行单个目标，不传执行全部；force 忽略到期 / 完成状态。"""
+        """手动执行签到：传 targetId 执行单个目标，不传执行全部；force 需显式开启。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权执行签到"}
         body = await _read_json_object(request)
@@ -1313,11 +1321,15 @@ class BetterMasPlugin(BasePlugin):
         force = bool(payload.get("force", False))
         target_id = str(payload.get("targetId", "") or "").strip()
         service = self._get_signflow()
+        started = False
         try:
             if target_id:
-                triggered = await service.start_target(target_id, force=force)
+                record = await service.start_target(target_id, force=force)
+                started = bool(record) and record.get("state") == "running"
+                triggered: list[str] = [target_id] if started else []
             else:
-                triggered = await service.start_all(force=force)
+                triggered = list(await service.start_all(force=force))
+                started = bool(triggered)
             service.engine.wake()
             if triggered:
                 self._spawn_signflow_bg(
@@ -1329,13 +1341,15 @@ class BetterMasPlugin(BasePlugin):
             return {"code": 404, "status": "error", "message": str(exc)}
         except SignFlowBusyError as exc:
             return {"code": 409, "status": "error", "message": str(exc)}
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
         except Exception as exc:
             logger.exception("bettermas: 手动执行 signflow 失败")
             return {"code": 500, "status": "error", "message": str(exc)}
         return {
             "code": 200,
             "status": "success",
-            "message": "已开始执行签到",
+            "message": "已开始执行签到" if started else "当前没有需要执行的签到目标",
             "data": data,
         }
 
@@ -1451,7 +1465,11 @@ class BetterMasPlugin(BasePlugin):
             return {"code": 400, "status": "error", "message": "请求格式不正确"}
         service = self._get_signflow()
         try:
-            account = await asyncio.to_thread(service.save_account, body)
+            account, changed_tokens = await asyncio.to_thread(
+                service.save_account_ex, body
+            )
+            if changed_tokens and account.get("uid"):
+                await service.reset_login_blocked_targets(str(account["uid"]))
             service.engine.wake()
             data = await service.snapshot()
         except ValueError as exc:
@@ -1469,7 +1487,7 @@ class BetterMasPlugin(BasePlugin):
 
     @plugin_route("/signflow/accounts/detail", methods=["POST"])
     async def signflow_account_detail(self, request: Any) -> dict[str, Any]:
-        """读取账号编辑页所需的详情（包含已保存的凭据）。"""
+        """读取账号编辑页所需的详情（只返回凭据是否已配置，不返回 Token）。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权查看签到账号"}
         body = await _read_json_object(request)
@@ -1503,7 +1521,7 @@ class BetterMasPlugin(BasePlugin):
             return {"code": 400, "status": "error", "message": "缺少 uid"}
         service = self._get_signflow()
         try:
-            removed = await asyncio.to_thread(service.delete_account, uid)
+            removed = await service.delete_account_and_cancel(uid)
             if not removed:
                 return {"code": 404, "status": "error", "message": f"未找到账号：{uid}"}
             service.engine.wake()
@@ -1527,9 +1545,10 @@ class BetterMasPlugin(BasePlugin):
         body = await _read_json_object(request)
         payload = body if isinstance(body, dict) else {}
         platform = str(payload.get("platform") or "miyoushe").strip().lower()
+        uid = str(payload.get("uid") or "").strip()
         try:
             self._get_signflow()
-            data = await self._signflow_qr_manager().start(platform)
+            data = await self._signflow_qr_manager().start(platform, uid)
         except ValueError as exc:
             return {"code": 422, "status": "error", "message": str(exc)}
         except SignError as exc:
@@ -1593,9 +1612,10 @@ class BetterMasPlugin(BasePlugin):
         payload = body if isinstance(body, dict) else {}
         platform = str(payload.get("platform") or "").strip().lower()
         phone = str(payload.get("phone") or "").strip()
+        uid = str(payload.get("uid") or "").strip()
         try:
             self._get_signflow()
-            data = self._signflow_sms_manager().start(platform, phone)
+            data = self._signflow_sms_manager().start(platform, phone, uid)
         except ValueError as exc:
             return {"code": 422, "status": "error", "message": str(exc)}
         except Exception as exc:

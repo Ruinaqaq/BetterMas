@@ -8,8 +8,9 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
+from .credentials import PendingTokenStore
 from .providers import get_provider
 from .providers._common import SmsCaptchaRequired
 
@@ -39,6 +40,7 @@ class SmsSession:
     platform: str
     phone: str = field(repr=False)
     device: str = field(repr=False)
+    uid: str = field(default="", repr=False)
     distinct: str = field(default="", repr=False)
     created_at: float = field(default_factory=time.time)
     sent: bool = False
@@ -48,16 +50,24 @@ class SmsSession:
 
 
 class SmsLoginManager:
-    """内存态短信登录会话（进程内生命周期，不落盘手机号与验证码）。"""
+    """内存态短信登录会话（进程内生命周期，不落盘手机号与验证码）。
+
+    登录成功后 Token 不返回浏览器：已指定 ``uid`` 且账号存在时直接写入账号；
+    否则暂存为一次性 ``credentialId``，等保存新账号时再解析。
+    """
 
     def __init__(
         self,
         *,
         timeout: float = SMS_TIMEOUT_SECONDS,
         send_interval: float = SMS_SEND_INTERVAL_SECONDS,
+        pending_store: PendingTokenStore | None = None,
+        token_writer: Callable[[str, str, str], dict[str, Any] | None] | None = None,
     ) -> None:
         self._timeout = float(timeout)
         self._send_interval = float(send_interval)
+        self._pending = pending_store if pending_store is not None else PendingTokenStore()
+        self._token_writer = token_writer
         self._sessions: dict[str, SmsSession] = {}
 
     def _cleanup(self) -> None:
@@ -86,7 +96,7 @@ class SmsLoginManager:
             raise ValueError("验证码登录会话不存在或已过期，请重新获取验证码")
         return session
 
-    def start(self, platform: str, phone: str) -> dict[str, Any]:
+    def start(self, platform: str, phone: str, uid: str = "") -> dict[str, Any]:
         platform_value = str(platform or "").strip().lower()
         if platform_value not in SMS_PLATFORMS:
             raise ValueError("目前仅支持米游社 / 森空岛 / 库街区 / 塔吉多验证码登录")
@@ -108,6 +118,7 @@ class SmsLoginManager:
             platform=platform_value,
             phone=phone_value,
             device=uuid.uuid4().hex,
+            uid=str(uid or "").strip(),
             distinct=secrets.token_hex(16) if platform_value == "kuro" else "",
         )
         self._sessions[login_id] = session
@@ -210,6 +221,21 @@ class SmsLoginManager:
                 aigis=str(session.meta.get("aigis") or ""),
             )
         token_field = TOKEN_FIELDS[session.platform]
+        token_value = str(token)
+        account_public: dict[str, Any] | None = None
+        if self._token_writer is not None and session.uid:
+            try:
+                account_public = self._token_writer(
+                    session.uid, token_field, token_value
+                )
+            except Exception:  # noqa: BLE001 - 直接写入失败时退回暂存引用
+                logger.exception(
+                    "bettermas.signflow.sms: 账号 %s 直接写入登录凭据失败",
+                    session.uid,
+                )
+        credential_id = ""
+        if account_public is None:
+            credential_id = self._pending.put(token_field, token_value)
         self._sessions.pop(login_id, None)
         logger.info("bettermas.signflow.sms: %s 验证码登录成功", session.platform)
         return {
@@ -217,7 +243,8 @@ class SmsLoginManager:
             "platform": session.platform,
             "platformLabel": SMS_PLATFORMS[session.platform],
             "tokenField": token_field,
-            "token": str(token),
+            "credentialId": credential_id,
+            "account": account_public,
             "message": "登录成功",
         }
 

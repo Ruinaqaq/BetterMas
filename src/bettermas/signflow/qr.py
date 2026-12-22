@@ -7,8 +7,9 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
+from .credentials import PendingTokenStore
 from .providers import get_provider
 from .providers.base import clear_providers, register_provider
 
@@ -26,6 +27,7 @@ class QrSession:
     device: str
     qr_url: str
     created_at: float
+    uid: str = ""
     status: str = "Init"
     message: str = ""
     result: dict[str, Any] | None = None
@@ -34,10 +36,22 @@ class QrSession:
 
 
 class QrLoginManager:
-    """内存态扫码登录会话（进程内生命周期，重启后前端重新生成即可）。"""
+    """内存态扫码登录会话（进程内生命周期，重启后前端重新生成即可）。
 
-    def __init__(self, *, timeout: float = QR_TIMEOUT_SECONDS) -> None:
+    扫码确认后 Token 不会返回给浏览器：已指定 ``uid`` 且账号存在时直接写入
+    账号；否则暂存为一次性 ``credentialId``，等保存新账号时再解析。
+    """
+
+    def __init__(
+        self,
+        *,
+        timeout: float = QR_TIMEOUT_SECONDS,
+        pending_store: PendingTokenStore | None = None,
+        token_writer: Callable[[str, str, str], dict[str, Any] | None] | None = None,
+    ) -> None:
         self._timeout = float(timeout)
+        self._pending = pending_store if pending_store is not None else PendingTokenStore()
+        self._token_writer = token_writer
         self._sessions: dict[str, QrSession] = {}
 
     def _cleanup(self) -> None:
@@ -58,7 +72,7 @@ class QrLoginManager:
             raise ValueError(f"平台 {platform} 暂未实现扫码登录")
         return provider
 
-    async def start(self, platform: str) -> dict[str, Any]:
+    async def start(self, platform: str, uid: str = "") -> dict[str, Any]:
         platform = str(platform or "").strip().lower()
         if platform not in QR_PLATFORMS:
             raise ValueError("目前仅支持米游社 / 森空岛扫码登录")
@@ -77,6 +91,7 @@ class QrLoginManager:
             device=str(data.get("device") or ""),
             qr_url=qr_url,
             created_at=time.time(),
+            uid=str(uid or "").strip(),
         )
         self._sessions[login_id] = session
         return {
@@ -131,12 +146,29 @@ class QrLoginManager:
                         **self._public(session),
                     }
                 session.status = "Confirmed"
+                token_value = str(token)
+                field_value = str(token_field)
+                account_public: dict[str, Any] | None = None
+                if self._token_writer is not None and session.uid:
+                    try:
+                        account_public = self._token_writer(
+                            session.uid, field_value, token_value
+                        )
+                    except Exception:  # noqa: BLE001 - 直接写入失败时退回暂存引用
+                        logger.exception(
+                            "bettermas.signflow.qr: 账号 %s 直接写入扫码凭据失败",
+                            session.uid,
+                        )
+                credential_id = ""
+                if account_public is None:
+                    credential_id = self._pending.put(field_value, token_value)
                 session.result = {
                     "status": "Confirmed",
                     "platform": session.platform,
                     "platformLabel": QR_PLATFORMS[session.platform],
-                    "tokenField": str(token_field),
-                    "token": str(token),
+                    "tokenField": field_value,
+                    "credentialId": credential_id,
+                    "account": account_public,
                     "message": "扫码登录成功",
                 }
                 return {**session.result, "loginId": session.login_id}

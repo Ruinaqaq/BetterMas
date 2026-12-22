@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import uuid
@@ -20,7 +21,9 @@ from .accounts import (
     AccountsStore,
     SecretCodec,
     default_codec,
+    normalize_token_field,
 )
+from .credentials import PendingTokenStore
 from .engine import (
     SignFlowEngine,
     SignFlowSettings,
@@ -59,6 +62,7 @@ class SignFlowService:
         )
         self._engine: SignFlowEngine | None = None
         self._engine_lock = threading.Lock()
+        self._pending_tokens = PendingTokenStore()
         self.last_migration: dict[str, Any] = {}
 
     # ── 基础组件 ────────────────────────────────────────────────────────────
@@ -70,6 +74,10 @@ class SignFlowService:
     @property
     def accounts(self) -> AccountsStore:
         return self._accounts
+
+    @property
+    def pending_tokens(self) -> PendingTokenStore:
+        return self._pending_tokens
 
     @property
     def engine(self) -> SignFlowEngine:
@@ -119,20 +127,14 @@ class SignFlowService:
                 )
 
             def update_token(field_name: str, value: str) -> None:
-                account.set_token(field_name, value)
-                self._accounts.upsert(account)
+                # 只更新仍存在的账号；若用户已删除账号，不重新创建。
+                self._accounts.update_token_if_exists(account.uid, field_name, value)
 
             def update_name(name: str) -> None:
-                clean = str(name or "").strip()[:80]
-                if clean and clean != account.name:
-                    account.name = clean
-                    self._accounts.upsert(account)
+                self._accounts.update_name_if_exists(account.uid, name)
 
             def mark_coin_blocked(day: str) -> None:
-                value = str(day or "").strip()[:32]
-                if value and account.coin_blocked_on != value:
-                    account.coin_blocked_on = value
-                    self._accounts.upsert(account)
+                self._accounts.mark_coin_blocked_if_exists(account.uid, day)
 
             try:
                 runtime_settings = self._settings_provider()
@@ -227,11 +229,46 @@ class SignFlowService:
             logger.exception("bettermas.signflow: 启动恢复失败")
         return {**report.to_dict(), "recovered": recovered}
 
+    # ── 登录凭据写入 / 暂存（不把 Token 明文回传前端） ──────────────────────
+
+    def write_login_token(
+        self, uid: str, field_name: str, token: str
+    ) -> dict[str, Any] | None:
+        """把扫码 / 短信登录得到的 Token 直接写入已存在账号并返回公开信息。"""
+
+        canonical = normalize_token_field(field_name)
+        if canonical is None:
+            raise ValueError(f"未知的凭据字段：{field_name}")
+        clean_uid = str(uid or "").strip()
+        if not clean_uid:
+            return None
+        if not self._accounts.update_token_if_exists(clean_uid, canonical, str(token or "")):
+            return None
+        record = self._accounts.get(clean_uid)
+        return record.to_public() if record is not None else None
+
+    def stash_login_token(self, field_name: str, token: str) -> str:
+        """新账号尚未保存时暂存登录凭据，返回一次性的 credentialId。"""
+
+        canonical = normalize_token_field(field_name)
+        if canonical is None:
+            raise ValueError(f"未知的凭据字段：{field_name}")
+        return self._pending_tokens.put(canonical, str(token or ""))
+
     # ── 账号库维护（设置页） ────────────────────────────────────────────────
 
     def save_account(self, payload: dict[str, Any]) -> dict[str, Any]:
         """新增或更新账号；新增只填写名称，内部生成 uid；Token 留空保持原值。"""
 
+        account, _changed = self.save_account_ex(payload)
+        return account
+
+    def save_account_ex(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], set[str]]:
+        """同 :meth:`save_account`，额外返回本次实际更新的 Token 字段名集合。"""
+
+        changed_tokens: set[str] = set()
         uid = str(payload.get("uid") or "").strip()
         name = str(payload.get("name") or "").strip()[:80]
         record: AccountRecord | None = None
@@ -304,25 +341,51 @@ class SignFlowService:
                 value = str(tokens.get(field_name) or "").strip()
                 if value:
                     record.set_token(field_name, value)
+                    record.credential_errors.discard(field_name)
+                    changed_tokens.add(field_name)
+        pending = payload.get("pendingTokens")
+        if isinstance(pending, dict):
+            for field_name in TOKEN_FIELDS:
+                if field_name in changed_tokens:
+                    continue
+                credential_id = str(pending.get(field_name) or "").strip()
+                if not credential_id:
+                    continue
+                item = self._pending_tokens.pop(credential_id)
+                if item is None:
+                    raise ValueError("登录凭据已过期，请重新扫码或获取验证码")
+                item_field, item_token = item
+                if normalize_token_field(item_field) != field_name:
+                    raise ValueError("登录凭据与凭据字段不匹配")
+                record.set_token(field_name, item_token)
+                record.credential_errors.discard(field_name)
+                changed_tokens.add(field_name)
 
         self._accounts.upsert(record)
-        return record.to_public()
+        return record.to_public(), changed_tokens
 
     def delete_account(self, uid: str) -> bool:
         return self._accounts.remove(str(uid).strip())
 
+    async def delete_account_and_cancel(self, uid: str) -> bool:
+        """删除账号前先取消并等待该账号的在途签到任务，避免回调写回已删除账号。"""
+
+        clean = str(uid).strip()
+        await self.engine.cancel_account_targets(clean)
+        return await asyncio.to_thread(self.delete_account, clean)
+
+    async def reset_login_blocked_targets(self, uid: str) -> list[str]:
+        """用户更新账号凭据后，让该账号等待登录 / 登录失效阻塞的目标重新可执行。"""
+
+        return await self.engine.reset_account_targets(str(uid).strip())
+
     def account_detail(self, uid: str) -> dict[str, Any]:
-        """返回编辑页所需的账号详情（含已解密凭证，仅用于已鉴权的设置页）。"""
+        """返回编辑页所需的账号详情：只含凭据是否已配置，绝不返回 Token 明文。"""
 
         record = self._accounts.get(str(uid).strip())
         if record is None:
             raise KeyError(f"未找到账号：{uid}")
-        data = record.to_public()
-        data["tokens"] = {
-            field_name: str(getattr(record, field_name) or "")
-            for field_name in TOKEN_FIELDS
-        }
-        return data
+        return record.to_public()
 
     # ── 面板 / 接口代理 ─────────────────────────────────────────────────────
 

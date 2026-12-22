@@ -338,7 +338,7 @@ def render_signflow_test_image(
         draw,
         _WIDTH / 2,
         footer_y,
-        "此图片为测试通知，展示虚假签到数据，不会触发真实签到。",
+        "此图片仅用于测试通知展示虚假签到数据，不会触发真实签到；真实签到通知不附图片。",
         footer_font,
         _TEXT_MUTED,
         align="center",

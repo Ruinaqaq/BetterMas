@@ -340,7 +340,7 @@ class SignFlowEngine:
         record: Mapping[str, Any],
         settings: SignFlowSettings,
     ) -> bool:
-        """触发式签到的可执行判断：未签到 / 还有重试次数 / 等待重新登录。"""
+        """触发式签到的可执行判断：未签到 / 还有重试次数 / 等待重新登录（有次数上限）。"""
 
         state = record.get("state")
         if state == STATE_PENDING:
@@ -350,7 +350,35 @@ class SignFlowEngine:
                 record.get("maxAttempts") or settings.max_attempts
             )
         if state == STATE_WAITING and record.get("waitKind") == WAIT_LOGIN:
-            return not record.get("waitUntil")
+            return (
+                not record.get("waitUntil")
+                and int(record.get("attempt") or 0)
+                < int(record.get("maxAttempts") or settings.max_attempts)
+            )
+        return False
+
+    def _manual_eligible(
+        self,
+        record: Mapping[str, Any],
+        target: Target,
+        settings: SignFlowSettings,
+        now: datetime,
+    ) -> bool:
+        """普通手动执行（force=False）的可执行判断。
+
+        - pending 目标可直接手动执行（内置 Provider 不带每日时刻）；
+        - failed 仍遵守退避与最大尝试次数；
+        - waiting(login) 仍受最大尝试次数限制；
+        - done / blocked 与风控等待不执行，需强制重跑或等待周期结束/重置。
+        """
+
+        state = record.get("state")
+        if state == STATE_PENDING:
+            return True
+        if self._due(record, target, settings, now):
+            return True
+        if state == STATE_WAITING and record.get("waitKind") == WAIT_LOGIN:
+            return self._triggerable(record, settings)
         return False
 
     async def trigger_all(self, now: datetime | None = None) -> list[str]:
@@ -438,14 +466,22 @@ class SignFlowEngine:
     async def _arm_target(
         self, target: Target, *, force: bool, now: datetime
     ) -> tuple[dict[str, Any], asyncio.Task[None] | None]:
-        """准备一次执行：到期检查 + 写 running 记录 + 启动任务（不发车时返回 None）。"""
+        """准备一次执行：总开关/等待状态检查 + 到期检查 + 写 running 记录 + 启动任务。"""
 
-        settings = self.settings()
+        settings = self._require_enabled()
         async with self._lock:
             if target.id in self._inflight:
                 raise SignFlowBusyError("签到正在执行中，请稍后重试")
             record, changed = self._ensure_record_locked(target, now, settings)
-            if not force and not self._due(record, target, settings, now):
+            if record.get("state") == STATE_WAITING and record.get("waitKind") == WAIT_CAPTCHA:
+                # 风控等待绝不允许通过 force 绕过；需等待周期结束或手动重置。
+                if changed:
+                    await self._persist_locked(now)
+                raise SignFlowBusyError(
+                    "本期已触发人机验证，请等待周期结束或手动重置后再试"
+                )
+            eligible = force or self._manual_eligible(record, target, settings, now)
+            if not eligible:
                 if changed:
                     await self._persist_locked(now)
                 return dict(record), None
@@ -454,11 +490,20 @@ class SignFlowEngine:
             await self._persist_locked(now)
         return dict(record), self._launch(target, run_id)
 
+    def _require_enabled(self) -> SignFlowSettings:
+        """手动执行入口的统一总开关校验；关闭时直接拒绝并抛出 ValueError。"""
+
+        settings = self.settings()
+        if not settings.enabled:
+            raise ValueError("签到功能未启用，请先开启签到总开关")
+        return settings
+
     async def run_target(
         self, target_id: str, *, force: bool = False, now: datetime | None = None
     ) -> dict[str, Any]:
         """手动执行单个目标并等待完成；force=True 时忽略到期 / 完成状态直接重跑。"""
 
+        self._require_enabled()
         now = now or self._clock()
         target = self._find_target(target_id)
         record, task = await self._arm_target(target, force=force, now=now)
@@ -473,6 +518,7 @@ class SignFlowEngine:
     ) -> dict[str, Any]:
         """手动触发单个目标后立即返回当前记录（不等待执行完成，供接口 / 面板使用）。"""
 
+        self._require_enabled()
         now = now or self._clock()
         target = self._find_target(target_id)
         record, task = await self._arm_target(target, force=force, now=now)
@@ -487,6 +533,7 @@ class SignFlowEngine:
     ) -> list[str]:
         """手动执行全部目标（跳过正在执行的）；返回已触发的目标 id 列表。"""
 
+        self._require_enabled()
         triggered: list[str] = []
         for target in self.targets():
             try:
@@ -503,6 +550,7 @@ class SignFlowEngine:
     ) -> list[str]:
         """手动触发全部目标后立即返回（不等待各目标执行完成）。"""
 
+        self._require_enabled()
         triggered: list[str] = []
         for target in self.targets():
             try:
@@ -648,7 +696,19 @@ class SignFlowEngine:
                 else ""
             )
             if wait_kind == WAIT_LOGIN:
-                self._wait_locked(record, WAIT_LOGIN, None, code, message)
+                attempt = int(record.get("attempt") or 0)
+                max_attempts = int(record.get("maxAttempts") or 1)
+                if attempt >= max_attempts:
+                    # 登录失效重试达到上限：转 blocked，等待用户更新 Token 或手动重置。
+                    self._fail_locked(
+                        record,
+                        now,
+                        code=code,
+                        message=message,
+                        retryable=False,
+                    )
+                else:
+                    self._wait_locked(record, WAIT_LOGIN, None, code, message)
             elif wait_kind == WAIT_CAPTCHA:
                 self._wait_locked(
                     record,
@@ -719,6 +779,83 @@ class SignFlowEngine:
             record["nextRetryAt"] = iso(now + timedelta(seconds=delay))
 
     # ── 手动重置与面板投影 ──────────────────────────────────────────────────
+
+    async def reset_account_targets(
+        self, uid: str, *, now: datetime | None = None
+    ) -> list[str]:
+        """凭据更新后重置该账号因登录失效而 waiting/blocked 的目标回 pending。"""
+
+        clean_uid = str(uid or "").strip()
+        if not clean_uid:
+            return []
+        now = now or self._clock()
+        reset_ids: list[str] = []
+        async with self._lock:
+            for target in self.targets():
+                if target.account_uid != clean_uid or target.id in self._inflight:
+                    continue
+                record = self._store["targets"].get(target.id)
+                if not isinstance(record, dict):
+                    continue
+                state = record.get("state")
+                is_wait_login = (
+                    state == STATE_WAITING and record.get("waitKind") == WAIT_LOGIN
+                )
+                is_auth_blocked = (
+                    state == STATE_BLOCKED and record.get("errorCode") == ERR_AUTH
+                )
+                if not (is_wait_login or is_auth_blocked):
+                    continue
+                record.update(
+                    {
+                        "state": STATE_PENDING,
+                        "attempt": 0,
+                        "runId": "",
+                        "startedAt": None,
+                        "finishedAt": None,
+                        "nextRetryAt": None,
+                        "waitKind": "",
+                        "waitUntil": None,
+                        "errorCode": "",
+                        "error": "",
+                        "results": [],
+                    }
+                )
+                reset_ids.append(target.id)
+            if reset_ids:
+                await self._persist_locked(now)
+        if reset_ids:
+            self._wake.set()
+        return reset_ids
+
+    async def cancel_account_targets(self, uid: str) -> list[str]:
+        """取消并等待某个账号所有在途签到任务结束（删除账号前调用）。"""
+
+        clean_uid = str(uid or "").strip()
+        if not clean_uid:
+            return []
+        target_ids = {
+            target.id for target in self.targets() if target.account_uid == clean_uid
+        }
+        tasks = [
+            (target_id, task)
+            for target_id, task in list(self._inflight.items())
+            if target_id in target_ids and not task.done()
+        ]
+        for _, task in tasks:
+            task.cancel()
+        for _, task in tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - 取消收尾异常不阻塞删除
+                logger.debug(
+                    "bettermas.signflow: 取消账号 %s 在途任务时异常",
+                    clean_uid,
+                    exc_info=True,
+                )
+        return [target_id for target_id, _ in tasks]
 
     async def reset_target(
         self, target_id: str, *, now: datetime | None = None

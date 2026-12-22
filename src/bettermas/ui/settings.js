@@ -7,6 +7,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   // 安全提示告示的关闭记录：保存关闭时的插件版本。
   // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
   const NOTICE_STORAGE_KEY = 'bettermas.permissionHintDismissed'
+  // 活动日历「显示活动卡片」上次选择：重新打开配置页时保持，而不是恢复默认开启。
+  const ACTIVITY_SHOW_CARDS_STORAGE_KEY = 'bettermas.activityShowCards'
   // 记录插件脚本自身地址，供面板静态资源（游戏图标）基于当前 revision 拼出 URL。
   const PLUGIN_SCRIPT_URL = (() => {
     try {
@@ -36,6 +38,25 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       return window.localStorage.getItem(NOTICE_STORAGE_KEY) || ''
     } catch {
       return ''
+    }
+  }
+
+  function readActivityShowCards() {
+    try {
+      const stored = window.localStorage.getItem(ACTIVITY_SHOW_CARDS_STORAGE_KEY)
+      if (stored === '0') return false
+      if (stored === '1') return true
+    } catch {
+      // localStorage 不可用时按默认开启处理
+    }
+    return true
+  }
+
+  function writeActivityShowCards(value) {
+    try {
+      window.localStorage.setItem(ACTIVITY_SHOW_CARDS_STORAGE_KEY, value ? '1' : '0')
+    } catch {
+      // 持久化失败不影响当前页面切换
     }
   }
 
@@ -102,7 +123,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const activityView = reactive({
         expanded: false,
         gamesExpanded: false,
-        showCards: true,
+        showCards: readActivityShowCards(),
         game: 'all',
       })
       // 游戏社区签到（signflow）：配置投影 + 账本快照 + 账号库编辑表单
@@ -773,12 +794,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      async function runSignflow(targetId = '') {
+      async function runSignflow(targetId = '', force = false) {
         if (signflow.accepting) return
-        const key = targetId ? `run:${targetId}` : 'all'
+        const key = force ? (targetId ? `force:${targetId}` : 'force-all') : targetId ? `run:${targetId}` : 'all'
         signflow.accepting = key
         try {
-          const body = { force: true }
+          const body = { force: Boolean(force) }
           if (targetId) body.targetId = targetId
           const result = await panel.request('POST', '/signflow/run', body)
           if (!result?.ok || result.data?.code !== 200) {
@@ -870,11 +891,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           if (status === 'Confirmed') {
             const tokenField = String(payload.tokenField || '')
-            const token = String(payload.token || '')
-            if (!tokenField || !token) throw new Error(t('settings.signflow.qrFailed'))
+            const credentialId = String(payload.credentialId || '')
+            const account = payload.account && typeof payload.account === 'object' ? payload.account : null
+            if (!tokenField || (!credentialId && !account)) throw new Error(t('settings.signflow.qrFailed'))
             stopSignflowQrTimer()
             signflow.qr.status = 'Confirmed'
-            if (signflow.editor) signflow.editor.tokens[tokenField] = token
+            if (signflow.editor) {
+              if (!signflow.editor.pendingTokens) signflow.editor.pendingTokens = {}
+              if (!signflow.editor.existingTokens) signflow.editor.existingTokens = {}
+              if (credentialId) {
+                signflow.editor.pendingTokens[tokenField] = credentialId
+              } else {
+                delete signflow.editor.pendingTokens[tokenField]
+              }
+              signflow.editor.tokens[tokenField] = ''
+              signflow.editor.existingTokens[tokenField] = true
+            }
             resetSignflowQr()
             showVerifyToast('ok', t('settings.signflow.qrSuccess'))
             return
@@ -905,7 +937,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.qr.status = 'Loading'
         signflow.qr.message = ''
         try {
-          const result = await panel.request('POST', '/signflow/login/qr/start', { platform: target })
+          const uid = signflow.editor?.mode === 'edit' ? String(signflow.editor.uid || '') : ''
+          const result = await panel.request('POST', '/signflow/login/qr/start', { platform: target, uid })
           if (!result?.ok || result.data?.code !== 200) {
             throw new Error(result?.data?.message || t('settings.signflow.qrFailed'))
           }
@@ -1086,7 +1119,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return false
         }
         const platform = signflow.sms.platform
-        const result = await panel.request('POST', '/signflow/login/sms/start', { platform, phone })
+        const uid = signflow.editor?.mode === 'edit' ? String(signflow.editor.uid || '') : ''
+        const result = await panel.request('POST', '/signflow/login/sms/start', { platform, phone, uid })
         if (!result?.ok || result.data?.code !== 200) {
           throw new Error(result?.data?.message || t('settings.signflow.smsFailed'))
         }
@@ -1173,9 +1207,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           const payload = result.data?.data || {}
           const tokenField = String(payload.tokenField || '')
-          const token = String(payload.token || '')
-          if (!tokenField || !token) throw new Error(t('settings.signflow.smsFailed'))
-          if (signflow.editor) signflow.editor.tokens[tokenField] = token
+          const credentialId = String(payload.credentialId || '')
+          const account = payload.account && typeof payload.account === 'object' ? payload.account : null
+          if (!tokenField || (!credentialId && !account)) throw new Error(t('settings.signflow.smsFailed'))
+          if (signflow.editor) {
+            if (!signflow.editor.pendingTokens) signflow.editor.pendingTokens = {}
+            if (!signflow.editor.existingTokens) signflow.editor.existingTokens = {}
+            if (credentialId) {
+              signflow.editor.pendingTokens[tokenField] = credentialId
+            } else {
+              delete signflow.editor.pendingTokens[tokenField]
+            }
+            signflow.editor.tokens[tokenField] = ''
+            signflow.editor.existingTokens[tokenField] = true
+          }
           resetSignflowSms()
           showVerifyToast('ok', t('settings.signflow.smsSuccess'))
         } catch (exception) {
@@ -1190,7 +1235,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.loginModes.miyoushe = 'qr'
         const tokens = {}
         const existingTokens = {}
+        const pendingTokens = {}
         SIGNFLOW_TOKEN_FIELDS.forEach(item => {
+          // 已保存凭据不回显到前端；输入框始终留空，仅在用户输入新值时提交。
           tokens[item.field] = ''
           existingTokens[item.field] = Boolean(account?.tokens?.[item.field])
         })
@@ -1206,9 +1253,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             const detailTokens =
               detail.tokens && typeof detail.tokens === 'object' ? detail.tokens : {}
             SIGNFLOW_TOKEN_FIELDS.forEach(item => {
-              const value = String(detailTokens[item.field] || '')
-              tokens[item.field] = value
-              existingTokens[item.field] = Boolean(value) || Boolean(account?.tokens?.[item.field])
+              // 详情接口只返回布尔值（是否已配置），不返回 Token 明文。
+              existingTokens[item.field] =
+                Boolean(detailTokens[item.field]) || Boolean(account?.tokens?.[item.field])
             })
           } catch (exception) {
             showVerifyToast(
@@ -1236,6 +1283,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               name: String(account.name || ''),
               tokens,
               existingTokens,
+              pendingTokens,
               gameSwitches,
             }
           : {
@@ -1244,6 +1292,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               name: '',
               tokens,
               existingTokens,
+              pendingTokens,
               gameSwitches,
             }
       }
@@ -1265,9 +1314,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return
         }
         const tokens = {}
+        const pendingTokens = {}
         SIGNFLOW_TOKEN_FIELDS.forEach(item => {
           const value = String(editor.tokens[item.field] || '').trim()
           if (value) tokens[item.field] = value
+          const credentialId = String(editor.pendingTokens?.[item.field] || '').trim()
+          if (!value && credentialId) pendingTokens[item.field] = credentialId
         })
         const gameSwitches = {}
         Object.keys(editor.gameSwitches || {}).forEach(key => {
@@ -1280,6 +1332,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             name,
             tokens,
           }
+          if (Object.keys(pendingTokens).length) payload.pendingTokens = pendingTokens
           if (editor.mode === 'edit' && editor.uid) payload.uid = String(editor.uid).trim()
           if (Object.keys(gameSwitches).length) payload.gameSwitches = gameSwitches
           const result = await panel.request('POST', '/signflow/accounts/save', payload)
@@ -4502,6 +4555,7 @@ if (visibleRows.length) {
                     'aria-label': t('settings.activity.showCards'),
                     onChange: value => {
                       activityView.showCards = Boolean(value)
+                      writeActivityShowCards(Boolean(value))
                     },
                   }),
                 ]),
@@ -4703,10 +4757,35 @@ if (visibleRows.length) {
               type: 'primary',
               icon: h(icons.SendOutlined),
               loading: signflow.accepting === 'all',
-              disabled: busy || !targets.length,
+              disabled: busy || !signflow.enabled || !targets.length,
               onClick: () => void runSignflow(),
             },
             { default: () => t('settings.signflow.runAll') }
+          ),
+          h(
+            antd.Popconfirm,
+            {
+              title: t('settings.signflow.forceRunConfirm'),
+              okText: t('settings.signflow.forceRunOk'),
+              cancelText: t('settings.signflow.forceRunCancel'),
+              okType: 'danger',
+              placement: 'bottomRight',
+              onConfirm: () => void runSignflow('', true),
+            },
+            {
+              default: () =>
+                h(
+                  antd.Button,
+                  {
+                    size: 'small',
+                    danger: true,
+                    icon: h(icons.ReloadOutlined),
+                    loading: signflow.accepting === 'force-all',
+                    disabled: busy || !signflow.enabled || !targets.length,
+                  },
+                  { default: () => t('settings.signflow.forceRunAll') }
+                ),
+            }
           ),
           h(
             antd.Button,
@@ -4771,6 +4850,23 @@ if (visibleRows.length) {
           const coinBlockedText = account.coinBlockedOn
             ? t('settings.signflow.coinBlocked', { date: String(account.coinBlockedOn) })
             : ''
+          const credentialErrors = Array.isArray(account.credentialErrors)
+            ? account.credentialErrors
+            : []
+          const credentialErrorText = credentialErrors.length
+            ? t('settings.signflow.credentialInvalid', {
+                names: credentialErrors
+                  .map(field => {
+                    const matched = SIGNFLOW_TOKEN_FIELDS.find(item => item.field === field)
+                    if (matched) return t(matched.labelKey)
+                    if (field === 'miyoushe_device_id' || field === 'miyoushe_device_fp') {
+                      return t('settings.signflow.credentialDevice')
+                    }
+                    return String(field)
+                  })
+                  .join('、'),
+              })
+            : ''
           return h('div', { class: 'bettermas-sf-account', key: uid }, [
             h('div', { class: 'bettermas-sf-account-main' }, [
               h('div', { class: 'bettermas-sf-account-title' }, [
@@ -4785,6 +4881,11 @@ if (visibleRows.length) {
                     { class: 'bettermas-sf-tokens' },
                     configuredFields.map(item => renderTokenTag(account, item, switches))
                   )
+                : null,
+              credentialErrors.length
+                ? h('div', { class: 'bettermas-sf-account-warning' }, [
+                    h('span', {}, credentialErrorText),
+                  ])
                 : null,
               account.coinBlockedOn
                 ? h('div', { class: 'bettermas-sf-account-warning' }, [

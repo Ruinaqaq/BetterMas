@@ -27,6 +27,7 @@ from .accounts import (
     AccountRecord,
     AccountsStore,
     SecretCodec,
+    is_protected,
     record_from_mapping,
 )
 from .state import iso, now_utc8
@@ -75,16 +76,33 @@ def write_marker(base_dir: str | Path, payload: dict[str, Any]) -> None:
 
 
 def _reveal_tokens(record: AccountRecord, codec: SecretCodec) -> AccountRecord:
-    """把来源里的 Token（可能是密文或明文）统一还原成明文存入记录。"""
+    """把来源里的 Token 与米游社设备字段（可能是密文或明文）还原成明文。
 
-    for name in TOKEN_FIELDS:
+    先解密再按明文长度截断设备字段，避免把 DPAPI 密文截断后当明文落盘；
+    解密失败时清空该字段并记录错误，绝不把密文当凭据继续使用。
+    """
+
+    for name in TOKEN_FIELDS + ("miyoushe_device_id", "miyoushe_device_fp"):
         value = str(getattr(record, name) or "")
         if not value:
             continue
         try:
             setattr(record, name, codec.reveal(value))
-        except Exception:  # noqa: BLE001 - 单条解密失败保留原值
+        except Exception:  # noqa: BLE001 - 单条解密失败清空字段，等待用户重填
             logger.warning("bettermas.signflow: 迁移账号 %s 的 %s 解密失败", record.uid, name)
+            record.credential_errors.add(name)
+            setattr(record, name, "")
+            continue
+        if is_protected(value) and getattr(record, name) == value:
+            logger.warning(
+                "bettermas.signflow: 迁移账号 %s 的 %s 解密失败（密文无法还原）",
+                record.uid,
+                name,
+            )
+            record.credential_errors.add(name)
+            setattr(record, name, "")
+    record.miyoushe_device_id = record.miyoushe_device_id[:128]
+    record.miyoushe_device_fp = record.miyoushe_device_fp[:256]
     return record
 
 

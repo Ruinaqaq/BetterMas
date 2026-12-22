@@ -388,7 +388,7 @@
   "plugins.bettermas.config.settings.signflow.qrExpired": "QR コードの有効期限が切れました",
   "plugins.bettermas.config.settings.signflow.qrCanceled": "QR ログインをキャンセルしました",
   "plugins.bettermas.config.settings.signflow.qrFailed": "QR ログインに失敗しました",
-  "plugins.bettermas.config.settings.signflow.qrSuccess": "QR ログイン成功。認証情報を入力したので、アカウントを保存してください",
+  "plugins.bettermas.config.settings.signflow.qrSuccess": "QR ログイン成功。認証情報を紐付けました。アカウントを保存してください",
   "plugins.bettermas.config.settings.signflow.qrRegenerate": "QR コードを再生成",
   "plugins.bettermas.config.settings.signflow.smsLogin": "認証コードでログイン",
   "plugins.bettermas.config.settings.signflow.smsTitle": "SMS 認証コードログイン",
@@ -405,10 +405,16 @@
   "plugins.bettermas.config.settings.signflow.smsCooldown": "{seconds} 秒後に再送信",
   "plugins.bettermas.config.settings.signflow.smsSent": "認証コードを送信しました。SMS をご確認ください",
   "plugins.bettermas.config.settings.signflow.smsSubmit": "認証してログイン",
-  "plugins.bettermas.config.settings.signflow.smsSuccess": "SMS ログイン成功。資格情報を入力したので、アカウントを保存してください",
+  "plugins.bettermas.config.settings.signflow.smsSuccess": "SMS ログイン成功。資格情報を紐付けました。アカウントを保存してください",
   "plugins.bettermas.config.settings.signflow.smsNeedCode": "先に SMS 認証コードを取得してください",
   "plugins.bettermas.config.settings.signflow.smsFailed": "SMS ログインに失敗しました",
   "plugins.bettermas.config.settings.signflow.smsCaptchaTitle": "人間認証を完了",
   "plugins.bettermas.config.settings.signflow.smsCaptchaFailed": "認証の読み込みに失敗しました。もう一度お試しください",
-  "plugins.bettermas.config.settings.signflow.smsCaptchaRetry": "再読み込み"
+  "plugins.bettermas.config.settings.signflow.smsCaptchaRetry": "再読み込み",
+  "plugins.bettermas.config.settings.signflow.forceRunAll": "強制再実行",
+  "plugins.bettermas.config.settings.signflow.forceRunConfirm": "今周期の完了状態を無視して、表示中のすべてのチェックインを再実行します（リスク検証待ちの対象はスキップされます）。続行しますか？",
+  "plugins.bettermas.config.settings.signflow.forceRunOk": "強制再実行",
+  "plugins.bettermas.config.settings.signflow.forceRunCancel": "キャンセル",
+  "plugins.bettermas.config.settings.signflow.credentialInvalid": "次の認証情報を復号できませんでした。もう一度入力してください：{names}",
+  "plugins.bettermas.config.settings.signflow.credentialDevice": "米游社デバイス認証情報"
 }
