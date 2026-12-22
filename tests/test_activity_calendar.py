@@ -463,6 +463,64 @@ def test_ww_taptap_unknown_version_start_is_skipped(activity_calendar):
     assert known[0]["endTime"] == ac.iso(datetime(2027, 1, 10, 11, 0, tzinfo=UTC8))
 
 
+def test_ww_version_start_parsed_from_maintenance_announcement(activity_calendar):
+    ac = activity_calendar
+    now = _now()
+    announcement = (
+        '<a class="moment-article__link" href="/moment/2">'
+        '<span itemprop="name">「测试版本」5.0版本内容说明</span> '
+        "更新维护时间：2027年1月8日04:00 ~ 2027年1月8日11:00（UTC+8）</a>"
+    )
+    starts = ac._parse_ww_version_starts(announcement)
+    assert starts == {"5.0": datetime(2027, 1, 8, 11, 0, tzinfo=UTC8)}
+    activity_page = (
+        '<a class="moment-article__link" href="/moment/3">'
+        '<span itemprop="name">《测试活动》活动预告</span> '
+        "活动时间：2027年1月10日 11:00 5.0版本更新后</a>"
+    )
+    parsed = ac._parse_ww_taptap_page(activity_page, now, starts)
+    assert len(parsed) == 1
+    assert parsed[0]["startTime"] == ac.iso(datetime(2027, 1, 8, 11, 0, tzinfo=UTC8))
+
+
+def test_parse_xtlr_activities_locally(activity_calendar):
+    ac = activity_calendar
+    now = _now()
+    rows = [
+        {
+            "id": 1,
+            "title": "「雪愿节」活动一览",
+            "description": "▌活动时间 2026/12/20 10:00 ~ 2027/01/05 03:59",
+            "thumbnail": "https://example.com/a.jpg",
+        },
+        {
+            "id": 2,
+            "title": "「雪愿节」活动一览",
+            "description": "▌活动时间 2026/12/20 10:00 ~ 2027/01/08 03:59",
+            "thumbnail": "https://example.com/b.jpg",
+        },
+        {
+            "id": 3,
+            "title": "「新人招募」招募一览",
+            "description": "▌招募时间 2026/12/20 10:00 ~ 2027/01/01 03:59",
+        },
+        {
+            "id": 4,
+            "title": "「维护公告」",
+            "description": "▌活动时间 2026/12/20 10:00 ~ 2027/01/01 03:59",
+        },
+    ]
+    parsed = ac._parse_xtlr_activities(rows, now)
+    assert len(parsed) == 2
+    assert {item["name"] for item in parsed} == {"新人招募", "雪愿节"}
+    by_name = {item["name"]: item for item in parsed}
+    assert by_name["雪愿节"]["kind"] == "版本活动"
+    assert by_name["雪愿节"]["endTime"] == ac.iso(datetime(2027, 1, 8, 3, 59, tzinfo=UTC8))
+    assert by_name["雪愿节"]["cover"] == "https://example.com/b.jpg"
+    assert by_name["雪愿节"]["_newsId"] == 2
+    assert by_name["新人招募"]["kind"] == "招募"
+
+
 def test_sync_activities_isolates_cover_cache_errors(activity_calendar, tmp_path, monkeypatch):
     ac = activity_calendar
     now = _now()

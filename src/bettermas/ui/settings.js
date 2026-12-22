@@ -2481,6 +2481,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           : syncDetailBase
 
         const toggleGame = value => {
+          if (activity.syncing) return
           if (activity.games.includes(value)) {
             activity.games = activity.games.filter(item => item !== value)
           } else {
@@ -2536,7 +2537,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 size: 'small',
                 type: 'default',
                 class: 'bettermas-activity-game-picker-toggle',
-                disabled: activity.loading || !activity.gameOptions.length,
+                disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
                 icon: h(icons.DownOutlined),
                 onClick: () => {
                   activityView.gamesExpanded = true
@@ -2562,7 +2563,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 {
                   size: 'small',
                   type: 'link',
-                  disabled: activity.loading || !activity.gameOptions.length,
+                  disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
                   onClick: () => {
                     activity.games = activity.gameOptions.map(option => String(option.value))
                   },
@@ -2574,7 +2575,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 {
                   size: 'small',
                   type: 'link',
-                  disabled: activity.loading || !activity.games.length,
+                  disabled: activity.loading || activity.syncing || !activity.games.length,
                   onClick: () => {
                     activity.games = []
                   },
@@ -2616,7 +2617,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     .join(' '),
                   'aria-pressed': selected ? 'true' : 'false',
                   title: label,
-                  disabled: activity.loading,
+                  disabled: activity.loading || activity.syncing,
                   onClick: () => toggleGame(value),
                 },
                 [
@@ -2661,7 +2662,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             value => {
               activity.autoSync = value
             },
-            behaviorSaving.activity
+            behaviorSaving.activity || activity.syncing
           ),
           switchRow(
             'settings.activity.attach',
@@ -2670,7 +2671,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             value => {
               activity.attachToNotification = value
             },
-            behaviorSaving.activity || !activity.enabled
+            behaviorSaving.activity || activity.syncing || !activity.enabled
           ),
           h('div', { class: 'bettermas-activity-setting-row bettermas-activity-setting-row--games' }, [
             h('div', { class: 'bettermas-switch-text' }, [
@@ -2706,7 +2707,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     size: 'small',
                     type: 'default',
                     loading: activity.syncing,
-                    disabled: !activity.games.length,
+                    disabled: !activity.games.length || activity.notifying,
                     icon: h(icons.ReloadOutlined),
                     onClick: () => void syncActivity(false, true),
                   },
@@ -2721,7 +2722,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     size: 'small',
                     type: 'default',
                     loading: activity.notifying,
-                    disabled: !activity.games.length,
+                    disabled: !activity.games.length || activity.syncing,
                     icon: h(icons.SendOutlined),
                     onClick: () => void notifyActivity(),
                   },
@@ -3534,7 +3535,7 @@ if (visibleRows.length) {
         return [settingsPanel, calendarPanel, actionBar]
       }
 
-      const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle) =>
+      const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle, disabled = false) =>
         h(
           ui.SectionCard,
           {
@@ -3559,7 +3560,7 @@ if (visibleRows.length) {
                   : null,
                 h(antd.Switch, {
                   checked,
-                  disabled: behaviorSaving[key],
+                  disabled: behaviorSaving[key] || Boolean(disabled),
                   'aria-label': t(titleKey),
                   onChange: onToggle,
                 }),
@@ -3904,7 +3905,8 @@ if (visibleRows.length) {
             activity.enabled,
             value => {
               activity.enabled = value
-            }
+            },
+            activity.syncing
           ),
           verifyToastNode,
           headerRefreshNode,

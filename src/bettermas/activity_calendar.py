@@ -3,9 +3,9 @@
 从 SRA 公开活动接口（starrailassistant.top，与宿主首页 / 游戏日历同源）读取所选游戏的
 活动起止时间，换算成活动台账并生成未来 7 天时间线。接口时间为北京时间、不带时区。
 
-模块主体只依赖标准库；封面裁边 / 压缩会按需使用 Pillow（AUTO-MAS 环境自带），
-星塔旅人官方活动源优先复用宿主公开的游戏日历模块，不可用时回退 SRA 并记录日志。
-落盘、调度与路由在 plugin.py。
+模块主体只依赖标准库；封面裁边 / 压缩会按需使用 Pillow（AUTO-MAS 环境自带）。
+星塔旅人官方活动源由本模块直接解析官网公告（不导入宿主内部模块），官方源不可用时
+回退 SRA 并记录日志。落盘、调度与路由在 plugin.py。
 """
 
 from __future__ import annotations
@@ -229,10 +229,40 @@ _WW_TAPTAP_ANCHOR = re.compile(
 _WW_VERSION_STARTS: dict[str, datetime] = {
     "4.0": datetime(2026, 12, 22, 11, 0, tzinfo=UTC8),
 }
+_WW_UPDATE_WINDOW_RE = re.compile(
+    r"(?:更新维护时间|版本维护时间|维护时间|版本更新时间|更新时间)[：:]?\s*"
+    r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2})[:：](\d{2})"
+    r"\s*[~～至\-]\s*"
+    r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2})[:：](\d{2})",
+    re.S,
+)
 
-#: 星塔旅人官方公告列表（活动说明的 thumbnail 即活动封面）
+#: 星塔旅人官方公告列表与正文（与宿主游戏日历同源，直接在本模块解析）
 XTLR_NEWS_URL = "https://stellasora.yostar.cn/api/resource/news?index={index}"
+XTLR_NEWS_DETAIL_URL = "https://stellasora.yostar.cn/api/resource/news/{news_id}"
 XTLR_NEWS_PAGES = 6
+XTLR_RECENT_WINDOW_DAYS = 14
+XTLR_DETAIL_COVER_CONCURRENCY = 5
+XTLR_ACTIVITY_TITLE = re.compile(
+    r"^[「\[【](?P<name>[^「」\[\]【】]+)[」\]】](?P<suffix>.*)$"
+)
+XTLR_SKIP_TITLE = re.compile(
+    r"维护|更新说明|兑换|问卷|举报|封禁|处罚|支付|充值|客服|反馈|补偿|直播|前瞻|预约|测试|下载|问题说明"
+)
+XTLR_TIME_SECTION = re.compile(
+    r"[▌■]\s*(?:活动时间|开放时间|招募时间|活动期间|卡池时间)[：:]?\s*([^\n▌■]+)"
+)
+XTLR_EXACT_RANGE = re.compile(
+    r"(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2})\s*[~～至\-]\s*"
+    r"(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2})"
+)
+XTLR_MAINTENANCE_RANGE = re.compile(
+    r"(\d{4})/(\d{2})/(\d{2})\s*维护结束后\s*[~～至\-]\s*"
+    r"(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2})"
+)
+XTLR_DETAIL_IMAGE = re.compile(r'<img[^>]+src="([^"]+)"')
+XTLR_KIND_RANK = {"版本活动": 0, "常驻活动": 1, "招募": 2, "活动": 3}
+XTLR_PERMANENT_KEYWORDS = ("灾变防线", "创业激励基金", "猎影合围")
 XTLR_HEADERS = {
     "Accept": "application/json,text/plain,*/*",
     "Referer": "https://stellasora.yostar.cn/",
@@ -992,21 +1022,134 @@ def fetch_end_ake_activities_sync() -> dict[str, Any]:
     return {"activities": activities}
 
 
+def _xtlr_at(year: str, month: str, day: str, hour: str, minute: str) -> datetime:
+    return datetime(
+        int(year), int(month), int(day), int(hour), int(minute), tzinfo=UTC8
+    )
+
+
+def _xtlr_parse_open_time(text: str) -> tuple[datetime, datetime] | None:
+    """从星塔旅人官网公告正文读取开放时间（仅支持官方使用的两种写法）。"""
+    exact = XTLR_EXACT_RANGE.search(text)
+    if exact is not None:
+        return _xtlr_at(*exact.groups()[:5]), _xtlr_at(*exact.groups()[5:])
+    maintenance = XTLR_MAINTENANCE_RANGE.search(text)
+    if maintenance is not None:
+        year, month, day = maintenance.groups()[:3]
+        return _xtlr_at(year, month, day, "0", "0"), _xtlr_at(*maintenance.groups()[3:])
+    return None
+
+
+def _xtlr_kind(title: str, suffix: str) -> str:
+    if any(keyword in title for keyword in XTLR_PERMANENT_KEYWORDS):
+        return "常驻活动"
+    if "招募" in suffix:
+        return "招募"
+    if "一览" in suffix:
+        return "版本活动"
+    return "活动"
+
+
+def _parse_xtlr_activities(
+    rows: Iterable[Mapping[str, Any]], now: datetime
+) -> list[dict[str, Any]]:
+    """解析星塔旅人官网公告列表，返回与其它活动源一致的条目（按开始时间升序）。"""
+    horizon = now - timedelta(days=XTLR_RECENT_WINDOW_DAYS)
+    picked: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        title = str(row.get("title") or "").strip()
+        matched = XTLR_ACTIVITY_TITLE.match(title)
+        if matched is None or XTLR_SKIP_TITLE.search(title):
+            continue
+        text = f"{row.get('description') or ''}\n{title}"
+        section = XTLR_TIME_SECTION.search(text)
+        window = _xtlr_parse_open_time(section.group(1) if section is not None else text)
+        if window is None:
+            continue
+        start, end = window
+        if end <= start or end < horizon:
+            continue
+        name = matched.group("name").strip()
+        if not name:
+            continue
+        kind = _xtlr_kind(name, matched.group(2))
+        existing = picked.get(name)
+        if existing is not None:
+            existing_rank = XTLR_KIND_RANK.get(str(existing.get("kind") or ""), 9)
+            new_rank = XTLR_KIND_RANK.get(kind, 9)
+            if existing_rank < new_rank:
+                continue
+            existing_end = parse_time(existing.get("endTime"))
+            if existing_rank == new_rank and existing_end is not None and existing_end >= end:
+                continue
+        picked[name] = {
+            "name": name,
+            "kind": kind,
+            "startTime": iso(start),
+            "endTime": iso(end),
+            "cover": activity_cover(row.get("thumbnail")),
+            "url": str(row.get("link") or ""),
+            "description": re.sub(r"\s+", " ", str(row.get("description") or "")).strip()[:80],
+            "_newsId": row.get("id"),
+        }
+    return sorted(picked.values(), key=lambda item: item["startTime"])
+
+
+def _fetch_xtlr_detail_cover_sync(news_id: object) -> str:
+    """取官网公告正文里的第一张图作为活动主视觉；失败返回空串。"""
+    if not news_id:
+        return ""
+    url = XTLR_NEWS_DETAIL_URL.format(news_id=news_id)
+    try:
+        request = urllib.request.Request(url, headers=XTLR_HEADERS)
+        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+            raw = response.read(4 * 1024 * 1024)
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+        data = payload.get("data") if isinstance(payload, Mapping) else None
+        news = data.get("news") if isinstance(data, Mapping) else None
+        content = news.get("content") if isinstance(news, Mapping) else ""
+        matched = XTLR_DETAIL_IMAGE.search(str(content or ""))
+        if matched is None:
+            return ""
+        return activity_cover(urljoin("https://stellasora.yostar.cn/", html.unescape(matched.group(1))))
+    except Exception as exc:  # noqa: BLE001 - 单条详情失败保留列表缩略图
+        logger.debug("bettermas: 取星塔旅人公告详情封面失败(%s): %s", news_id, exc)
+        return ""
+
+
+async def _fill_xtlr_detail_covers(activities: list[dict[str, Any]]) -> None:
+    semaphore = asyncio.Semaphore(XTLR_DETAIL_COVER_CONCURRENCY)
+
+    async def fill(item: dict[str, Any]) -> None:
+        news_id = item.pop("_newsId", None)
+        if not news_id:
+            return
+        async with semaphore:
+            cover = await asyncio.to_thread(_fetch_xtlr_detail_cover_sync, news_id)
+        if cover:
+            item["cover"] = cover
+
+    await asyncio.gather(*(fill(item) for item in activities))
+
+
 async def fetch_xtlr_official_activities() -> dict[str, Any]:
-    """借用宿主现有的星塔旅人官方 CMS 抓取（含未来雪愿节活动），失败时由调用方回退 SRA。"""
-
-    def _load_provider() -> Any:
-        from app.tools.common.game_calendar import stella  # type: ignore[import-not-found]
-
-        return stella
-
-    provider = await asyncio.to_thread(_load_provider)
-    payload = await provider.fetch_official_activities(force=True)
-    if not isinstance(payload, Mapping) or not isinstance(payload.get("activities"), list):
-        raise ValueError("星塔旅人官方活动数据格式无法识别")
-    if not payload["activities"]:
+    """直接解析星塔旅人官网公告（含活动时间与主视觉封面），失败时由调用方回退 SRA。"""
+    pages = await asyncio.gather(
+        *(
+            asyncio.to_thread(_fetch_xtlr_news_page_sync, index)
+            for index in range(1, XTLR_NEWS_PAGES + 1)
+        )
+    )
+    rows = [item for page in pages for item in page]
+    if not rows:
+        raise ValueError("星塔旅人官方活动列表暂不可用")
+    activities = _parse_xtlr_activities(rows, datetime.now(UTC8))
+    if not activities:
         raise ValueError("星塔旅人官方活动数据为空")
-    return dict(payload)
+    await _fill_xtlr_detail_covers(activities)
+    return {"activities": activities}
 
 
 def _strip_html_text(fragment: object) -> str:
@@ -1277,8 +1420,37 @@ _WW_DATE_RE = re.compile(
 )
 
 
-def _parse_ww_taptap_page(page: str, now: datetime) -> list[dict[str, Any]]:
+def _parse_ww_version_starts(page: str) -> dict[str, datetime]:
+    """从 TapTap 官方动态的版本内容说明里解析版本更新完成时间（维护窗口结束时刻）。"""
+    starts: dict[str, datetime] = {}
+    for anchor in _WW_TAPTAP_ANCHOR.finditer(page):
+        body = anchor.group(2)
+        title_match = re.search(r'itemprop="name"[^>]*>(.*?)</span>', body, re.S | re.I)
+        if title_match is None:
+            continue
+        title = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
+        text = f"{title}\n{_strip_html_text(body)}"
+        version_match = re.search(r"(\d+\.\d+)\s*版本", text)
+        window_match = _WW_UPDATE_WINDOW_RE.search(text)
+        if version_match is None or window_match is None:
+            continue
+        try:
+            start_at = _xtlr_at(*window_match.groups()[5:10])
+        except ValueError:
+            continue
+        version = version_match.group(1)
+        if version not in starts or start_at < starts[version]:
+            starts[version] = start_at
+    return starts
+
+
+def _parse_ww_taptap_page(
+    page: str,
+    now: datetime,
+    version_starts: Mapping[str, datetime] | None = None,
+) -> list[dict[str, Any]]:
     """解析单页鸣潮 TapTap 官方动态；无法确定开始时间的预告直接跳过。"""
+    known_starts = version_starts if version_starts is not None else _WW_VERSION_STARTS
     activities: list[dict[str, Any]] = []
     seen_names: set[str] = set()
     anchors = list(_WW_TAPTAP_ANCHOR.finditer(page))
@@ -1320,7 +1492,7 @@ def _parse_ww_taptap_page(page: str, now: datetime) -> list[dict[str, Any]]:
             end_at = parsed_dates[0]
             version_match = re.search(r"(\d+\.\d+)\s*版本更新后", window)
             if version_match is not None:
-                start_at = _WW_VERSION_STARTS.get(version_match.group(1))
+                start_at = known_starts.get(version_match.group(1))
             if start_at is None:
                 # 未知版本不再用当前时间猜测，避免静默写错开始时间 / 倒计时。
                 logger.warning(
@@ -1364,15 +1536,20 @@ def fetch_ww_taptap_activities_sync() -> dict[str, Any]:
     now = datetime.now(UTC8)
     activities: list[dict[str, Any]] = []
     seen_names: set[str] = set()
+    pages: list[str] = []
     for page_no in range(1, WW_TAPTAP_PAGES + 1):
         url = WW_TAPTAP_FEED_URL.format(page=page_no)
         try:
             request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
-                page = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+                pages.append(response.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
         except (urllib.error.URLError, OSError, TimeoutError, ValueError):
             continue
-        for item in _parse_ww_taptap_page(page, now):
+    version_starts = dict(_WW_VERSION_STARTS)
+    for page in pages:
+        version_starts.update(_parse_ww_version_starts(page))
+    for page in pages:
+        for item in _parse_ww_taptap_page(page, now, version_starts):
             name = item["name"]
             if name in seen_names:
                 continue
