@@ -60,7 +60,7 @@
 ├── pyproject.toml
 └── src\
     └── bettermas\
-        ├── plugin.py / runtime.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / item_icons.py / activity_calendar.py / winapi.py
+        ├── plugin.py / runtime.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / activity_calendar.py / activity_notify_image.py / item_icons.py / winapi.py
         ├── apply_helper.py
         ├── bin\BetterMas.exe
         ├── auto_mas_icon.png
@@ -68,7 +68,8 @@
         └── ui\
             ├── manifest.json
             ├── overview.js / overview.css
-            └── settings.js / settings.css
+            ├── settings.js / settings.css
+            └── assets\（游戏图标与活动封面）
 ```
 
 打开「**插件中心 → 已安装**」应看到「更好的MAS」，带 **本地** 标记并处于「运行中」；点击行右侧 **插件设置** 即可配置。本地源码插件不需要打包 wheel，修改 `plugin.py` 或 `ui/*.js` 后重载插件即可生效。
