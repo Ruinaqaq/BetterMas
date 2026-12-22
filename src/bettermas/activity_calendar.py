@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
+from .notify_image_html import build_image_notification_html
+
 UTC8 = timezone(timedelta(hours=8))
 DAY = timedelta(days=1)
 logger = logging.getLogger("bettermas.activity_calendar")
@@ -4068,13 +4070,11 @@ async def send_activity_notification(
         png = b""
     if png:
         caption = str(summary.get("caption") or summary.get("text") or alt)
-        image_html = (
-            "<div style=\"font-family:inherit;\">"
-            f"<p style=\"margin:0 0 8px;\"><b>{html.escape(alt)}</b></p>"
-            f"<p style=\"margin:0 0 10px;color:#64748b;\">{html.escape(caption)}</p>"
-            "<p style=\"margin:0;\">"
-            f"<img src=\"notify-image://{image_id}\" alt=\"{html.escape(alt, quote=True)}\" "
-            "style=\"max-width:100%;height:auto\"></p></div>"
+        image_html = build_image_notification_html(
+            title=alt,
+            caption=caption,
+            image_id=image_id,
+            alt=alt,
         )
         payload = NotifyPayload(
             title=summary["title"],

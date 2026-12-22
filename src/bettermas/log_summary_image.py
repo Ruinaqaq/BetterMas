@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import html as html_lib
 import io
 import os
 import re
@@ -11,11 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from . import item_icons, log_summary
+from .notify_image_html import build_image_notification_html
 
 IMAGE_WIDTH = 960
-MAX_TILES = 32
 GRID_COLUMNS = 4
-_TEXT_TOP_ITEMS = 12
 _IMAGE_BACKGROUND = "#f2f5f9"
 _HEADER_BACKGROUND = "#203a5c"
 _CELL_BACKGROUND = "#ffffff"
@@ -109,10 +107,10 @@ def render_summary_image(
     window_end: str,
     data_dir: str | os.PathLike[str],
 ) -> bytes:
-    """把某个游戏的材料按数量排序绘制成一张 PNG 长图。"""
+    """把某个游戏的材料按数量排序绘制成一张完整的 PNG 长图。"""
     from PIL import Image, ImageDraw  # type: ignore
 
-    tiles = materials[:MAX_TILES]
+    tiles = list(materials)
     margin = 32
     gap = 12
     cell_w = (IMAGE_WIDTH - margin * 2 - gap * (GRID_COLUMNS - 1)) // GRID_COLUMNS
@@ -196,10 +194,7 @@ def render_summary_image(
         font=footer_font,
         fill="#7b8794",
     )
-    if len(materials) > MAX_TILES:
-        footer_right = f"仅展示数量最高的 {MAX_TILES} 种 · 共 {len(materials)} 种材料"
-    else:
-        footer_right = f"共 {len(materials)} 种材料"
+    footer_right = f"共 {len(materials)} 种材料"
     right_w = draw.textlength(footer_right, font=footer_font)
     draw.text(
         (IMAGE_WIDTH - margin - 4 - right_w, footer_y),
@@ -213,38 +208,31 @@ def render_summary_image(
     return output.getvalue()
 
 
-def _build_text(game: str, materials: list[dict[str, Any]], days: int, window_start: str, window_end: str) -> str:
-    lines = [
-        f"【{game}】最近 {days} 天材料汇总（{window_start} ~ {window_end}）",
-        f"共收集 {len(materials)} 种材料：",
-    ]
-    for index, material in enumerate(materials[:_TEXT_TOP_ITEMS], start=1):
-        lines.append(f"{index}. {material.get('name')} ×{int(material.get('qty') or 0):,}")
-    if len(materials) > _TEXT_TOP_ITEMS:
-        lines.append(f"… 另有 {len(materials) - _TEXT_TOP_ITEMS} 种材料，详见附图")
-    else:
-        lines.append("完整汇总见附图。")
-    return "\n".join(lines)
-
-
-def _build_html(game: str, materials: list[dict[str, Any]], days: int, window_start: str, window_end: str, image_id: str, alt: str) -> str:
-    lines = [
-        f"<p style=\"margin:0 0 8px;font-weight:600;font-size:15px\">{html_lib.escape(game)} · 最近 {days} 天材料汇总</p>",
-        f"<p style=\"margin:0 0 8px;color:#666\">{html_lib.escape(window_start)} ~ {html_lib.escape(window_end)}，共 {len(materials)} 种材料</p>",
-    ]
-    for material in materials[:_TEXT_TOP_ITEMS]:
-        lines.append(
-            "<p style=\"margin:0 0 4px\">"
-            f"{html_lib.escape(str(material.get('name') or ''))} ×{int(material.get('qty') or 0):,}"
-            "</p>"
-        )
-    if len(materials) > _TEXT_TOP_ITEMS:
-        lines.append(f"<p style=\"margin:0 0 4px;color:#888\">… 另有 {len(materials) - _TEXT_TOP_ITEMS} 种材料</p>")
-    lines.append(
-        f"<p style=\"margin:10px 0 0\"><img src=\"notify-image://{image_id}\" "
-        f"alt=\"{html_lib.escape(alt, quote=True)}\" style=\"max-width:100%;height:auto\"></p>"
+def _build_caption(
+    materials: list[dict[str, Any]],
+    days: int,
+    window_start: str,
+    window_end: str,
+) -> str:
+    """通知只保留一句文字提示，完整材料明细全部放在图片里。"""
+    return (
+        f"最近 {days} 天（{window_start} ~ {window_end}）共收集 "
+        f"{len(materials)} 种材料，完整汇总见图片。"
     )
-    return "<div style=\"font-family:sans-serif;font-size:14px;line-height:1.6;color:#333\">" + "".join(lines) + "</div>"
+
+
+def _build_html(
+    game: str,
+    caption: str,
+    image_id: str,
+    alt: str,
+) -> str:
+    return build_image_notification_html(
+        title=f"日志汇总 · {game}",
+        caption=caption,
+        image_id=image_id,
+        alt=alt,
+    )
 
 
 def _safe_software_slug(software: str) -> str:
@@ -309,13 +297,14 @@ def build_summary_specs(
             image_path = str(target)
         except OSError:
             pass
+        caption = _build_caption(materials, days, window_start, window_end)
         specs.append(
             {
                 "software": software,
                 "game": game,
                 "title": f"日志汇总 · {game}",
-                "text": _build_text(game, materials, days, window_start, window_end),
-                "html": _build_html(game, materials, days, window_start, window_end, image_id, alt),
+                "text": caption,
+                "html": _build_html(game, caption, image_id, alt),
                 "imageId": image_id,
                 "alt": alt,
                 "png": png,

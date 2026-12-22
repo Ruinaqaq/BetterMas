@@ -700,3 +700,77 @@ def test_cover_cache_names_and_prune(activity_calendar, tmp_path):
     assert not stale.exists()
     loaded = ac.load_store(tmp_path)
     assert loaded["activities"][0]["coverCache"] == keep.name
+
+
+def test_activity_notification_sends_one_caption_plus_image_payload(
+    activity_calendar, monkeypatch
+):
+    ac = activity_calendar
+    now = _now()
+    view = {
+        "now": ac.iso(now),
+        "games": ["ys"],
+        "activities": [
+            {
+                "externalKey": "ys:test",
+                "game": "ys",
+                "gameLabel": "原神",
+                "name": "测试活动",
+                "startAt": ac.iso(now - timedelta(days=1)),
+                "endAt": ac.iso(now + timedelta(days=2)),
+                "coverCache": "",
+            }
+        ],
+        "sync": {},
+    }
+    image_module = importlib.import_module(f"{ac.__package__}.activity_notify_image")
+    monkeypatch.setattr(
+        image_module,
+        "render_activity_notification_image",
+        lambda summary, cover_dir=None: b"\x89PNG\r\n\x1a\n",
+    )
+
+    captured = []
+
+    class FakePayload:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class FakeImage:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class FakeDispatch:
+        succeeded = ("qq",)
+        attempted = 1
+        failed = ()
+
+    class FakeNotify:
+        @staticmethod
+        async def send_global(payload, **kwargs):
+            captured.append((payload, kwargs))
+            return FakeDispatch()
+
+    host = types.ModuleType("auto_mas_core")
+    notify_module = types.ModuleType("auto_mas_core.notify")
+    notify_module.NotifyPayload = FakePayload
+    notify_module.NotificationImage = FakeImage
+    notify_module.Notify = FakeNotify
+    host.notify = notify_module
+    monkeypatch.setitem(sys.modules, "auto_mas_core", host)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.notify", notify_module)
+
+    result = asyncio.run(ac.send_activity_notification(view))
+
+    assert result["ok"] is True
+    assert result["image"] is True
+    assert len(captured) == 1
+    payload, kwargs = captured[0]
+    assert kwargs["include_system"] is False
+    assert kwargs["empty_policy"] == "skip"
+    assert "完整日程见图片" in payload.text
+    assert "测试活动" not in payload.text
+    assert "完整日程见图片" in payload.html
+    assert '<img src="notify-image://bettermas-activity-summary"' in payload.html
+    assert len(payload.images) == 1
+    assert payload.images[0].data.startswith(b"\x89PNG")
