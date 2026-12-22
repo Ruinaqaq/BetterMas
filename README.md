@@ -1,4 +1,4 @@
-<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● 活动日历\n● 启动分辨率固定\n● 日志汇总\n● 输入法固定\n● Windows自动登录\n● 游戏社区签到","en-US":"● Activity Calendar\n● Community Check-in\n● Input Method Lock\n● Log Summary\n● Startup Resolution Lock\n● Windows Auto Sign-in","ja-JP":"● イベントカレンダー\n● 起動解像度固定\n● コミュニティチェックイン\n● 入力方式固定\n● ログ集計\n● Windows 自動サインイン"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー"]}} -->
+<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● 活动日历\n● 启动分辨率固定\n● 日志汇总\n● 输入法固定\n● Windows自动登录\n● 游戏社区签到","en-US":"● Activity Calendar\n● Community Check-in\n● Input Method Lock\n● Log Summary\n● Startup Resolution Lock\n● Windows Auto Sign-in","ja-JP":"● イベントカレンダー\n● 起動解像度固定\n● コミュニティチェックイン\n● 入力方式固定\n● ログ集計\n● Windows 自動サインイン"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历","游戏社区签到"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar","Community Check-in"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー","コミュニティチェックイン"]}} -->
 
 <div align="center">
 
@@ -37,8 +37,8 @@
 
 ## 功能特性
 
-- **五卡片统一配置**：自动登录、启动分辨率固定、输入法固定、日志汇总、活动日历集中在「插件中心 → 已安装 → 插件设置」。
-- **可折叠卡片**：点击卡片头部空白区域或右侧展开箭头即可展开 / 收起；箭头自动切换，展开与收起带平滑高度、透明度过渡。启动分辨率固定 / 输入法固定 / 日志汇总 / 活动日历卡片每次重新进入设置页时均默认收起（无论是否启用），关闭总开关时自动展开便于修改。
+- **六卡片统一配置**：自动登录、启动分辨率固定、输入法固定、日志汇总、活动日历、游戏社区签到集中在「插件中心 → 已安装 → 插件设置」。
+- **可折叠卡片**：点击卡片头部空白区域或右侧展开箭头即可展开 / 收起；箭头自动切换，展开与收起带平滑高度、透明度过渡。启动分辨率固定 / 输入法固定 / 日志汇总 / 活动日历 / 游戏社区签到卡片每次重新进入设置页时均默认收起（无论是否启用），关闭总开关时自动展开便于修改。
 - **分层帮助提示**：卡片标题旁的小问号点击打开 Popover（滚动自动收起）；展开页内的小问号悬停或聚焦显示 Tooltip。
 - **即时操作反馈**：校验、保存、导入已配置托管、刷新设置统一使用顶部居中气泡弹窗。
 - **三语界面**：所有界面文案与帮助说明均提供简体中文、English、日本語。
@@ -62,6 +62,7 @@
 └── src\
     └── bettermas\
         ├── plugin.py / runtime.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / activity_calendar.py / activity_notify_image.py / item_icons.py / winapi.py
+        ├── signflow\（账号库、签到引擎、凭据加密、扫码 / 短信登录与各平台 Provider）
         ├── apply_helper.py
         ├── bin\BetterMas.exe
         ├── auto_mas_icon.png
@@ -70,7 +71,7 @@
             ├── manifest.json
             ├── overview.js / overview.css
             ├── settings.js / settings.css
-            └── assets\（游戏图标与活动封面）
+            └── assets\（游戏图标、活动封面与 geetest.js）
 ```
 
 打开「**插件中心 → 已安装**」应看到「更好的MAS」，带 **本地** 标记并处于「运行中」；点击行右侧 **插件设置** 即可配置。本地源码插件不需要打包 wheel，修改 `plugin.py` 或 `ui/*.js` 后重载插件即可生效。
@@ -85,7 +86,7 @@
 
 ## 插件设置
 
-设置页顶部显示「更好的MAS」标题与版本角标，右上角提供 **刷新**。页面包含五张卡片：
+设置页顶部显示「更好的MAS」标题与版本角标，右上角提供 **刷新**。页面包含六张卡片：
 
 | 卡片 | 默认状态 | 头部开关 | 展开后的主要内容 |
 | --- | --- | --- | --- |
@@ -94,14 +95,15 @@
 | **输入法固定** | 收起 | 控制任务期是否固定英文输入法 | 固定英文输入法、任务结束后还原输入法、保存并应用 |
 | **日志汇总** | 收起 | 控制是否启用日志汇总 | 材料汇总、日志来源、汇总设置、读取 / 发送汇总图 / 保存 |
 | **活动日历** | 收起 | 活动日历总开关（与启动后自动同步独立） | 启动后自动同步、随通知附送、同步游戏选择、活动同步状态、活动日历（周视图 / 展开全部、游戏筛选与活动通知） |
+| **游戏社区签到** | 收起 | 控制是否启用签到（默认关闭） | 触发开关（启动时 / 脚本运行时）、随通知附送、米游币签到（带风控确认）、账号库与扫码 / 验证码登录、签到游戏选择、立即签到 / 强制重跑 / 刷新状态、签到目标与平台接入状态 |
 
-五张卡片共用同一套交互：
+六张卡片共用同一套交互：
 
 - 点击卡片头部空白区域或右侧展开箭头可展开 / 收起；展开箭头支持再次点击收起。
 - 卡片标题旁的小问号点击打开 Popover；展开内容里的小问号悬停或聚焦显示 Tooltip。
-- 自动登录卡片保留 **保存并应用** 手动提交；启动分辨率固定 / 输入法固定 / 日志汇总 / 活动日历四张卡片修改后约 600ms 自动保存，底部显示「已自动保存」/「正在自动保存…」/ 失败原因，规则不完整时暂不提交并显示行内提示。
-- 存在未保存修改时标题右侧都会显示「未保存」标记；自动登录卡片点击左侧其他页面或页头返回会被拦截并弹窗提示，触发提示时对应「保存并应用」按钮变红并左右摇晃；下面四张卡片离开时会先立即自动保存并继续跳转，仅在规则不完整或保存失败时弹窗提示并打开对应卡片。宿主支持 `panel.registerBeforeLeave` 时优先使用宿主离页守卫；旧宿主不支持时由卸载前立即排队保存与 `beforeunload` 离开确认兜底。
-- 自动保存不会触发卡片自动收起；每次重新进入设置页四张卡片仍默认收起。
+- 自动登录卡片保留 **保存并应用** 手动提交；启动分辨率固定 / 输入法固定 / 日志汇总 / 活动日历 / 游戏社区签到五张卡片修改后约 600ms 自动保存，底部显示「已自动保存」/「正在自动保存…」/ 失败原因，规则不完整时暂不提交并显示行内提示。
+- 存在未保存修改时标题右侧都会显示「未保存」标记；自动登录卡片点击左侧其他页面或页头返回会被拦截并弹窗提示，触发提示时对应「保存并应用」按钮变红并左右摇晃；下面五张卡片离开时会先立即自动保存并继续跳转，仅在规则不完整或保存失败时弹窗提示并打开对应卡片。宿主支持 `panel.registerBeforeLeave` 时优先使用宿主离页守卫；旧宿主不支持时由卸载前立即排队保存与 `beforeunload` 离开确认兜底。
+- 自动保存不会触发卡片自动收起；每次重新进入设置页这五张卡片仍默认收起。
 
 ### 🪟 Windows 自动登录
 
@@ -119,7 +121,7 @@
 
 - 初始值优先读取 Winlogon 的 `DefaultUserName` / `DefaultDomainName`；尚未配置时使用 `GetUserNameExW(NameSamCompatible)` 检测当前登录账户。
 - 校验结果与保存结果使用顶部居中的胶囊气泡弹窗：通过为白底「校验通过」，失败为红底并显示具体原因（如密码不正确、账户已被锁定等）。
-- 账户表单存在未保存修改时，点击左侧其他页面或页头返回会被拦截并弹窗提示；仅在触发离开提示时「保存并应用」按钮变红并左右摇晃，关闭弹窗后恢复常态（下面三张自动保存卡片会先尝试立即保存再跳转）。
+- 账户表单存在未保存修改时，点击左侧其他页面或页头返回会被拦截并弹窗提示；仅在触发离开提示时「保存并应用」按钮变红并左右摇晃，关闭弹窗后恢复常态（其余自动保存卡片会先尝试立即保存再跳转）。
 - 检测到旧式明文 `DefaultPassword` 时会提示，重新「保存并应用」即可清理。
 - 底部安全提示可通过右侧「×」关闭；之后只有主 / 次版本更新会重新显示，补丁版本不会重新弹出。
 
@@ -189,6 +191,17 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 - **未来 7 天节点**：今天起 7 天内活动的开始 / 结束节点同时标在日期标尺（带彩点）和日历上方的节点条里（日期、时刻、开始 / 结束、活动名），与活动色条共处同一张日历卡片。活动封面在同步时缓存到 `<宿主 data>/bettermas/activity_covers`，部分常驻 / 缺图活动使用随插件打包的活动图补齐。
 - 同步失败的游戏会保留上一次成功的数据；活动结束超过 24 小时且不再出现在活动源里时自动从日历移除。总开关、自动同步、随通知附送与游戏选择修改后自动保存，但自动保存本身不会触发活动同步；同步进行中会暂时禁用活动日历开关与游戏选择，避免中途修改配置导致返回视图与本次同步结果不一致。
 
+### ✅ 游戏社区签到
+
+内置轻量的签到状态机：统一配置各游戏社区账号与签到目标，按周期自动或手动执行签到，并通过宿主通知附送文字结果。配置保存在 `bettermas.yaml` 的 `SignFlow` 分组，账号库与签到账本保存在 `<宿主 data>/bettermas/signflow/`。
+
+- **支持平台**：米游社（游戏签到，可选米游币讨论区签到）、森空岛、库街区、塔吉多、云·原神、云·星穹铁道；米哈游云游戏复用米游社凭据。签到游戏按账号逐项开关，关闭的游戏不执行签到，未配置的开关按开启处理。
+- **账号与登录**：账号库支持备注名与平台 UID；米游社 / 森空岛支持扫码登录（可切换为短信验证码登录），库街区 / 塔吉多使用短信验证码登录（含人机验证）；也可手动粘贴 Token。编辑账号时留空 Token 会保留原有凭据，删除账号会同时删除已保存凭据。
+- **凭据安全**：Token 与米游社设备凭据通过宿主加密存储（Windows DPAPI）保存，界面只显示「已配置 / 未配置」，不会回显明文；启用时自动迁移旧版本签到账号，迁移只执行一次，不会重复导入。
+- **触发方式**：开启总开关 `SignFlow.Enabled` 后，默认在 AUTO-MAS 启动时（`AutoOnStartup`）和脚本任务开始运行时（`AutoOnScriptRun`）各触发一轮签到，也可在设置页点击 **立即签到**、对单个目标点击 **执行** 或 **强制重跑**（忽略本周期已完成状态，风控等待中的目标仍跳过）。每个目标每周期完成一次，可重试失败最多尝试 3 次；登录失效重试达到上限后转为阻塞，重新登录并更新凭据后恢复。
+- **米游币签到**：`SignFlow.MiyousheCoin` 默认关闭；开启前会弹出风控提示并要求确认，米游币待验证时会记录验证标记，可手动清除。
+- **通知**：`SignFlow.Notify` 默认开启，签到结束后通过 AUTO-MAS 已配置的通知渠道发送文字签到结果（真实签到通知不附图片）；设置页提供 **测试通知**，使用带虚假示例图片的预览数据验证通知效果，不会触发真实签到。
+
 ### 🤝 与其他护航插件共存
 
 - 如果另一个插件（例如「前置环境层」）已接管任务入口，本插件会拒绝重复挂接并在卡片内显示冲突提示，避免双重锁输入法 / 双重追加启动参数。
@@ -204,6 +217,7 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 - 设置页不显示密码密钥内容，只通过「校验」按钮间接验证已保存的密钥是否可用。
 - 停用自动登录时会删除 LSA 密钥，并关闭 `AutoAdminLogon`。
 - 分辨率规则只作用于游戏进程，不修改脚本窗口和系统缩放设置。
+- 游戏社区签到的 Token 与设备凭据通过宿主加密存储（Windows DPAPI）保存到插件数据目录，不写入 `bettermas.yaml`，界面与日志不回显明文；删除账号时会一并清理对应凭据。
 
 ---
 
@@ -217,6 +231,8 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 | `app.task.script_expander.ScriptExpander._run_task` | 脚本级分辨率规则解析与启动前准备 |
 | `app.task.general.AutoProxy.AutoProxyTask.main_task` | 账号级通行证与启动参数注入 |
 | `app.task.user_expander.UserExpander.main_task` | 插件适配器脚本的分辨率护航 |
+
+游戏社区签到在插件 `on_enable` 时执行一次启动触发，并在 `RuntimeController` 任务开始回调中触发「运行时自动签到」；签到在后台任务中执行，不阻塞宿主任务，并通过自身状态机记录周期、重试与阻塞状态。
 
 自动登录设置仍经 UAC 提权 `apply_helper.py` 写入；任务期护航在插件进程内完成，配置只写入插件自己的 `bettermas.yaml`。
 
@@ -235,17 +251,18 @@ uv build --python <Python 3.12 可执行文件>
 
 也可以使用仓库自带的 `build.ps1`（默认使用本机 AUTO-MAS 的 Python 与 uv，可按实际安装路径调整）。构建后检查 `dist\automas_bettermas-<版本>-py3-none-any.whl` 包含：
 
-- `bettermas/ui/manifest.json`、`overview.js`、`overview.css`、`settings.js`、`settings.css`
+- `bettermas/ui/manifest.json`、`overview.js`、`overview.css`、`settings.js`、`settings.css`、`ui/assets/`（含游戏图标、活动封面与验证脚本）
 - `bettermas/apply_helper.py`、`runtime.py`、`resolution.py`、`catalog.py`、`winapi.py`
+- `bettermas/signflow/`（账号库、凭据加密、状态机、通知与各平台 Provider）
 - `bettermas/i18n/zh-CN.json`、`en-US.json`、`ja-JP.json`
-- `bettermas/bin/BetterMas.exe`、`auto_mas_icon.png`
+- `bettermas/bin/BetterMas.exe`、`auto_mas_icon.png`、`item_icons.json`
 - 元数据 `Keywords` 含 `auto-mas-plugin` 和 `auto-mas-id:bettermas`
 
 发布前检查：
 
 - `PLUGIN_API_VERSION = "6"`，且 `PLUGIN` 继承 `BasePlugin`。
 - `ui/manifest.json` 同时提供 `overview` 与 `settings` 页面，`panelApi` 为 `2`，`bindings` 同时绑定工具页与设置页。
-- `config_class` 包含 `Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar` 分组。
+- `config_class` 包含 `Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar`、`SignFlow` 分组。
 - 样式全部包在 `@scope (.mas-plugin-root[data-plugin-id='bettermas'])` 内，没有 `:root`、`body`、`*` 或裸元素选择器。
 - 三个语言文件 key 一致，界面没有裸露的 i18n key。
 - `CHANGELOG.md` 使用 `## [版本] - 日期` 格式；版本号只在发布时修改。
@@ -258,11 +275,11 @@ uv build --python <Python 3.12 可执行文件>
 
 1. 确认 `pyproject.toml` 的 `name`、`version`、`authors`、`[project.urls]` 无误，并把 `version` 改为新版本号，同步更新 `CHANGELOG.md`。
 2. 提交并推送到 `main`。
-3. 打同名标签并推送（版本 `0.4.4` 对应 `v0.4.4`）：
+3. 打同名标签并推送（版本 `0.4.5` 对应 `v0.4.5`）：
 
    ```powershell
-   git tag v0.4.4
-   git push origin v0.4.4
+   git tag v0.4.5
+   git push origin v0.4.5
    ```
 
 4. GitHub Actions 工作流 `.github/workflows/publish.yml`（「构建并发布 PyPI 包」）会自动校验标签与版本号一致、构建并检查发行包，再通过 PyPI Trusted Publishing 发布到 PyPI，无需在本机保存或填写 PyPI API token；成功后仓库主页右侧「部署」会出现 `pypi` 记录。
