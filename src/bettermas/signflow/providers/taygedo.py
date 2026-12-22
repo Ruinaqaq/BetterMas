@@ -1,0 +1,1042 @@
+"""塔吉多签到 Provider：应用内游戏日常任务 + 社区签到 + 可选云异环时长查询。
+
+凭据支持纯 refreshToken 或 JSON（refreshToken / accessToken / uid / deviceId /
+cloudToken / cloudUserId 等）。协议参考公开客户端行为独立实现（MIT）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import re
+import secrets
+import string
+import time
+from typing import Any
+
+import httpx
+from Crypto.Cipher import AES
+
+from ..accounts import AccountRecord
+from ..state import (
+    ERR_AUTH,
+    ERR_CAPTCHA,
+    ERR_NETWORK,
+    ERR_PLATFORM,
+    RESULT_ALREADY,
+    RESULT_FAILED,
+    RESULT_RISK,
+    RESULT_SKIPPED,
+    RESULT_SUCCESS,
+    GameResult,
+    Outcome,
+    SignError,
+    Target,
+)
+from ._common import async_client
+from .base import ProviderContext
+
+logger = logging.getLogger("bettermas.signflow.providers.taygedo")
+
+PLATFORM = "taygedo"
+LABEL = "塔吉多"
+BASE_URL = "https://bbs-api.tajiduo.com"
+REFRESH_URL = f"{BASE_URL}/usercenter/api/refreshToken"
+GAME_ROLES_URL = f"{BASE_URL}/usercenter/api/v2/getGameRoles"
+GAME_RECORD_CARDS_URL = f"{BASE_URL}/apihub/api/getGameRecordCard"
+APP_SIGNIN_URL = f"{BASE_URL}/apihub/api/signin"
+GAME_STATE_URL = f"{BASE_URL}/apihub/awapi/signin/state"
+GAME_REWARDS_URL = f"{BASE_URL}/apihub/awapi/sign/rewards"
+GAME_SIGN_URL = f"{BASE_URL}/apihub/awapi/sign"
+CLOUD_USER_INFO_URL = "https://user.laohu.com/cloud/game/getUserInfo"
+LAOHU_SMS_SECRET = "89155cc4e8634ec5b1b6364013b23e3e"
+LAOHU_SMS_APP_ID = "10550"
+LAOHU_SMS_CHANNEL_ID = "1"
+LAOHU_SMS_VERSION_CODE = "1"
+LAOHU_SMS_SDK_VERSION = "4.129.0"
+LAOHU_SMS_DEVICE_MODEL = "LGE-AN10"
+LAOHU_SMS_DEVICE_SYS = "12"
+LAOHU_SMS_TYPE = "16"
+LAOHU_SMS_BID = "com.pwrd.htassistant"
+SEND_SMS_CODE_URL = "https://user.laohu.com/m/newApi/sendPhoneCaptchaWithOutLogin"
+CHECK_SMS_CODE_URL = "https://user.laohu.com/m/newApi/checkPhoneCaptchaWithOutLogin"
+SMS_LOGIN_URL = "https://user.laohu.com/openApi/sms/new/login"
+USER_CENTER_LOGIN_URL = f"{BASE_URL}/usercenter/api/login"
+USER_CENTER_APP_ID = "10551"
+DEFAULT_GAME_ID = "1289"
+SMS_PHONE_PATTERN = r"^1[3-9]\d{9}$"
+
+GAME_NAMES = {"1256": "幻塔", "1289": "异环", "cloud": "云异环"}
+GAME_IDS = ("1256", "1289")
+COMMUNITY_BY_GAME = {"1256": "1", "1289": "2"}
+COMMUNITY_NAMES = {"1": "幻塔", "2": "异环"}
+APP_VERSION = "1.1.0"
+NATIVE_VERSION = "1.2.5"
+APP_USER_AGENT = "okhttp/4.12.0"
+LOGIN_DS_SECRET = "pUds3dfMkl"
+
+CLOUD_APP_ID = "10597"
+CLOUD_APP_KEY = "f1b7f11fc3774f898e387368cce4da04"
+CLOUD_CHANNEL_ID = "9"
+CLOUD_BID = "com.pwrd.cloud.yh.laohu"
+CLOUD_SDK_VERSION = "1.34.0"
+CLOUD_APP_VERSION = "1.1.0"
+
+
+def _make_ds() -> str:
+    timestamp = str(int(time.time()))
+    alphabet = string.ascii_letters + string.digits
+    nonce = "".join(secrets.choice(alphabet) for _ in range(8))
+    signature = hashlib.md5(
+        f"{timestamp}{nonce}{NATIVE_VERSION}{LOGIN_DS_SECRET}".encode("utf-8")
+    ).hexdigest()
+    return f"{timestamp},{nonce},{signature}"
+
+
+def _stable_device(seed: str) -> str:
+    return hashlib.sha256(str(seed).encode("utf-8")).hexdigest().upper()[:32]
+
+
+def _laohu_sms_sign(data: dict[str, Any]) -> str:
+    values = "".join(str(data[key]) for key in sorted(data))
+    return hashlib.md5(f"{values}{LAOHU_SMS_SECRET}".encode("utf-8")).hexdigest()
+
+
+def _aes_base64_encode(value: str) -> str:
+    key = LAOHU_SMS_SECRET[-16:].encode("utf-8")
+    raw = str(value).encode("utf-8")
+    pad = AES.block_size - (len(raw) % AES.block_size)
+    encrypted = AES.new(key, AES.MODE_ECB).encrypt(raw + bytes([pad]) * pad)
+    return base64.b64encode(encrypted).decode("ascii")
+
+
+def _md5_join(data: dict[str, Any], secret: str) -> str:
+    values = "".join(str(data[key]) for key in sorted(data))
+    return hashlib.md5(f"{values}{secret}".encode("utf-8")).hexdigest()
+
+
+def parse_credential(raw: str) -> dict[str, Any]:
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError("塔吉多凭据 JSON 格式无效") from exc
+        if not isinstance(value, dict):
+            raise ValueError("塔吉多凭据必须是 JSON 对象")
+        credential = dict(value)
+    else:
+        credential = {"refreshToken": text}
+    aliases = {
+        "refresh_token": "refreshToken",
+        "access_token": "accessToken",
+        "device_id": "deviceId",
+        "cloud_token": "cloudToken",
+        "cloud_user_id": "cloudUserId",
+        "cloud_device_id": "cloudDeviceId",
+        "role_name": "roleName",
+    }
+    for source, target in aliases.items():
+        if target not in credential and credential.get(source) is not None:
+            credential[target] = credential[source]
+    for key in (
+        "refreshToken",
+        "accessToken",
+        "uid",
+        "deviceId",
+        "gameId",
+        "cloudToken",
+        "cloudUserId",
+        "cloudDeviceId",
+        "cloudRemainingDuration",
+        "roleName",
+    ):
+        if credential.get(key) is not None:
+            credential[key] = str(credential[key]).strip()
+    return credential
+
+
+def serialize_credential(credential: dict[str, Any]) -> str:
+    persisted: dict[str, Any] = {}
+    for key in (
+        "refreshToken",
+        "accessToken",
+        "uid",
+        "deviceId",
+        "gameId",
+        "roleName",
+        "cloudToken",
+        "cloudUserId",
+        "cloudDeviceId",
+        "cloudRemainingDuration",
+    ):
+        if credential.get(key) not in (None, ""):
+            persisted[key] = str(credential[key])
+    return json.dumps(persisted, ensure_ascii=False, separators=(",", ":"))
+
+
+def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
+    try:
+        data = response.json()
+    except ValueError as exc:
+        text = (response.text or "")[:300].lower()
+        if any(marker in text for marker in ("captcha", "risk", "安全验证", "风控")):
+            raise _RiskError(f"{stage}触发风控或安全验证") from exc
+        raise ValueError(f"{stage}返回非 JSON 响应（HTTP {response.status_code}）") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{stage}响应格式无效")
+    return data
+
+
+class _AuthError(ValueError):
+    pass
+
+
+class _RiskError(ValueError):
+    pass
+
+
+class _ApiError(ValueError):
+    pass
+
+
+def _is_code(value: Any, expected: int) -> bool:
+    return str(value).strip() == str(expected)
+
+
+def _is_auth_reason(reason: str) -> bool:
+    lowered = reason.lower()
+    return any(marker in lowered for marker in ("401", "token", "登录", "鉴权", "失效", "未授权"))
+
+
+def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> ValueError:
+    message = str(data.get("msg") or data.get("message") or "请求失败").strip()
+    code = data.get("code", "unknown")
+    lowered = message.lower()
+    if any(marker in lowered for marker in ("频繁", "风控", "安全验证", "captcha")):
+        return _RiskError(f"{stage}触发风控：{message}")
+    if str(code).strip() in ("401", "4011", "22") or any(
+        marker in message for marker in ("登录", "未登录", "失效")
+    ):
+        return _AuthError(f"{stage}鉴权失败（code={code}）：{message}")
+    return _ApiError(f"{stage}失败（HTTP {response.status_code}，code={code}）：{message}")
+
+
+def _native_headers(access_token: str, uid: str, device_id: str, *, app_version: str = NATIVE_VERSION) -> dict[str, str]:
+    headers = {
+        "accept": "application/json, text/plain, */*",
+        "authorization": access_token,
+        "uid": uid,
+        "deviceid": device_id,
+        "appversion": app_version,
+        "platform": "android",
+        "user-agent": APP_USER_AGENT,
+    }
+    if app_version == NATIVE_VERSION:
+        headers["ds"] = _make_ds()
+    return headers
+
+
+def _h5_headers(access_token: str) -> dict[str, str]:
+    return {
+        "accept": "application/json",
+        "authorization": access_token,
+        "origin": "https://webstatic.tajiduo.com",
+        "referer": "https://webstatic.tajiduo.com/",
+        "user-agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
+        ),
+    }
+
+
+class TaygedoProvider:
+    name = PLATFORM
+    label = LABEL
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout: float = 30.0,
+        sleep=asyncio.sleep,
+        proxy: str | None = None,
+    ) -> None:
+        self._transport = transport
+        self._timeout = timeout
+        self._sleep = sleep
+        self._proxy = proxy
+
+    @property
+    def game_options(self) -> list[dict[str, str]]:
+        return [
+            {"id": key, "name": name, "key": f"{PLATFORM}:{key}"}
+            for key, name in GAME_NAMES.items()
+        ]
+
+    def build_targets(self, account: AccountRecord) -> list[Target]:
+        if not str(account.TaygedoToken or "").strip():
+            return []
+        return [
+            Target(
+                id=f"{account.uid}:{PLATFORM}",
+                name=account.name or account.uid,
+                provider=PLATFORM,
+                account_uid=account.uid,
+                account_name=account.name,
+            )
+        ]
+
+    async def sign(self, ctx: ProviderContext) -> Outcome:
+        raw = str(ctx.account.TaygedoToken or "").strip()
+        if not raw:
+            raise SignError("未配置塔吉多凭据", code=ERR_AUTH, retryable=False)
+        enabled = [key for key in GAME_NAMES if ctx.account.switch(f"{PLATFORM}:{key}", key != "cloud")]
+        if not enabled:
+            return Outcome(
+                results=[
+                    GameResult(
+                        key=PLATFORM,
+                        name=LABEL,
+                        status=RESULT_SKIPPED,
+                        reason="已关闭塔吉多全部签到项",
+                    )
+                ]
+            )
+        try:
+            credential = parse_credential(raw)
+            original = serialize_credential(credential) if credential else raw
+            if not credential:
+                raise ValueError("塔吉多凭据为空")
+            async with async_client(
+                transport=self._transport, timeout=self._timeout, proxy=self._proxy
+            ) as client:
+                if not (credential.get("accessToken") and credential.get("uid")):
+                    if credential.get("refreshToken"):
+                        credential = await self._refresh(client, credential)
+                    elif credential.get("cloudToken") and credential.get("cloudUserId"):
+                        pass
+                    else:
+                        raise ValueError("塔吉多凭据缺少 refreshToken/accessToken 或云异环凭据")
+                results: list[GameResult] = []
+                access_token = str(credential.get("accessToken") or "").strip()
+                uid = str(credential.get("uid") or "").strip()
+                account_name = str(
+                    credential.get("roleName") or uid or credential.get("cloudUserId") or "塔吉多"
+                )
+                roles: list[dict[str, str]] = []
+                auth_error: Exception | None = None
+                community_enabled = [k for k in ("1256", "1289") if k in enabled]
+                if access_token and uid:
+                    device_id = str(credential.get("deviceId") or "").strip() or _stable_device(
+                        str(credential.get("refreshToken") or access_token or uid)
+                    )
+                    credential["deviceId"] = device_id
+                    try:
+                        roles = await self._roles(client, access_token, uid, device_id)
+                        if community_enabled:
+                            by_game = {r["gameId"]: r for r in roles}
+                            for game_id in community_enabled:
+                                if game_id not in by_game:
+                                    continue
+                                community_id = COMMUNITY_BY_GAME[game_id]
+                                results.append(
+                                    await self._community_sign(
+                                        client, access_token, uid, device_id, community_id
+                                    )
+                                )
+                        for index, role in enumerate(roles):
+                            if role["gameId"] not in enabled:
+                                continue
+                            results.append(
+                                await self._game_task(client, access_token, role)
+                            )
+                            if index + 1 < len(roles):
+                                await self._sleep(0.5)
+                    except (_AuthError, _RiskError) as exc:
+                        auth_error = exc
+                if "cloud" in enabled and credential.get("cloudToken") and credential.get("cloudUserId"):
+                    results.extend(await self._cloud(client, credential, account_name))
+                if auth_error is not None:
+                    if isinstance(auth_error, _RiskError):
+                        raise SignError(str(auth_error), code=ERR_CAPTCHA, retryable=True)
+                    if credential.get("refreshToken"):
+                        credential = await self._refresh(client, credential)
+                        # 刷新后由下一次触发重试，本次返回明确失败结果
+                        results.append(
+                            GameResult(
+                                key=f"{PLATFORM}:auth",
+                                name=LABEL,
+                                status=RESULT_FAILED,
+                                reason="塔吉多访问凭据已过期，已刷新，请重新触发签到",
+                            )
+                        )
+                    else:
+                        raise SignError(str(auth_error), code=ERR_AUTH, retryable=False)
+                if not results:
+                    results.append(
+                        GameResult(
+                            key=PLATFORM,
+                            name=LABEL,
+                            status=RESULT_SKIPPED,
+                            reason="塔吉多未绑定所选游戏角色",
+                        )
+                    )
+                updated = serialize_credential(credential)
+                if ctx.update_token and updated and updated != original:
+                    ctx.update_token("TaygedoToken", updated)
+                return Outcome(results=results)
+        except SignError:
+            raise
+        except _AuthError as exc:
+            raise SignError(str(exc), code=ERR_AUTH, retryable=False) from exc
+        except _RiskError as exc:
+            raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise SignError(f"塔吉多网络请求失败：{exc.__class__.__name__}", code=ERR_NETWORK) from exc
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, ValueError):
+                raise SignError(f"塔吉多签到失败：{exc}", code=ERR_PLATFORM, retryable=True) from exc
+            logger.exception("bettermas.signflow: 塔吉多签到内部异常")
+            raise SignError(f"塔吉多签到内部异常：{exc.__class__.__name__}", code=ERR_PLATFORM) from exc
+
+    async def _refresh(self, client: httpx.AsyncClient, credential: dict[str, Any]) -> dict[str, Any]:
+        refresh_token = str(credential.get("refreshToken") or "").strip()
+        if not refresh_token:
+            raise _AuthError("塔吉多凭据缺少 refreshToken，请重新登录")
+        device_id = str(credential.get("deviceId") or credential.get("cloudDeviceId") or "").strip()
+        if not device_id:
+            device_id = _stable_device(refresh_token)
+        response = await client.post(
+            REFRESH_URL,
+            headers={
+                "accept": "application/json, text/plain, */*",
+                "authorization": refresh_token,
+                "deviceId": device_id,
+                "appVersion": NATIVE_VERSION,
+                "platform": "android",
+                "uid": str(credential.get("uid") or "0"),
+                "debug-uid": "3",
+                "ds": _make_ds(),
+                "content-type": "application/x-www-form-urlencoded",
+                "user-agent": APP_USER_AGENT,
+            },
+            timeout=self._timeout,
+        )
+        try:
+            data = _read_json(response, "塔吉多刷新 Token")
+        except ValueError:
+            data = None
+        code = data.get("code") if isinstance(data, dict) else None
+        rejected = response.status_code in (401, 402, 403) or any(
+            _is_code(code, v) for v in (22, 401, 402, 403, 4011)
+        )
+        if response.is_success and isinstance(data, dict) and _is_code(code, 0) and isinstance(data.get("data"), dict):
+            refreshed = data["data"]
+        elif rejected:
+            raise _AuthError(f"塔吉多刷新 Token 被拒绝（HTTP {response.status_code}）")
+        elif isinstance(data, dict):
+            raise _api_error("塔吉多刷新 Token", response, data)
+        else:
+            raise ValueError(f"塔吉多刷新 Token 返回异常（HTTP {response.status_code}）")
+        access_token = str(refreshed.get("accessToken") or "").strip()
+        new_refresh = str(refreshed.get("refreshToken") or refreshed.get("refresh_token") or "").strip()
+        if not access_token or not new_refresh:
+            raise ValueError("塔吉多刷新接口未返回完整 accessToken / refreshToken")
+        credential["accessToken"] = access_token
+        credential["refreshToken"] = new_refresh
+        if refreshed.get("uid") is not None:
+            credential["uid"] = str(refreshed["uid"])
+        credential.setdefault("deviceId", device_id)
+        return credential
+
+    # ── 短信验证码登录（塔吉多无扫码登录接口） ──
+
+    @staticmethod
+    def _sms_device(device: str) -> str:
+        value = str(device or "").strip()
+        return value or _stable_device(secrets.token_hex(16))
+
+    def _sms_headers(self) -> dict[str, str]:
+        return {
+            "platform": "android",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+
+    async def send_login_sms(self, phone: str, device: str) -> str:
+        phone_value = str(phone or "").strip()
+        if not re.fullmatch(SMS_PHONE_PATTERN, phone_value):
+            raise ValueError("请输入有效的中国大陆手机号")
+        device_id = self._sms_device(device)
+        data: dict[str, Any] = {
+            "deviceType": LAOHU_SMS_DEVICE_MODEL,
+            "type": LAOHU_SMS_TYPE,
+            "deviceId": device_id,
+            "deviceName": LAOHU_SMS_DEVICE_MODEL,
+            "versionCode": LAOHU_SMS_VERSION_CODE,
+            "t": str(int(time.time())),
+            "areaCodeId": "1",
+            "appId": LAOHU_SMS_APP_ID,
+            "deviceSys": LAOHU_SMS_DEVICE_SYS,
+            "cellphone": phone_value,
+            "deviceModel": LAOHU_SMS_DEVICE_MODEL,
+            "sdkVersion": LAOHU_SMS_SDK_VERSION,
+            "bid": LAOHU_SMS_BID,
+            "channelId": LAOHU_SMS_CHANNEL_ID,
+        }
+        data["sign"] = _laohu_sms_sign(data)
+        async with async_client(
+            transport=self._transport, timeout=self._timeout, proxy=self._proxy
+        ) as client:
+            response = await client.post(
+                SEND_SMS_CODE_URL,
+                data=data,
+                headers=self._sms_headers(),
+            )
+        payload = _read_json(response, "塔吉多发送短信验证码")
+        message = str(payload.get("message") or payload.get("msg") or "").strip()
+        if _is_code(payload.get("code"), 0) and response.is_success and (
+            "发送成功" in message or not message
+        ):
+            return "验证码已发送"
+        raise ValueError(self._safe_sms_message("发送短信验证码", payload))
+
+    async def verify_login_sms(self, phone: str, code: str, device: str) -> None:
+        phone_value = str(phone or "").strip()
+        code_value = str(code or "").strip()
+        if not re.fullmatch(SMS_PHONE_PATTERN, phone_value):
+            raise ValueError("请输入有效的中国大陆手机号")
+        if not re.fullmatch(r"\d{4,8}", code_value):
+            raise ValueError("请输入短信验证码")
+        device_id = self._sms_device(device)
+        data: dict[str, Any] = {
+            "deviceType": LAOHU_SMS_DEVICE_MODEL,
+            "deviceId": device_id,
+            "deviceName": LAOHU_SMS_DEVICE_MODEL,
+            "versionCode": LAOHU_SMS_VERSION_CODE,
+            "t": str(int(time.time())),
+            "captcha": code_value,
+            "appId": LAOHU_SMS_APP_ID,
+            "deviceSys": LAOHU_SMS_DEVICE_SYS,
+            "cellphone": phone_value,
+            "deviceModel": LAOHU_SMS_DEVICE_MODEL,
+            "sdkVersion": LAOHU_SMS_SDK_VERSION,
+            "bid": LAOHU_SMS_BID,
+            "channelId": LAOHU_SMS_CHANNEL_ID,
+        }
+        data["sign"] = _laohu_sms_sign(data)
+        async with async_client(
+            transport=self._transport, timeout=self._timeout, proxy=self._proxy
+        ) as client:
+            response = await client.post(
+                CHECK_SMS_CODE_URL,
+                data=data,
+                headers=self._sms_headers(),
+            )
+        payload = _read_json(response, "塔吉多校验短信验证码")
+        message = str(payload.get("message") or payload.get("msg") or "").strip()
+        if _is_code(payload.get("code"), 0) and response.is_success and (
+            "正确" in message or "成功" in message or not message
+        ):
+            return
+        raise ValueError(self._safe_sms_message("校验验证码", payload))
+
+    async def login_with_sms(self, phone: str, code: str, device: str) -> str:
+        phone_value = str(phone or "").strip()
+        code_value = str(code or "").strip()
+        device_id = self._sms_device(device)
+        await self.verify_login_sms(phone_value, code_value, device_id)
+        data: dict[str, Any] = {
+            "deviceType": LAOHU_SMS_DEVICE_MODEL,
+            "idfa": "",
+            "sign": "",
+            "adm": "",
+            "type": LAOHU_SMS_TYPE,
+            "deviceId": device_id,
+            "version": LAOHU_SMS_VERSION_CODE,
+            "deviceName": LAOHU_SMS_DEVICE_MODEL,
+            "mac": "",
+            "t": str(int(time.time() * 1000)),
+            "areaCodeId": "1",
+            "captcha": _aes_base64_encode(code_value),
+            "appId": LAOHU_SMS_APP_ID,
+            "deviceSys": LAOHU_SMS_DEVICE_SYS,
+            "cellphone": _aes_base64_encode(phone_value),
+            "deviceModel": LAOHU_SMS_DEVICE_MODEL,
+            "sdkVersion": LAOHU_SMS_SDK_VERSION,
+            "bid": LAOHU_SMS_BID,
+            "channelId": LAOHU_SMS_CHANNEL_ID,
+        }
+        data["sign"] = _laohu_sms_sign(data)
+        async with async_client(
+            transport=self._transport, timeout=self._timeout, proxy=self._proxy
+        ) as client:
+            response = await client.post(
+                SMS_LOGIN_URL,
+                data=data,
+                headers=self._sms_headers(),
+            )
+            payload = _read_json(response, "塔吉多短信登录")
+            result = payload.get("result")
+            laohu_token = str(result.get("token") or "").strip() if isinstance(result, dict) else ""
+            laohu_user_id = str(result.get("userId") or "").strip() if isinstance(result, dict) else ""
+            if (
+                not response.is_success
+                or not _is_code(payload.get("code"), 0)
+                or not laohu_token
+                or not laohu_user_id
+            ):
+                message = str(payload.get("message") or payload.get("msg") or "").strip()
+                if message and len(message) <= 80:
+                    raise ValueError(f"塔吉多短信登录未完成：{message}")
+                raise ValueError("塔吉多短信登录未返回完整凭据")
+            user_center = await self._user_center_login(
+                client, laohu_token, laohu_user_id, device_id
+            )
+        credential: dict[str, Any] = {
+            "accessToken": user_center["accessToken"],
+            "refreshToken": user_center["refreshToken"],
+            "uid": user_center["uid"],
+            "deviceId": device_id,
+            "gameId": DEFAULT_GAME_ID,
+            "cloudToken": laohu_token,
+            "cloudUserId": laohu_user_id,
+            "cloudDeviceId": device_id,
+        }
+        return serialize_credential(credential)
+
+    async def _user_center_login(
+        self,
+        client: httpx.AsyncClient,
+        laohu_token: str,
+        laohu_user_id: str,
+        device_id: str,
+    ) -> dict[str, str]:
+        headers = {
+            "platform": "android",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "deviceid": device_id,
+            "authorization": "",
+            "appversion": "1.1.0",
+            "uid": "10100300",
+            "User-Agent": APP_USER_AGENT,
+        }
+        form = {
+            "token": laohu_token,
+            "userIdentity": laohu_user_id,
+            "appId": USER_CENTER_APP_ID,
+        }
+        response = await client.post(
+            USER_CENTER_LOGIN_URL, headers=headers, data=form
+        )
+        payload = _read_json(response, "塔吉多用户中心登录")
+        if not (
+            response.is_success
+            and _is_code(payload.get("code"), 0)
+            and isinstance(payload.get("data"), dict)
+        ):
+            message = str(payload.get("msg") or payload.get("message") or "").strip()
+            if message and len(message) <= 80:
+                raise ValueError(f"塔吉多用户中心登录未完成：{message}")
+            raise ValueError("塔吉多用户中心登录失败")
+        data = payload["data"]
+        access_token = str(data.get("accessToken") or "").strip()
+        refresh_token = str(data.get("refreshToken") or "").strip()
+        uid = str(data.get("uid") or "").strip()
+        if not access_token or not refresh_token or not uid:
+            raise ValueError("塔吉多用户中心登录未返回完整 Token")
+        return {
+            "accessToken": access_token,
+            "refreshToken": refresh_token,
+            "uid": uid,
+        }
+
+    @staticmethod
+    def _safe_sms_message(stage: str, payload: dict[str, Any]) -> str:
+        message = str(payload.get("message") or payload.get("msg") or "").strip()
+        if message and len(message) <= 80 and "手机号" not in message:
+            return f"塔吉多{stage}未完成：{message}"
+        return f"塔吉多{stage}未完成，请检查验证码或稍后重试"
+
+    async def _roles(
+        self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
+    ) -> list[dict[str, str]]:
+        roles: list[dict[str, str]] = []
+        try:
+            response = await client.get(
+                GAME_RECORD_CARDS_URL,
+                params={"uid": uid},
+                headers=_native_headers(access_token, uid, device_id),
+                timeout=self._timeout,
+            )
+            data = _read_json(response, "塔吉多游戏角色卡")
+            if not _is_code(data.get("code"), 0):
+                raise _api_error("塔吉多游戏角色卡", response, data)
+            roles = _normalize_roles(_extract_roles(data.get("data")))
+        except _AuthError:
+            raise
+        except Exception:
+            roles = []
+        if roles:
+            return _dedupe(roles)
+        for game_id in GAME_IDS:
+            try:
+                response = await client.get(
+                    GAME_ROLES_URL,
+                    params={"gameId": game_id},
+                    headers=_native_headers(access_token, uid, device_id, app_version=APP_VERSION),
+                    timeout=self._timeout,
+                )
+                data = _read_json(response, f"塔吉多角色({game_id})")
+                if not _is_code(data.get("code"), 0):
+                    err = _api_error(f"塔吉多角色({game_id})", response, data)
+                    if isinstance(err, _AuthError):
+                        raise err
+                    continue
+                for item in _extract_roles(data.get("data")):
+                    if not item.get("gameId"):
+                        item = {**item, "gameId": game_id}
+                    normalized = _normalize_roles([item])
+                    roles.extend(normalized)
+            except _AuthError:
+                raise
+            except Exception:
+                continue
+        return _dedupe(roles)
+
+    async def _community_sign(
+        self,
+        client: httpx.AsyncClient,
+        access_token: str,
+        uid: str,
+        device_id: str,
+        community_id: str,
+    ) -> GameResult:
+        name = COMMUNITY_NAMES.get(community_id, community_id)
+        key = f"{PLATFORM}:community:{community_id}"
+        try:
+            response = await client.post(
+                APP_SIGNIN_URL,
+                headers={
+                    **_native_headers(access_token, uid, device_id),
+                    "content-type": "application/x-www-form-urlencoded",
+                },
+                data={"communityId": community_id},
+                timeout=self._timeout,
+            )
+            data = _read_json(response, f"{name}社区签到")
+            message = str(data.get("msg") or data.get("message") or "").strip()
+            reward = _format_community_reward(data.get("data"))
+            if _is_code(data.get("code"), 0):
+                return GameResult(
+                    key=key, name=f"{name}社区签到", status=RESULT_SUCCESS, reward=reward
+                )
+            if _is_already_signed(message):
+                return GameResult(
+                    key=key, name=f"{name}社区签到", status=RESULT_ALREADY, reward=reward
+                )
+            if response.status_code in (401, 403):
+                raise _AuthError(message or "塔吉多社区签到鉴权失败")
+            return GameResult(
+                key=key,
+                name=f"{name}社区签到",
+                status=RESULT_FAILED,
+                reason=message or f"HTTP {response.status_code}",
+                optional=True,
+            )
+        except (_AuthError, _RiskError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return GameResult(
+                key=key,
+                name=f"{name}社区签到",
+                status=RESULT_FAILED,
+                reason=str(exc),
+                optional=True,
+            )
+
+    async def _game_task(
+        self, client: httpx.AsyncClient, access_token: str, role: dict[str, str]
+    ) -> GameResult:
+        game_id = role["gameId"]
+        role_id = role["roleId"]
+        role_name = role.get("roleName") or role_id
+        game_name = GAME_NAMES.get(game_id, game_id)
+        key = f"{PLATFORM}:{game_id}:{role_id}"
+        display = f"{game_name}·{role_name}"
+        headers = _h5_headers(access_token)
+        try:
+            state_resp = await client.get(
+                GAME_STATE_URL, params={"gameId": game_id}, headers=headers, timeout=self._timeout
+            )
+            state_data = _read_json(state_resp, f"{display}签到状态")
+            if not _is_code(state_data.get("code"), 0) or not isinstance(state_data.get("data"), dict):
+                raise _api_error(f"{display}签到状态", state_resp, state_data)
+            state = state_data["data"]
+            days = _to_optional_int(state.get("days"))
+            reward_map: dict[str, Any] = {}
+            try:
+                rewards_resp = await client.get(
+                    GAME_REWARDS_URL, params={"gameId": game_id}, headers=headers, timeout=self._timeout
+                )
+                rewards_data = _read_json(rewards_resp, f"{display}签到奖励")
+                payload = rewards_data.get("data")
+                if isinstance(payload, list):
+                    reward_map = {"items": payload}
+                elif isinstance(payload, dict):
+                    reward_map = payload
+            except Exception:
+                reward_map = {}
+            if _game_state_signed(state):
+                status = RESULT_ALREADY
+                day_index = (days - 1) if days is not None else 0
+            else:
+                response = await client.post(
+                    GAME_SIGN_URL,
+                    headers={**headers, "content-type": "application/x-www-form-urlencoded"},
+                    data={"gameId": game_id, "roleId": role_id},
+                    timeout=self._timeout,
+                )
+                data = _read_json(response, f"{display}日常任务")
+                message = str(data.get("msg") or data.get("message") or "").strip()
+                if _is_code(data.get("code"), 0):
+                    status = RESULT_SUCCESS
+                elif str(data.get("code")) == "5052" or _is_already_signed(message):
+                    status = RESULT_ALREADY
+                else:
+                    err = _api_error(f"{display}日常任务", response, data)
+                    if isinstance(err, _AuthError):
+                        raise err
+                    return GameResult(key=key, name=display, status=RESULT_FAILED, reason=str(err))
+                day_index = days if days is not None else 0
+            return GameResult(
+                key=key,
+                name=display,
+                status=status,
+                reward=_format_rewards(reward_map, day_index),
+            )
+        except (_AuthError, _RiskError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return GameResult(key=key, name=display, status=RESULT_FAILED, reason=str(exc))
+
+    async def _cloud(
+        self, client: httpx.AsyncClient, credential: dict[str, Any], account_name: str
+    ) -> list[GameResult]:
+        token = str(credential.get("cloudToken") or "").strip()
+        user_id = str(credential.get("cloudUserId") or "").strip()
+        device_id = str(
+            credential.get("cloudDeviceId")
+            or credential.get("deviceId")
+            or _stable_device(user_id)
+        ).strip()
+        params: dict[str, Any] = {
+            "appId": CLOUD_APP_ID,
+            "deviceId": device_id,
+            "deviceType": "Pixel 8",
+            "deviceName": "Pixel 8",
+            "t": str(int(time.time())),
+            "channelId": CLOUD_CHANNEL_ID,
+            "deviceModel": "Pixel 8",
+            "deviceSys": "14",
+            "version": CLOUD_APP_VERSION,
+            "sdkVersion": CLOUD_SDK_VERSION,
+            "network": "wifi",
+            "bid": CLOUD_BID,
+            "provider": "0",
+            "idfa": "",
+            "userId": user_id,
+            "token": token,
+        }
+        params["sign"] = _md5_join(params, CLOUD_APP_KEY)
+        key = f"{PLATFORM}:cloud"
+        try:
+            response = await client.post(
+                CLOUD_USER_INFO_URL,
+                headers={
+                    "content-type": "application/x-www-form-urlencoded",
+                    "user-agent": "okhttp/3.12.1",
+                },
+                data=params,
+                timeout=self._timeout,
+            )
+            data = _read_json(response, "云异环时长")
+            result = data.get("result")
+            if not _is_code(data.get("code"), 0) or not isinstance(result, dict):
+                raise _api_error("云异环时长", response, data)
+            gave = _to_optional_int(result.get("perDayFirstLoginGiveDuration"))
+            remained = _to_optional_int(result.get("remainedDuration"))
+            if remained is not None:
+                credential["cloudRemainingDuration"] = str(remained)
+            if gave is not None and gave > 0:
+                return [
+                    GameResult(
+                        key=key,
+                        name="云异环",
+                        status=RESULT_SUCCESS,
+                        reward=f"今日首登时长 {gave} 分钟，剩余 {remained if remained is not None else '未知'} 分钟",
+                    )
+                ]
+            return [
+                GameResult(
+                    key=key,
+                    name="云异环",
+                    status=RESULT_SKIPPED,
+                    reason="今日未检测到新增的云异环每日首登时长",
+                )
+            ]
+        except (_AuthError, _RiskError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return [
+                GameResult(
+                    key=key,
+                    name="云异环",
+                    status=RESULT_FAILED,
+                    reason=f"云异环时长查询失败：{exc}",
+                    optional=True,
+                )
+            ]
+
+
+def _is_already_signed(message: str) -> bool:
+    return any(marker in message for marker in ("已签到", "已经签到", "重复签到", "请勿重复"))
+
+
+def _extract_roles(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        items: list[dict[str, Any]] = []
+        for item in value:
+            if isinstance(item, dict):
+                if item.get("roleId") or item.get("role_id") or item.get("roleID"):
+                    items.append(item)
+                else:
+                    items.extend(_extract_roles(item))
+        return items
+    if isinstance(value, dict):
+        if value.get("roleId") or value.get("role_id") or value.get("roleID"):
+            return [value]
+        for key in ("roles", "roleList", "role_list", "list", "data", "items"):
+            if key in value:
+                nested = _extract_roles(value[key])
+                if nested:
+                    return nested
+    return []
+
+
+def _normalize_roles(items: list[dict[str, Any]]) -> list[dict[str, str]]:
+    roles: list[dict[str, str]] = []
+    for item in items:
+        role_id = str(item.get("roleId") or item.get("role_id") or item.get("roleID") or "").strip()
+        game_id = str(item.get("gameId") or item.get("game_id") or item.get("gameID") or "").strip()
+        if not role_id or game_id not in GAME_IDS:
+            continue
+        role_name = next(
+            (
+                str(item.get(key)).strip()
+                for key in ("roleName", "role_name", "nickname", "characterName", "name")
+                if item.get(key) not in (None, "")
+            ),
+            "",
+        )
+        roles.append(
+            {"gameId": game_id, "roleId": role_id, "roleName": role_name, "gameName": GAME_NAMES[game_id]}
+        )
+    return roles
+
+
+def _dedupe(roles: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[tuple[str, str]] = set()
+    result: list[dict[str, str]] = []
+    for role in roles:
+        key = (role.get("gameId", ""), role.get("roleId", ""))
+        if key in seen or not key[1]:
+            continue
+        seen.add(key)
+        result.append(role)
+    return result
+
+
+def _to_optional_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _game_state_signed(state: dict[str, Any]) -> bool:
+    for key in ("todaySign", "todaySigned", "isSign", "isSigned", "signed", "alreadySigned"):
+        value = state.get(key)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        if isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "signed", "already"}:
+            return True
+    return False
+
+
+def _format_community_reward(value: Any) -> str:
+    if isinstance(value, dict) and isinstance(value.get("data"), dict):
+        value = value["data"]
+    if not isinstance(value, dict):
+        return ""
+    parts: list[str] = []
+    for key, label in (("exp", "经验"), ("goldCoin", "金币")):
+        raw = value.get(key)
+        if raw not in (None, "") and not isinstance(raw, bool):
+            parts.append(f"{label}{raw}")
+    return "、".join(parts)
+
+
+def _reward_records(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, dict):
+        for key in ("rewards", "rewardList", "list", "items"):
+            if isinstance(value.get(key), list):
+                return [item for item in value[key] if isinstance(item, dict)]
+        if isinstance(value.get("data"), (dict, list)):
+            return _reward_records(value["data"])
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def _format_rewards(payload: dict[str, Any], day_index: int) -> str:
+    rewards = _reward_records(payload)
+    if not rewards:
+        return ""
+    day = max(1, day_index + 1)
+    dated = [
+        reward
+        for reward in rewards
+        if any(_to_optional_int(reward.get(key)) == day for key in ("day", "days", "signDay"))
+    ]
+    selected = dated or ([rewards[day - 1]] if day <= len(rewards) else [])
+    parts: list[str] = []
+    for reward in selected:
+        name = next(
+            (
+                str(reward.get(key)).strip()
+                for key in ("name", "rewardName", "goodsName", "itemName")
+                if reward.get(key) not in (None, "")
+            ),
+            "",
+        )
+        if not name:
+            continue
+        raw_count = next(
+            (reward.get(key) for key in ("num", "count", "quantity") if reward.get(key) not in (None, "")),
+            1,
+        )
+        count = raw_count if str(raw_count).strip() == "1" else raw_count
+        parts.append(name if str(count) == "1" else f"{name}×{count}")
+    return "、".join(parts)

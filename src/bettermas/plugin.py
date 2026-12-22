@@ -38,6 +38,7 @@ from pydantic import Field, model_validator
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
 from .runtime import RuntimeController, RuntimeSettings
+from .signflow import SignError, SignFlowBusyError, SignFlowService, SignFlowSettings
 
 logger = logging.getLogger("bettermas")
 
@@ -522,8 +523,39 @@ class ActivityCalendarFields(ConfigGroup):
     )
 
 
+class SignFlowFields(ConfigGroup):
+    """内置签到（signflow）：账号库、平台协议与触发式签到。"""
+
+    Enabled: bool = Field(
+        default=False,
+        description="启用内置签到（signflow）：通过下方触发开关或手动按钮执行签到",
+    )
+    AutoOnStartup: bool = Field(
+        default=True,
+        description="启动 AUTO-MAS 时自动签到一次（每个周期已签到目标不会重复执行）",
+    )
+    AutoOnScriptRun: bool = Field(
+        default=True,
+        description="脚本运行时自动签到一次（每个周期已签到目标不会重复执行）",
+    )
+    MaxAttempts: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="兼容旧配置保留；最大尝试次数固定为 3 次（隐藏项）",
+    )
+    MiyousheCoin: bool = Field(
+        default=False,
+        description="米游币讨论区签到开关：开启可能触发米游社人机验证 / 风控，需确认风险后再启用",
+    )
+    Notify: bool = Field(
+        default=True,
+        description="随通知附送：签到结束后通过 AUTO-MAS 通知渠道通告签到结果",
+    )
+
+
 class BetterMasConfig(PluginConfig):
-    """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历。"""
+    """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历 + 内置签到。"""
 
     Status: SettingHintFields = Field(
         default_factory=SettingHintFields,
@@ -545,6 +577,10 @@ class BetterMasConfig(PluginConfig):
         default_factory=ActivityCalendarFields,
         description="活动日历",
     )
+    SignFlow: SignFlowFields = Field(
+        default_factory=SignFlowFields,
+        description="内置签到（signflow）",
+    )
 
 
 BetterMasConfig.model_rebuild()
@@ -561,6 +597,12 @@ class BetterMasPlugin(BasePlugin):
         self._activity_task: asyncio.Task[None] | None = None
         self._activity_lock = asyncio.Lock()
         self._activity_startup_sync_done = False
+        self._signflow: SignFlowService | None = None
+        self._signflow_task: asyncio.Task[None] | None = None
+        self._signflow_qr: Any = None
+        self._signflow_sms: Any = None
+        self._signflow_trigger_lock: asyncio.Lock | None = None
+        self._signflow_bg_tasks: set[asyncio.Task[Any]] = set()
 
     # ── 生命周期：任务期护航 + 活动日历自动同步 ───────────────────────────
 
@@ -579,9 +621,25 @@ class BetterMasPlugin(BasePlugin):
             logger.exception("bettermas: 启动任务期护航失败（自动登录功能不受影响）")
         self._activity_startup_sync_done = False
         self._start_activity_loop()
+        try:
+            startup = await asyncio.to_thread(self._get_signflow().startup_sync)
+            if startup.get("source") or startup.get("imported") or startup.get("recovered"):
+                logger.info("bettermas: signflow 启动同步：%s", startup)
+        except Exception:
+            logger.exception("bettermas: signflow 启动同步失败")
+        self._start_signflow_loop()
+        self._schedule_signflow_trigger("startup")
 
     async def on_disable(self) -> None:
         """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
+        tasks = list(self._signflow_bg_tasks)
+        self._signflow_bg_tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await self._stop_signflow_loop()
         self._stop_activity_loop()
         if self._runtime is not None:
             try:
@@ -591,8 +649,17 @@ class BetterMasPlugin(BasePlugin):
 
     def _get_runtime(self) -> RuntimeController:
         if self._runtime is None:
-            self._runtime = RuntimeController(self._runtime_settings, self._data_dir())
+            self._runtime = RuntimeController(
+                self._runtime_settings,
+                self._data_dir(),
+                task_started_callback=self._on_runtime_task_started,
+            )
         return self._runtime
+
+    def _on_runtime_task_started(self) -> None:
+        """脚本开始运行时触发一次签到（每个周期已完成的目标由引擎自动跳过）。"""
+
+        self._schedule_signflow_trigger("script")
 
     def _runtime_settings(self) -> RuntimeSettings:
         """把宿主 PluginConfig 投影成运行期护航使用的纯数据设置。"""
@@ -1012,6 +1079,602 @@ class BetterMasPlugin(BasePlugin):
             "status": "error",
             "message": str(result.get("message") or "活动通知发送失败"),
             "data": data,
+        }
+
+    # ── 内置签到（signflow）───────────────────────────────────────────────
+
+    def _signflow_settings(self) -> SignFlowSettings:
+        """把插件配置投影成 signflow 运行期设置。"""
+
+        cfg = getattr(getattr(self, "config", None), "SignFlow", None)
+        return SignFlowSettings(
+            enabled=bool(getattr(cfg, "Enabled", False)),
+            reset_hour=4,
+            # 固定 3 次，不读取旧配置里的数值
+            max_attempts=3,
+            notify=bool(getattr(cfg, "Notify", True)),
+            auto_on_startup=bool(getattr(cfg, "AutoOnStartup", True)),
+            auto_on_script_run=bool(getattr(cfg, "AutoOnScriptRun", True)),
+            miyoushe_coin=bool(getattr(cfg, "MiyousheCoin", False)),
+        )
+
+    def _get_signflow(self) -> SignFlowService:
+        """延迟创建 signflow 服务：数据目录 ``<data>/bettermas/signflow``。"""
+
+        if self._signflow is None:
+            base_dir = self._data_dir()
+            data_root = base_dir.parent
+            config_root: Path | None = None
+            try:
+                from auto_mas_core import Config
+
+                data_root = Path(str(Config.data_path))
+                raw_config_path = getattr(Config, "config_path", None)
+                if raw_config_path:
+                    config_root = Path(str(raw_config_path))
+            except Exception:
+                logger.debug(
+                    "bettermas: 读取宿主配置路径失败，signflow 仅使用 bettermas 数据目录"
+                )
+            self._signflow = SignFlowService(
+                base_dir / "signflow",
+                settings_provider=self._signflow_settings,
+                signflow_accounts_file=data_root / "signflow" / "accounts.json",
+                legacy_config_dir=config_root,
+            )
+            try:
+                self._signflow.register_builtin_providers()
+            except Exception:
+                logger.exception("bettermas: 注册内置签到平台协议失败")
+        return self._signflow
+
+    def _start_signflow_loop(self) -> None:
+        if self._signflow_task is not None and not self._signflow_task.done():
+            return
+        try:
+            self._get_signflow().engine.wake()
+        except Exception:
+            logger.exception("bettermas: 初始化 signflow 失败")
+            return
+        self._signflow_task = asyncio.create_task(
+            self._signflow_loop(), name="bettermas-signflow"
+        )
+
+    async def _stop_signflow_loop(self) -> None:
+        task = self._signflow_task
+        self._signflow_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("bettermas: 停止 signflow 调度循环异常")
+        service = self._signflow
+        self._signflow = None
+        if service is not None:
+            try:
+                await service.stop()
+            except Exception:
+                logger.exception("bettermas: 停止 signflow 服务失败")
+
+    def _spawn_signflow_bg(self, coro: Any, name: str) -> asyncio.Task[Any] | None:
+        try:
+            task = asyncio.create_task(coro, name=name)
+        except RuntimeError:
+            return None
+        self._signflow_bg_tasks.add(task)
+
+        def _done(finished: asyncio.Task[Any]) -> None:
+            self._signflow_bg_tasks.discard(finished)
+            try:
+                finished.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("bettermas: signflow 后台任务 %s 异常", name)
+
+        task.add_done_callback(_done)
+        return task
+
+    def _schedule_signflow_trigger(self, reason: str) -> None:
+        """按配置在启动 / 脚本开始时触发一次签到；不阻塞调用方。"""
+
+        try:
+            settings = self._signflow_settings()
+        except Exception:
+            logger.debug("bettermas: 读取 signflow 触发设置失败", exc_info=True)
+            return
+        if not settings.enabled:
+            return
+        if reason == "startup" and not settings.auto_on_startup:
+            return
+        if reason == "script" and not settings.auto_on_script_run:
+            return
+        if self._signflow_trigger_lock is not None and self._signflow_trigger_lock.locked():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._spawn_signflow_bg(
+            self._run_signflow_trigger(reason), f"bettermas-signflow-trigger-{reason}"
+        )
+
+    async def _run_signflow_trigger(self, reason: str) -> None:
+        if self._signflow_trigger_lock is None:
+            self._signflow_trigger_lock = asyncio.Lock()
+        if self._signflow_trigger_lock.locked():
+            return
+        async with self._signflow_trigger_lock:
+            service = self._get_signflow()
+            try:
+                triggered = await service.trigger_all()
+            except Exception:
+                logger.exception("bettermas: signflow 自动触发失败（%s）", reason)
+                return
+            if not triggered:
+                logger.debug("bettermas: signflow 自动触发（%s）没有待签到目标", reason)
+                return
+            logger.info(
+                "bettermas: signflow 自动触发（%s）已启动 %s 个目标", reason, len(triggered)
+            )
+            service.engine.wake()
+            await service.engine.wait_idle()
+            await self._notify_signflow_round(triggered)
+
+    async def _watch_signflow_round(self, triggered: list[str]) -> None:
+        if not triggered:
+            return
+        if self._signflow_trigger_lock is None:
+            self._signflow_trigger_lock = asyncio.Lock()
+        if self._signflow_trigger_lock.locked():
+            return
+        async with self._signflow_trigger_lock:
+            service = self._get_signflow()
+            await service.engine.wait_idle()
+            await self._notify_signflow_round(triggered)
+
+    async def _notify_signflow_round(self, triggered: list[str]) -> None:
+        try:
+            settings = self._signflow_settings()
+            if not settings.notify:
+                return
+            from .signflow.notify import send_signflow_notification
+
+            snapshot = await self._get_signflow().snapshot()
+            result = await send_signflow_notification(snapshot, triggered)
+            if not result.get("ok"):
+                if not result.get("skipped"):
+                    logger.warning(
+                        "bettermas: signflow 签到结果通知未发送：%s",
+                        result.get("message") or result.get("reason") or "未知原因",
+                    )
+                return
+            logger.info("bettermas: 已随通知发送签到结果（%s 个渠道）", result.get("sent"))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("bettermas: 发送 signflow 签到结果通知失败")
+
+    def _signflow_qr_manager(self) -> Any:
+        if self._signflow_qr is None:
+            from .signflow.qr import QrLoginManager
+
+            self._signflow_qr = QrLoginManager()
+        return self._signflow_qr
+
+    def _signflow_sms_manager(self) -> Any:
+        if self._signflow_sms is None:
+            from .signflow.sms import SmsLoginManager
+
+            self._signflow_sms = SmsLoginManager()
+        return self._signflow_sms
+
+    async def _signflow_loop(self) -> None:
+        """signflow 调度循环：处理失败重试 / 等待超时与周期滚动，最长 60 秒校准一次。"""
+
+        try:
+            engine = self._get_signflow().engine
+            while True:
+                engine.clear_wake()
+                try:
+                    await engine.run_due()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("bettermas: signflow 调度巡检失败")
+                delay = engine.seconds_to_next_due()
+                timeout = (
+                    60.0 if delay is None else max(0.0, min(60.0, float(delay)))
+                )
+                await engine.wait_wake(timeout)
+        except asyncio.CancelledError:
+            return
+
+    @plugin_route("/signflow")
+    async def signflow_state(self) -> dict[str, Any]:
+        """读取内置签到（signflow）账本快照：目标状态、账号库与迁移信息。"""
+        try:
+            data = await self._get_signflow().snapshot()
+        except Exception as exc:
+            logger.exception("bettermas: 读取 signflow 状态失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/signflow/run", methods=["POST"])
+    async def signflow_run(self, request: Any) -> dict[str, Any]:
+        """手动执行签到：传 targetId 执行单个目标，不传执行全部；force 忽略到期 / 完成状态。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权执行签到"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        force = bool(payload.get("force", False))
+        target_id = str(payload.get("targetId", "") or "").strip()
+        service = self._get_signflow()
+        try:
+            if target_id:
+                triggered = await service.start_target(target_id, force=force)
+            else:
+                triggered = await service.start_all(force=force)
+            service.engine.wake()
+            if triggered:
+                self._spawn_signflow_bg(
+                    self._watch_signflow_round(list(triggered)),
+                    "bettermas-signflow-notify",
+                )
+            data = await service.snapshot()
+        except KeyError as exc:
+            return {"code": 404, "status": "error", "message": str(exc)}
+        except SignFlowBusyError as exc:
+            return {"code": 409, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 手动执行 signflow 失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已开始执行签到",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/reset", methods=["POST"])
+    async def signflow_reset(self, request: Any) -> dict[str, Any]:
+        """手动重置单个目标的本周期状态为待执行。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权重置签到状态"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        target_id = str(payload.get("targetId", "") or "").strip()
+        if not target_id:
+            return {"code": 400, "status": "error", "message": "缺少 targetId"}
+        service = self._get_signflow()
+        try:
+            await service.reset_target(target_id)
+            service.engine.wake()
+            data = await service.snapshot()
+        except KeyError as exc:
+            return {"code": 404, "status": "error", "message": str(exc)}
+        except SignFlowBusyError as exc:
+            return {"code": 409, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 重置 signflow 目标失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已重置该目标的签到状态",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/migrate", methods=["POST"])
+    async def signflow_migrate(self, request: Any) -> dict[str, Any]:
+        """从旧 SignFlow / 宿主旧签到配置迁移账号；默认幂等，force=true 重新合并。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权迁移签到账号"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        force = bool(payload.get("force", False))
+        service = self._get_signflow()
+        try:
+            report = await asyncio.to_thread(service.auto_migrate, force=force)
+            service.engine.wake()
+            data = await service.snapshot()
+        except Exception as exc:
+            logger.exception("bettermas: 迁移 signflow 账号失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        if report.imported:
+            message = f"已从旧版本接管 {report.imported} 个账号（来源：{report.source}）"
+        elif report.total:
+            message = f"来源 {report.source} 有 {report.total} 个账号，账号库已是最新"
+        elif report.already_done:
+            message = "账号库已同步，未发现需要接管的新账号"
+        else:
+            message = "未找到可迁移的签到账号"
+        if report.cache.get("filledLastSignedOn"):
+            message += f"，并接管 {report.cache['filledLastSignedOn']} 条旧签到缓存"
+        return {
+            "code": 200,
+            "status": "success",
+            "message": message,
+            "report": report.to_dict(),
+            "data": data,
+        }
+
+    @plugin_route("/signflow/notify/test", methods=["POST"])
+    async def signflow_notify_test(self, request: Any) -> dict[str, Any]:
+        """发送带虚假签到图片的测试通知，不触发真实签到。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权发送签到测试通知"}
+        from .signflow.notify import send_signflow_test_notification
+
+        try:
+            result = await send_signflow_test_notification()
+        except Exception as exc:
+            logger.exception("bettermas: 发送 signflow 测试通知失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        if not result.get("ok"):
+            return {
+                "code": 502,
+                "status": "error",
+                "message": str(result.get("message") or "测试通知发送失败"),
+            }
+        return {
+            "code": 200,
+            "status": "success",
+            "message": str(result.get("message") or "测试通知已发送"),
+            "data": result,
+        }
+
+    @plugin_route("/signflow/wake", methods=["POST"])
+    async def signflow_wake(self, request: Any) -> dict[str, Any]:
+        """配置保存后唤醒调度循环并返回最新快照。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权刷新签到调度"}
+        service = self._get_signflow()
+        try:
+            service.engine.wake()
+            data = await service.snapshot()
+        except Exception as exc:
+            logger.exception("bettermas: 刷新 signflow 调度失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {"code": 200, "status": "success", "data": data}
+
+    @plugin_route("/signflow/accounts/save", methods=["POST"])
+    async def signflow_account_save(self, request: Any) -> dict[str, Any]:
+        """新增或更新账号；tokens 中留空的字段保持原有凭据不变。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权修改签到账号"}
+        body = await _read_json_object(request)
+        if body is None:
+            return {"code": 400, "status": "error", "message": "请求格式不正确"}
+        service = self._get_signflow()
+        try:
+            account = await asyncio.to_thread(service.save_account, body)
+            service.engine.wake()
+            data = await service.snapshot()
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 保存 signflow 账号失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "账号已保存",
+            "account": account,
+            "data": data,
+        }
+
+    @plugin_route("/signflow/accounts/detail", methods=["POST"])
+    async def signflow_account_detail(self, request: Any) -> dict[str, Any]:
+        """读取账号编辑页所需的详情（包含已保存的凭据）。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权查看签到账号"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        uid = str(payload.get("uid", "") or "").strip()
+        if not uid:
+            return {"code": 400, "status": "error", "message": "缺少 uid"}
+        service = self._get_signflow()
+        try:
+            account = await asyncio.to_thread(service.account_detail, uid)
+        except KeyError as exc:
+            return {"code": 404, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 读取 signflow 账号详情失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "data": account,
+        }
+
+    @plugin_route("/signflow/accounts/delete", methods=["POST"])
+    async def signflow_account_delete(self, request: Any) -> dict[str, Any]:
+        """删除账号库中的一个账号。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权删除签到账号"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        uid = str(payload.get("uid", "") or "").strip()
+        if not uid:
+            return {"code": 400, "status": "error", "message": "缺少 uid"}
+        service = self._get_signflow()
+        try:
+            removed = await asyncio.to_thread(service.delete_account, uid)
+            if not removed:
+                return {"code": 404, "status": "error", "message": f"未找到账号：{uid}"}
+            service.engine.wake()
+            data = await service.snapshot()
+        except Exception as exc:
+            logger.exception("bettermas: 删除 signflow 账号失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "账号已删除",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/login/start", methods=["POST"])
+    async def signflow_login_start(self, request: Any) -> dict[str, Any]:
+        """发起扫码登录二维码（platform 支持 miyoushe / skland）。"""
+
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权发起签到登录"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        platform = str(payload.get("platform") or "miyoushe").strip().lower()
+        try:
+            self._get_signflow()
+            data = await self._signflow_qr_manager().start(platform)
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except SignError as exc:
+            return {"code": 502, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 发起 signflow 扫码登录失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "二维码已生成",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/login/qr/start", methods=["POST"])
+    async def signflow_login_qr_start(self, request: Any) -> dict[str, Any]:
+        return await self.signflow_login_start(request)
+
+    @plugin_route("/signflow/login/qr/poll", methods=["POST"])
+    async def signflow_login_qr_poll(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权查询扫码登录状态"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        login_id = str(payload.get("loginId") or "").strip()
+        if not login_id:
+            return {"code": 400, "status": "error", "message": "缺少 loginId"}
+        try:
+            data = await self._signflow_qr_manager().poll(login_id)
+        except Exception as exc:
+            logger.exception("bettermas: 查询 signflow 扫码登录状态失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200 if data.get("status") != "Error" else 502,
+            "status": "error" if data.get("status") == "Error" else "success",
+            "message": str(data.get("message") or ""),
+            "data": data,
+        }
+
+    @plugin_route("/signflow/login/qr/cancel", methods=["POST"])
+    async def signflow_login_qr_cancel(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无取消扫码登录"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        login_id = str(payload.get("loginId") or "").strip()
+        cancelled = bool(login_id) and self._signflow_qr_manager().cancel(login_id)
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已取消扫码登录" if cancelled else "扫码会话不存在",
+            "cancelled": cancelled,
+        }
+
+    @plugin_route("/signflow/login/sms/start", methods=["POST"])
+    async def signflow_login_sms_start(self, request: Any) -> dict[str, Any]:
+        """创建短信验证码登录会话（platform 支持 kuro / taygedo）。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权发起签到登录"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        platform = str(payload.get("platform") or "").strip().lower()
+        phone = str(payload.get("phone") or "").strip()
+        try:
+            self._get_signflow()
+            data = self._signflow_sms_manager().start(platform, phone)
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 创建 signflow 验证码登录会话失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "可以发送验证码",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/login/sms/send", methods=["POST"])
+    async def signflow_login_sms_send(self, request: Any) -> dict[str, Any]:
+        """请求发送短信验证码；库街区需同时提交极验验证结果。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权发送短信验证码"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        login_id = str(payload.get("loginId") or "").strip()
+        if not login_id:
+            return {"code": 400, "status": "error", "message": "缺少 loginId"}
+        verification = payload.get("verification")
+        try:
+            data = await self._signflow_sms_manager().send(login_id, verification)
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except SignError as exc:
+            return {"code": 502, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 发送 signflow 短信验证码失败")
+            return {"code": 502, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": str(data.get("message") or "验证码已发送"),
+            "data": data,
+        }
+
+    @plugin_route("/signflow/login/sms/login", methods=["POST"])
+    async def signflow_login_sms_login(self, request: Any) -> dict[str, Any]:
+        """提交短信验证码完成登录并返回可填入的凭据。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权完成签到登录"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        login_id = str(payload.get("loginId") or "").strip()
+        code = str(payload.get("code") or "").strip()
+        if not login_id:
+            return {"code": 400, "status": "error", "message": "缺少 loginId"}
+        try:
+            data = await self._signflow_sms_manager().login(login_id, code)
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except SignError as exc:
+            return {"code": 502, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: signflow 短信验证码登录失败")
+            return {"code": 502, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "登录成功",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/login/sms/cancel", methods=["POST"])
+    async def signflow_login_sms_cancel(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权取消签到登录"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        login_id = str(payload.get("loginId") or "").strip()
+        cancelled = bool(login_id) and self._signflow_sms_manager().cancel(login_id)
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已取消验证码登录" if cancelled else "登录会话不存在",
+            "cancelled": cancelled,
         }
 
     @plugin_route("/apply", methods=["POST"])

@@ -17,6 +17,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     }
   })()
 
+  function pluginStaticAssetUrl(file) {
+    if (!file || !PLUGIN_SCRIPT_URL) return ''
+    try {
+      const scriptUrl = new URL(
+        PLUGIN_SCRIPT_URL,
+        typeof window !== 'undefined' ? window.location.href : undefined
+      )
+      const basePath = scriptUrl.pathname.slice(0, scriptUrl.pathname.lastIndexOf('/'))
+      return `${scriptUrl.origin}${basePath}/assets/${file}`
+    } catch {
+      return ''
+    }
+  }
+
   function readDismissedVersion() {
     try {
       return window.localStorage.getItem(NOTICE_STORAGE_KEY) || ''
@@ -49,16 +63,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ime: { enabled: false, lock: false, restore: true },
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
       })
-      const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false })
-      // 四张功能卡片每次进入设置页都默认收起（无论是否启用）。
-      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false })
-      // 四张功能卡片各自的已保存快照，用于判断是否存在未保存修改。
-      const behaviorBaseline = reactive({ resolution: '', ime: '', log: '', activity: '' })
-      const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false, activity: false })
-      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '', activity: '' })
-      const behaviorSavePromises = { resolution: null, ime: null, log: null, activity: null }
+      const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
+      // 各功能卡片每次进入设置页都默认收起（无论是否启用）。
+      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
+      // 各功能卡片各自的已保存快照，用于判断是否存在未保存修改。
+      const behaviorBaseline = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '' })
+      const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
+      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '' })
+      const behaviorSavePromises = { resolution: null, ime: null, log: null, activity: null, signflow: null }
       const BEHAVIOR_AUTO_SAVE_DELAY = 600
-      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null }
+      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null, signflow: null }
       let behaviorSaveChain = Promise.resolve()
       // 活动日历：自动同步活动结束时间 + 同步活动的游戏 + 同步状态 / 间隔 + 聚合时效台账与未来 7 天时间线的日期轴日历
       const activity = reactive({
@@ -88,7 +102,78 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const activityView = reactive({
         expanded: false,
         gamesExpanded: false,
+        showCards: true,
         game: 'all',
+      })
+      // 游戏社区签到（signflow）：配置投影 + 账本快照 + 账号库编辑表单
+      const SIGNFLOW_TOKEN_FIELDS = [
+        { field: 'SklandToken', labelKey: 'settings.signflow.token.skland', platform: 'skland', qrPlatform: 'skland', smsPlatform: 'skland' },
+        { field: 'MiyousheToken', labelKey: 'settings.signflow.token.miyoushe', platform: 'miyoushe', qrPlatform: 'miyoushe', smsPlatform: 'miyoushe' },
+        { field: 'KuroToken', labelKey: 'settings.signflow.token.kuro', platform: 'kuro', smsPlatform: 'kuro' },
+        { field: 'TaygedoToken', labelKey: 'settings.signflow.token.taygedo', platform: 'taygedo', smsPlatform: 'taygedo' },
+      ]
+      // 云原神等米哈游云游戏复用米游社凭据。
+      const SIGNFLOW_PROVIDER_CREDENTIAL = { cloud_genshin: 'miyoushe', cloud_starrail: 'miyoushe' }
+      const SIGNFLOW_QR_PLATFORMS = { miyoushe: 'settings.signflow.token.miyoushe', skland: 'settings.signflow.token.skland' }
+      const SIGNFLOW_SMS_PLATFORMS = {
+        miyoushe: 'settings.signflow.token.miyoushe',
+        skland: 'settings.signflow.token.skland',
+        kuro: 'settings.signflow.token.kuro',
+        taygedo: 'settings.signflow.token.taygedo',
+      }
+      const SIGNFLOW_STATE_KEYS = ['pending', 'running', 'waiting', 'done', 'failed', 'blocked']
+      const SIGNFLOW_RESULT_KEYS = ['success', 'already', 'skipped', 'failed', 'risk']
+      const signflow = reactive({
+        loaded: false,
+        loading: false,
+        error: '',
+        accepting: '',
+        enabled: false,
+        autoOnStartup: true,
+        autoOnScriptRun: true,
+        miyousheCoin: false,
+        notify: true,
+        data: null,
+        editor: null,
+        editorSaving: false,
+        editorError: '',
+        loginModes: { skland: 'qr', miyoushe: 'qr' },
+        qr: {
+          open: false,
+          platform: '',
+          label: '',
+          loginId: '',
+          qrUrl: '',
+          status: '',
+          message: '',
+          timer: null,
+        },
+        sms: {
+          open: false,
+          platform: '',
+          label: '',
+          loginId: '',
+          captchaId: '',
+          captchaMode: 'geetest4',
+          captchaGt: '',
+          captchaChallenge: '',
+          captchaRiskType: '',
+          captchaSessionId: '',
+          captchaNewCaptcha: true,
+          phone: '',
+          code: '',
+          sent: false,
+          sending: false,
+          loggingIn: false,
+          cooldown: 0,
+          cooldownTimer: null,
+          status: '',
+          message: '',
+          captchaOpen: false,
+          captchaNonce: '',
+          captchaReady: false,
+          captchaError: '',
+        },
       })
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
       const LOG_SOFTWARE_GAME_LABELS = {
@@ -553,6 +638,774 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      // ── 游戏社区签到（signflow）──────────────────────────────────────────
+
+      function signflowInt(value, min, max, fallback) {
+        const number = Number(value)
+        if (!Number.isFinite(number)) return fallback
+        return Math.min(max, Math.max(min, Math.round(number)))
+      }
+
+      function normalizeSignflowTime(value) {
+        const match = /^(\d{1,2}):(\d{1,2})$/.exec(String(value || '').trim())
+        if (!match) return '08:00'
+        const hour = signflowInt(match[1], 0, 23, 8)
+        const minute = signflowInt(match[2], 0, 59, 0)
+        return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+      }
+
+      function signflowSnapshot() {
+        return JSON.stringify({
+          enabled: Boolean(signflow.enabled),
+          autoOnStartup: Boolean(signflow.autoOnStartup),
+          autoOnScriptRun: Boolean(signflow.autoOnScriptRun),
+          miyousheCoin: Boolean(signflow.miyousheCoin),
+          notify: Boolean(signflow.notify),
+        })
+      }
+
+      function cancelSignflowAutoSaveTimer() {
+        if (behaviorAutoSaveTimers.signflow) {
+          clearTimeout(behaviorAutoSaveTimers.signflow)
+          behaviorAutoSaveTimers.signflow = null
+        }
+      }
+
+      function applySignflowView(data) {
+        signflow.data = data && typeof data === 'object' ? data : {}
+      }
+
+      function applySignflowSettings(data) {
+        const source = data && typeof data === 'object' ? data : {}
+        signflow.enabled = Boolean(source.enabled)
+        signflow.autoOnStartup = source.autoOnStartup !== undefined ? Boolean(source.autoOnStartup) : true
+        signflow.autoOnScriptRun = source.autoOnScriptRun !== undefined ? Boolean(source.autoOnScriptRun) : true
+        signflow.miyousheCoin = Boolean(source.miyousheCoin)
+        signflow.notify = source.notify !== undefined ? Boolean(source.notify) : true
+        behaviorBaseline.signflow = signflowSnapshot()
+        behaviorLeaveAlert.signflow = false
+        behaviorAutoError.signflow = ''
+        cancelSignflowAutoSaveTimer()
+      }
+
+      async function loadSignflow(silent = false, keepSettings = false) {
+        if (signflow.loading) return
+        signflow.loading = true
+        if (!silent) signflow.error = ''
+        try {
+          const result = await panel.request('GET', '/signflow')
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.loadFailed'))
+          }
+          const data = result.data.data || {}
+          const firstLoad = !signflow.loaded
+          const wasDirty = Boolean(behaviorBaseline.signflow) && signflowSnapshot() !== behaviorBaseline.signflow
+          applySignflowView(data)
+          if (!keepSettings && (firstLoad || !wasDirty)) applySignflowSettings(data)
+          signflow.loaded = true
+          signflow.error = ''
+        } catch (exception) {
+          if (!silent) {
+            signflow.error = String(exception?.message || exception || t('settings.signflow.loadFailed'))
+          }
+          if (!signflow.loaded) {
+            // 首次读取失败时不把空配置当成未保存修改，避免离页确认被卡住。
+            behaviorBaseline.signflow = signflowSnapshot()
+          }
+        } finally {
+          signflow.loading = false
+        }
+      }
+
+      async function wakeSignflow() {
+        try {
+          const result = await panel.request('POST', '/signflow/wake', {})
+          if (result?.ok && result.data?.code === 200 && result.data?.data) {
+            applySignflowView(result.data.data)
+          }
+        } catch (exception) {
+          // 唤醒失败不影响已保存的配置，后续轮询会补齐最新快照。
+        }
+      }
+
+      async function refreshSignflow() {
+        if (signflow.loading) return
+        await loadSignflow(false, true)
+        if (signflow.error) {
+          showVerifyToast('fail', signflow.error)
+        } else {
+          showVerifyToast('ok', t('settings.signflow.refreshed'))
+        }
+      }
+
+      async function saveSignflow() {
+        const savedSnapshot = signflowSnapshot()
+        behaviorSaving.signflow = true
+        behaviorAutoError.signflow = ''
+        try {
+          const saved = await panel.saveConfig(
+            [
+              { group: 'SignFlow', field: 'Enabled', value: Boolean(signflow.enabled) },
+              { group: 'SignFlow', field: 'AutoOnStartup', value: Boolean(signflow.autoOnStartup) },
+              { group: 'SignFlow', field: 'AutoOnScriptRun', value: Boolean(signflow.autoOnScriptRun) },
+              { group: 'SignFlow', field: 'MiyousheCoin', value: Boolean(signflow.miyousheCoin) },
+              { group: 'SignFlow', field: 'Notify', value: Boolean(signflow.notify) },
+            ],
+            'commit'
+          )
+          dismissHostMessage()
+          if (!saved?.ok) {
+            throw new Error(saved?.message || t('settings.behavior.saveFailed'))
+          }
+          behaviorBaseline.signflow = savedSnapshot
+          behaviorLeaveAlert.signflow = false
+          await wakeSignflow()
+          return true
+        } catch (exception) {
+          const message = String(
+            exception?.message || exception || t('settings.behavior.saveFailed')
+          )
+          behaviorAutoError.signflow = message
+          showVerifyToast('fail', message)
+          return false
+        } finally {
+          behaviorSaving.signflow = false
+        }
+      }
+
+      async function runSignflow(targetId = '') {
+        if (signflow.accepting) return
+        const key = targetId ? `run:${targetId}` : 'all'
+        signflow.accepting = key
+        try {
+          const body = { force: true }
+          if (targetId) body.targetId = targetId
+          const result = await panel.request('POST', '/signflow/run', body)
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.operationFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+          showVerifyToast('ok', String(result.data?.message || t('settings.signflow.runStarted')))
+          window.setTimeout(() => { void loadSignflow(true, true) }, 1200)
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.signflow.operationFailed'))
+          )
+        } finally {
+          signflow.accepting = ''
+        }
+      }
+
+      async function resetSignflowTarget(targetId) {
+        if (signflow.accepting) return
+        signflow.accepting = `reset:${targetId}`
+        try {
+          const result = await panel.request('POST', '/signflow/reset', { targetId })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.operationFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+          showVerifyToast('ok', t('settings.signflow.resetDone'))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.signflow.operationFailed'))
+          )
+        } finally {
+          signflow.accepting = ''
+        }
+      }
+
+      function currentSignflowGameOptions() {
+        const data = signflow.data && typeof signflow.data === 'object' ? signflow.data : {}
+        return Array.isArray(data.gameOptions) ? data.gameOptions : []
+      }
+
+      function stopSignflowQrTimer() {
+        if (signflow.qr.timer) {
+          clearInterval(signflow.qr.timer)
+          signflow.qr.timer = null
+        }
+      }
+
+      function resetSignflowQr() {
+        stopSignflowQrTimer()
+        signflow.qr.open = false
+        signflow.qr.platform = ''
+        signflow.qr.label = ''
+        signflow.qr.loginId = ''
+        signflow.qr.qrUrl = ''
+        signflow.qr.status = ''
+        signflow.qr.message = ''
+      }
+
+      async function closeSignflowQr(cancel = true) {
+        const loginId = signflow.qr.loginId
+        const shouldCancel = cancel && loginId && !['Confirmed', 'Expired', 'Canceled'].includes(signflow.qr.status)
+        resetSignflowQr()
+        if (shouldCancel) {
+          try {
+            await panel.request('POST', '/signflow/login/qr/cancel', { loginId })
+          } catch (exception) {
+            // 取消失败不影响弹窗关闭
+          }
+        }
+      }
+
+      async function pollSignflowQr(loginId) {
+        if (!signflow.qr.open || signflow.qr.loginId !== loginId) return
+        try {
+          const result = await panel.request('POST', '/signflow/login/qr/poll', { loginId })
+          if (!signflow.qr.open || signflow.qr.loginId !== loginId) return
+          if (!result?.ok) {
+            throw new Error(result?.data?.message || t('settings.signflow.qrFailed'))
+          }
+          const payload = result.data?.data || {}
+          const status = String(payload.status || result.data?.status || '')
+          if (!status || status === 'Wait') return
+          if (status === 'Scanned' || status === 'Init' || status === 'Created') {
+            signflow.qr.status = status
+            return
+          }
+          if (status === 'Confirmed') {
+            const tokenField = String(payload.tokenField || '')
+            const token = String(payload.token || '')
+            if (!tokenField || !token) throw new Error(t('settings.signflow.qrFailed'))
+            stopSignflowQrTimer()
+            signflow.qr.status = 'Confirmed'
+            if (signflow.editor) signflow.editor.tokens[tokenField] = token
+            resetSignflowQr()
+            showVerifyToast('ok', t('settings.signflow.qrSuccess'))
+            return
+          }
+          if (status === 'Expired' || status === 'Canceled') {
+            stopSignflowQrTimer()
+            signflow.qr.status = status
+            return
+          }
+          throw new Error(result?.data?.message || t('settings.signflow.qrFailed'))
+        } catch (exception) {
+          if (!signflow.qr.open || signflow.qr.loginId !== loginId) return
+          stopSignflowQrTimer()
+          signflow.qr.status = 'Error'
+          signflow.qr.message = String(exception?.message || exception || t('settings.signflow.qrFailed'))
+        }
+      }
+
+      async function startSignflowQr(platform) {
+        const target = String(platform || '')
+        if (!SIGNFLOW_QR_PLATFORMS[target]) return
+        stopSignflowQrTimer()
+        signflow.qr.open = true
+        signflow.qr.platform = target
+        signflow.qr.label = t(SIGNFLOW_QR_PLATFORMS[target])
+        signflow.qr.loginId = ''
+        signflow.qr.qrUrl = ''
+        signflow.qr.status = 'Loading'
+        signflow.qr.message = ''
+        try {
+          const result = await panel.request('POST', '/signflow/login/qr/start', { platform: target })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.qrFailed'))
+          }
+          const payload = result.data?.data || {}
+          if (!payload.loginId || !payload.qrUrl) throw new Error(t('settings.signflow.qrFailed'))
+          if (!signflow.qr.open || signflow.qr.platform !== target) return
+          signflow.qr.loginId = String(payload.loginId)
+          signflow.qr.qrUrl = String(payload.qrUrl)
+          signflow.qr.status = 'Waiting'
+          const loginId = signflow.qr.loginId
+          signflow.qr.timer = setInterval(() => void pollSignflowQr(loginId), 2000)
+        } catch (exception) {
+          signflow.qr.status = 'Error'
+          signflow.qr.message = String(exception?.message || exception || t('settings.signflow.qrFailed'))
+        }
+      }
+
+      let smsCaptchaFrame = null
+
+      function stopSignflowSmsCooldown() {
+        if (signflow.sms.cooldownTimer) {
+          clearInterval(signflow.sms.cooldownTimer)
+          signflow.sms.cooldownTimer = null
+        }
+      }
+
+      function resetSignflowSms() {
+        stopSignflowSmsCooldown()
+        smsCaptchaFrame = null
+        signflow.sms.open = false
+        signflow.sms.platform = ''
+        signflow.sms.label = ''
+        signflow.sms.loginId = ''
+        signflow.sms.captchaId = ''
+        signflow.sms.captchaMode = 'geetest4'
+        signflow.sms.captchaGt = ''
+        signflow.sms.captchaChallenge = ''
+        signflow.sms.captchaRiskType = ''
+        signflow.sms.captchaSessionId = ''
+        signflow.sms.captchaNewCaptcha = true
+        signflow.sms.phone = ''
+        signflow.sms.code = ''
+        signflow.sms.sent = false
+        signflow.sms.sending = false
+        signflow.sms.loggingIn = false
+        signflow.sms.cooldown = 0
+        signflow.sms.status = ''
+        signflow.sms.message = ''
+        signflow.sms.captchaOpen = false
+        signflow.sms.captchaNonce = ''
+        signflow.sms.captchaReady = false
+        signflow.sms.captchaError = ''
+      }
+
+      async function closeSignflowSms(cancel = true) {
+        const loginId = signflow.sms.loginId
+        const shouldCancel = cancel && Boolean(loginId) && !signflow.sms.loggingIn
+        resetSignflowSms()
+        if (shouldCancel) {
+          try {
+            await panel.request('POST', '/signflow/login/sms/cancel', { loginId })
+          } catch (exception) {
+            // 取消失败不影响弹窗关闭
+          }
+        }
+      }
+
+      function openSignflowSms(platform) {
+        const target = String(platform || '')
+        if (!SIGNFLOW_SMS_PLATFORMS[target]) return
+        resetSignflowSms()
+        signflow.sms.open = true
+        signflow.sms.platform = target
+        signflow.sms.label = t(SIGNFLOW_SMS_PLATFORMS[target])
+      }
+
+      function startSignflowSmsCooldown(seconds = 60) {
+        stopSignflowSmsCooldown()
+        signflow.sms.cooldown = Math.max(0, Number(seconds) || 0)
+        if (!signflow.sms.cooldown) return
+        signflow.sms.cooldownTimer = setInterval(() => {
+          signflow.sms.cooldown = Math.max(0, signflow.sms.cooldown - 1)
+          if (!signflow.sms.cooldown) stopSignflowSmsCooldown()
+        }, 1000)
+      }
+
+      function showSignflowSmsMessage(text, tone = 'error') {
+        signflow.sms.status = tone
+        signflow.sms.message = String(text || '')
+      }
+
+      function openSignflowSmsCaptcha(config = null) {
+        const source =
+          config && typeof config === 'object' && !('nativeEvent' in config) ? config : null
+        if (source) {
+          const mode = String(source.mode || 'geetest4')
+          signflow.sms.captchaMode = mode
+          signflow.sms.captchaId = String(source.captchaId || source.gt || signflow.sms.captchaId || '')
+          signflow.sms.captchaGt = String(
+            source.gt ||
+              source.captchaId ||
+              (mode === 'geetest4' || mode === 'aigis' ? signflow.sms.captchaId : '') ||
+              ''
+          )
+          signflow.sms.captchaChallenge = String(source.challenge || '')
+          signflow.sms.captchaRiskType = String(source.riskType || '')
+          signflow.sms.captchaSessionId = String(source.sessionId || '')
+          signflow.sms.captchaNewCaptcha = source.newCaptcha !== false
+        } else if (!signflow.sms.captchaGt) {
+          signflow.sms.captchaMode = 'geetest4'
+          signflow.sms.captchaGt = signflow.sms.captchaId || ''
+        }
+        signflow.sms.captchaNonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+        signflow.sms.captchaReady = false
+        signflow.sms.captchaError = ''
+        signflow.sms.captchaOpen = true
+      }
+
+      function encodeSignflowBase64Json(value) {
+        try {
+          const bytes = new TextEncoder().encode(JSON.stringify(value))
+          let binary = ''
+          bytes.forEach(byte => {
+            binary += String.fromCharCode(byte)
+          })
+          return btoa(binary)
+        } catch (error) {
+          return btoa(unescape(encodeURIComponent(JSON.stringify(value))))
+        }
+      }
+
+      function closeSignflowSmsCaptcha() {
+        signflow.sms.captchaOpen = false
+        signflow.sms.captchaNonce = ''
+        signflow.sms.captchaReady = false
+        signflow.sms.captchaError = ''
+        smsCaptchaFrame = null
+      }
+
+      function onSignflowCaptchaMessage(event) {
+        if (!signflow.sms.captchaOpen) return
+        if (smsCaptchaFrame && event.source && event.source !== smsCaptchaFrame.contentWindow) return
+        const data = event.data
+        if (!data || typeof data !== 'object') return
+        if (data.kind !== 'bettermas-sms-captcha' || data.nonce !== signflow.sms.captchaNonce) return
+        if ('ready' in data) {
+          signflow.sms.captchaReady = true
+          signflow.sms.captchaError = ''
+          return
+        }
+        if ('error' in data) {
+          signflow.sms.captchaError = t('settings.signflow.smsCaptchaFailed')
+          return
+        }
+        if ('solution' in data && data.solution && typeof data.solution === 'object') {
+          const solution = { ...data.solution }
+          const captchaMode = signflow.sms.captchaMode
+          const sessionId = signflow.sms.captchaSessionId
+          closeSignflowSmsCaptcha()
+          if (captchaMode === 'aigis') {
+            if (!sessionId) {
+              showSignflowSmsMessage(t('settings.signflow.smsCaptchaFailed'))
+              return
+            }
+            const aigis = `${sessionId};${encodeSignflowBase64Json(solution)}`
+            void sendSignflowSmsCode({ aigis })
+            return
+          }
+          void sendSignflowSmsCode(solution)
+        }
+      }
+
+      async function ensureSignflowSmsSession() {
+        if (signflow.sms.loginId) return true
+        const phone = String(signflow.sms.phone || '').trim()
+        if (!/^1[3-9]\d{9}$/.test(phone)) {
+          showSignflowSmsMessage(t('settings.signflow.smsPhoneInvalid'))
+          return false
+        }
+        const platform = signflow.sms.platform
+        const result = await panel.request('POST', '/signflow/login/sms/start', { platform, phone })
+        if (!result?.ok || result.data?.code !== 200) {
+          throw new Error(result?.data?.message || t('settings.signflow.smsFailed'))
+        }
+        const payload = result.data?.data || {}
+        if (!payload.loginId) throw new Error(t('settings.signflow.smsFailed'))
+        signflow.sms.loginId = String(payload.loginId)
+        signflow.sms.captchaId = String(payload.captchaId || '')
+        signflow.sms.captchaMode = String(payload.captchaMode || 'geetest4')
+        signflow.sms.captchaGt = signflow.sms.captchaMode === 'geetest4' ? String(payload.captchaId || '') : ''
+        return true
+      }
+
+      async function requestSignflowSmsCode() {
+        if (signflow.sms.sending || signflow.sms.loggingIn) return
+        if (signflow.sms.cooldown > 0) return
+        signflow.sms.sending = true
+        try {
+          if (!(await ensureSignflowSmsSession())) return
+          if (signflow.sms.platform === 'kuro') {
+            openSignflowSmsCaptcha({
+              mode: 'geetest4',
+              captchaId: signflow.sms.captchaId,
+            })
+            return
+          }
+          await sendSignflowSmsCode(null)
+        } catch (exception) {
+          showSignflowSmsMessage(exception?.message || exception || t('settings.signflow.smsFailed'))
+        } finally {
+          signflow.sms.sending = false
+        }
+      }
+
+      async function sendSignflowSmsCode(verification) {
+        if (!signflow.sms.loginId) return
+        signflow.sms.sending = true
+        try {
+          const result = await panel.request('POST', '/signflow/login/sms/send', {
+            loginId: signflow.sms.loginId,
+            verification: verification || null,
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.smsFailed'))
+          }
+          const payload = result.data?.data || {}
+          if (payload.needCaptcha) {
+            openSignflowSmsCaptcha(payload.captcha && typeof payload.captcha === 'object' ? payload.captcha : null)
+            return
+          }
+          signflow.sms.sent = true
+          startSignflowSmsCooldown(Number(payload.cooldown) || 60)
+          showSignflowSmsMessage(String(payload.message || t('settings.signflow.smsSent')), 'ok')
+        } catch (exception) {
+          showSignflowSmsMessage(exception?.message || exception || t('settings.signflow.smsFailed'))
+        } finally {
+          signflow.sms.sending = false
+        }
+      }
+
+      async function submitSignflowSmsLogin() {
+        if (signflow.sms.loggingIn || signflow.sms.sending) return
+        const loginId = signflow.sms.loginId
+        if (!loginId) {
+          showSignflowSmsMessage(t('settings.signflow.smsNeedCode'))
+          return
+        }
+        if (!signflow.sms.sent) {
+          showSignflowSmsMessage(t('settings.signflow.smsNeedCode'))
+          return
+        }
+        const codeValue = String(signflow.sms.code || '').trim()
+        if (!/^\d{4,8}$/.test(codeValue)) {
+          showSignflowSmsMessage(t('settings.signflow.smsCodeInvalid'))
+          return
+        }
+        signflow.sms.loggingIn = true
+        try {
+          const result = await panel.request('POST', '/signflow/login/sms/login', {
+            loginId,
+            code: codeValue,
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.smsFailed'))
+          }
+          const payload = result.data?.data || {}
+          const tokenField = String(payload.tokenField || '')
+          const token = String(payload.token || '')
+          if (!tokenField || !token) throw new Error(t('settings.signflow.smsFailed'))
+          if (signflow.editor) signflow.editor.tokens[tokenField] = token
+          resetSignflowSms()
+          showVerifyToast('ok', t('settings.signflow.smsSuccess'))
+        } catch (exception) {
+          showSignflowSmsMessage(exception?.message || exception || t('settings.signflow.smsFailed'))
+        } finally {
+          signflow.sms.loggingIn = false
+        }
+      }
+
+      async function openSignflowEditor(account = null) {
+        signflow.loginModes.skland = 'qr'
+        signflow.loginModes.miyoushe = 'qr'
+        const tokens = {}
+        const existingTokens = {}
+        SIGNFLOW_TOKEN_FIELDS.forEach(item => {
+          tokens[item.field] = ''
+          existingTokens[item.field] = Boolean(account?.tokens?.[item.field])
+        })
+        if (account) {
+          try {
+            const result = await panel.request('POST', '/signflow/accounts/detail', {
+              uid: String(account.uid || ''),
+            })
+            if (!result?.ok || result.data?.code !== 200) {
+              throw new Error(result?.data?.message || t('settings.signflow.loadFailed'))
+            }
+            const detail = result.data?.data || {}
+            const detailTokens =
+              detail.tokens && typeof detail.tokens === 'object' ? detail.tokens : {}
+            SIGNFLOW_TOKEN_FIELDS.forEach(item => {
+              const value = String(detailTokens[item.field] || '')
+              tokens[item.field] = value
+              existingTokens[item.field] = Boolean(value) || Boolean(account?.tokens?.[item.field])
+            })
+          } catch (exception) {
+            showVerifyToast(
+              'fail',
+              String(exception?.message || exception || t('settings.signflow.loadFailed'))
+            )
+            return
+          }
+        }
+        const gameSwitches = {}
+        const savedSwitches =
+          account && account.gameSwitches && typeof account.gameSwitches === 'object'
+            ? account.gameSwitches
+            : {}
+        currentSignflowGameOptions().forEach(item => {
+          const key = String(item?.key || '')
+          if (!key) return
+          gameSwitches[key] = savedSwitches[key] === true
+        })
+        signflow.editorError = ''
+        signflow.editor = account
+          ? {
+              mode: 'edit',
+              uid: String(account.uid || ''),
+              name: String(account.name || ''),
+              tokens,
+              existingTokens,
+              gameSwitches,
+            }
+          : {
+              mode: 'add',
+              uid: '',
+              name: '',
+              tokens,
+              existingTokens,
+              gameSwitches,
+            }
+      }
+
+      function closeSignflowEditor() {
+        if (signflow.editorSaving) return
+        if (signflow.qr.open) void closeSignflowQr(true)
+        if (signflow.sms.open) void closeSignflowSms(true)
+        signflow.editor = null
+        signflow.editorError = ''
+      }
+
+      async function saveSignflowAccount() {
+        const editor = signflow.editor
+        if (!editor || signflow.editorSaving) return
+        const name = String(editor.name || '').trim()
+        if (!name) {
+          signflow.editorError = t('settings.signflow.nameRequired')
+          return
+        }
+        const tokens = {}
+        SIGNFLOW_TOKEN_FIELDS.forEach(item => {
+          const value = String(editor.tokens[item.field] || '').trim()
+          if (value) tokens[item.field] = value
+        })
+        const gameSwitches = {}
+        Object.keys(editor.gameSwitches || {}).forEach(key => {
+          gameSwitches[key] = Boolean(editor.gameSwitches[key])
+        })
+        signflow.editorSaving = true
+        signflow.editorError = ''
+        try {
+          const payload = {
+            name,
+            tokens,
+          }
+          if (editor.mode === 'edit' && editor.uid) payload.uid = String(editor.uid).trim()
+          if (Object.keys(gameSwitches).length) payload.gameSwitches = gameSwitches
+          const result = await panel.request('POST', '/signflow/accounts/save', payload)
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.accountSaveFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+          if (signflow.qr.open) void closeSignflowQr(true)
+          if (signflow.sms.open) void closeSignflowSms(true)
+          signflow.editor = null
+          showVerifyToast('ok', String(result.data?.message || t('settings.signflow.accountSaved')))
+        } catch (exception) {
+          signflow.editorError = String(
+            exception?.message || exception || t('settings.signflow.accountSaveFailed')
+          )
+        } finally {
+          signflow.editorSaving = false
+        }
+      }
+
+      function handleSignflowCoinToggle(checked) {
+        if (!checked) {
+          signflow.miyousheCoin = false
+          return
+        }
+        if (signflow.miyousheCoin) return
+        if (antd.Modal && typeof antd.Modal.confirm === 'function') {
+          antd.Modal.confirm({
+            centered: true,
+            title: t('settings.signflow.miyousheCoinRiskTitle'),
+            content: t('settings.signflow.miyousheCoinRiskContent'),
+            okText: t('settings.signflow.miyousheCoinConfirm'),
+            cancelText: t('settings.signflow.miyousheCoinCancel'),
+            okType: 'danger',
+            onOk: () => {
+              signflow.miyousheCoin = true
+            },
+            onCancel: () => {
+              signflow.miyousheCoin = false
+            },
+          })
+        }
+      }
+
+      async function toggleSignflowAccount(account, enabled) {
+        if (signflow.accepting || !account?.uid) return
+        signflow.accepting = `account:${account.uid}`
+        try {
+          const result = await panel.request('POST', '/signflow/accounts/save', {
+            uid: String(account.uid),
+            enabled: Boolean(enabled),
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.accountSaveFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.signflow.accountSaveFailed'))
+          )
+          await loadSignflow(true, true)
+        } finally {
+          signflow.accepting = ''
+        }
+      }
+
+      async function clearSignflowCoinBlocked(account) {
+        if (signflow.accepting || !account?.uid) return
+        signflow.accepting = `account:${account.uid}`
+        try {
+          const result = await panel.request('POST', '/signflow/accounts/save', {
+            uid: String(account.uid),
+            clearCoinBlocked: true,
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.accountSaveFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+          showVerifyToast('ok', t('settings.signflow.coinBlockedCleared'))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.signflow.accountSaveFailed'))
+          )
+          await loadSignflow(true, true)
+        } finally {
+          signflow.accepting = ''
+        }
+      }
+
+      async function deleteSignflowAccount(account) {
+        if (signflow.accepting || !account?.uid) return
+        signflow.accepting = `account:${account.uid}`
+        try {
+          const result = await panel.request('POST', '/signflow/accounts/delete', {
+            uid: String(account.uid),
+          })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.accountDeleteFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+          if (signflow.editor?.mode === 'edit' && signflow.editor.uid === String(account.uid)) {
+            signflow.editor = null
+          }
+          showVerifyToast('ok', String(result.data?.message || t('settings.signflow.deletedAccount')))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.signflow.accountDeleteFailed'))
+          )
+          await loadSignflow(true, true)
+        } finally {
+          signflow.accepting = ''
+        }
+      }
+
+      function formatSignflowDuration(totalSeconds) {
+        const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0))
+        const hours = Math.floor(seconds / 3600)
+        const minutes = Math.floor((seconds % 3600) / 60)
+        if (hours > 0) return t('settings.signflow.durationHM', { hours, minutes })
+        if (minutes > 0) return t('settings.signflow.durationM', { minutes })
+        return t('settings.signflow.durationS', { seconds })
+      }
+
       function applyBehavior() {
         const values = panel.values?.value || {}
         const resolution = values.Resolution || {}
@@ -573,15 +1426,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.log.attachToNotification = logValues.AttachToNotification === true
         const savedDays = Number(logValues.Days)
         behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
+        const signflowValues = values.SignFlow || {}
+        signflow.enabled = Boolean(signflowValues.Enabled)
+        signflow.autoOnStartup = signflowValues.AutoOnStartup !== false
+        signflow.autoOnScriptRun = signflowValues.AutoOnScriptRun !== false
+        signflow.miyousheCoin = signflowValues.MiyousheCoin === true
+        signflow.notify = signflowValues.Notify !== false
+        signflow.editor = null
+        signflow.editorError = ''
         behaviorBaseline.resolution = resolutionSnapshot()
         behaviorBaseline.ime = imeSnapshot()
         behaviorBaseline.log = logSnapshot()
+        behaviorBaseline.signflow = signflowSnapshot()
         behaviorLeaveAlert.resolution = false
         behaviorLeaveAlert.ime = false
         behaviorLeaveAlert.log = false
+        behaviorLeaveAlert.signflow = false
         behaviorAutoError.resolution = ''
         behaviorAutoError.ime = ''
         behaviorAutoError.log = ''
+        behaviorAutoError.signflow = ''
         Object.keys(behaviorAutoSaveTimers).forEach(key => {
           if (behaviorAutoSaveTimers[key]) {
             clearTimeout(behaviorAutoSaveTimers[key])
@@ -915,6 +1779,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await loadCatalog()
           await loadLogSummary()
           await loadActivity()
+          await loadSignflow()
           return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
@@ -1037,11 +1902,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const imeDirty = computed(() => imeSnapshot() !== behaviorBaseline.ime)
       const logDirty = computed(() => logSnapshot() !== behaviorBaseline.log)
       const activityDirty = computed(() => activitySnapshot() !== behaviorBaseline.activity)
+      const signflowDirty = computed(() => signflowSnapshot() !== behaviorBaseline.signflow)
       const behaviorDirty = {
         resolution: resolutionDirty,
         ime: imeDirty,
         log: logDirty,
         activity: activityDirty,
+        signflow: signflowDirty,
       }
       const anyDirty = computed(
         () =>
@@ -1049,7 +1916,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           resolutionDirty.value ||
           imeDirty.value ||
           logDirty.value ||
-          activityDirty.value
+          activityDirty.value ||
+          signflowDirty.value
       )
 
       function triggerShake() {
@@ -1124,7 +1992,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ? saveInputMethod
               : key === 'activity'
                 ? saveActivity
-                : saveLogSummary
+                : key === 'signflow'
+                  ? saveSignflow
+                  : saveLogSummary
         // 串行写入配置，避免分辨率 / 输入法 / 日志汇总几乎同时保存时互相覆盖宿主配置。
         const promise = behaviorSaveChain.then(runner, runner)
         behaviorSaveChain = promise.catch(() => false)
@@ -1145,7 +2015,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
         // 同步把所有待保存项排入 behaviorSaveChain（宿主写入仍保持串行），
         // 避免卸载 / 关闭页面时只来得及发起第一张卡片的保存。
-        const keys = ['resolution', 'ime', 'log', 'activity'].filter(
+        const keys = ['resolution', 'ime', 'log', 'activity', 'signflow'].filter(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
         if (!keys.length) return true
@@ -1221,8 +2091,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function showUnsavedWarning(autoOnly = false) {
-        // 只有自动登录卡片是手动保存；下面三张卡片尽量先自动保存，仅在规则不完整 / 保存失败时弹窗。
-        const dirtyBehaviorKeys = ['resolution', 'ime', 'log', 'activity'].filter(
+        // 只有自动登录卡片是手动保存；下面几张卡片尽量先自动保存，仅在规则不完整 / 保存失败时弹窗。
+        const dirtyBehaviorKeys = ['resolution', 'ime', 'log', 'activity', 'signflow'].filter(
           key => behaviorDirty[key].value
         )
         if (dirty.value) expanded.value = true
@@ -1269,7 +2139,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let unregisterBeforeLeave = null
 
       function behaviorNeedsFlush() {
-        return ['resolution', 'ime', 'log', 'activity'].some(
+        return ['resolution', 'ime', 'log', 'activity', 'signflow'].some(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
       }
@@ -1379,9 +2249,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behaviorSaving.resolution ||
             behaviorSaving.ime ||
             behaviorSaving.log ||
-            behaviorSaving.activity
+            behaviorSaving.activity ||
+            behaviorSaving.signflow
           ) return
-          if (resolutionDirty.value || imeDirty.value || logDirty.value || activityDirty.value) return
+          if (resolutionDirty.value || imeDirty.value || logDirty.value || activityDirty.value || signflowDirty.value) return
           applyBehavior()
         }
       )
@@ -1390,6 +2261,30 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       watch(imeSnapshot, () => handleBehaviorSnapshotChange('ime'))
       watch(logSnapshot, () => handleBehaviorSnapshotChange('log'))
       watch(activitySnapshot, () => handleBehaviorSnapshotChange('activity'))
+      watch(signflowSnapshot, () => handleBehaviorSnapshotChange('signflow'))
+
+      // 签到卡片展开时每 8 秒静默刷新一次账本快照，便于观察后台执行进度。
+      let signflowPollTimer = null
+      function startSignflowPolling() {
+        if (signflowPollTimer) return
+        signflowPollTimer = window.setInterval(() => {
+          if (behaviorExpanded.signflow && signflow.loaded && !signflow.loading) {
+            void loadSignflow(true, true)
+          }
+        }, 8000)
+      }
+      function stopSignflowPolling() {
+        if (signflowPollTimer) {
+          window.clearInterval(signflowPollTimer)
+          signflowPollTimer = null
+        }
+      }
+      watch(
+        () => behaviorExpanded.signflow,
+        expanded => {
+          if (expanded && signflow.loaded && !signflow.loading) void loadSignflow(true, true)
+        }
+      )
 
       // 帮助气泡挂载在 body 下，页面滚动（含插件设置页内部滚动容器）时不会跟着问号移动；
       // 滚动时直接收起当前打开的气泡，避免错位漂移。
@@ -1401,6 +2296,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         document.addEventListener('click', onDocumentClick, true)
         document.addEventListener('scroll', onDocumentScroll, true)
         window.addEventListener('beforeunload', onWindowBeforeUnload)
+        window.addEventListener('message', onSignflowCaptchaMessage)
         if (typeof panel.registerBeforeLeave === 'function') {
           unregisterBeforeLeave = panel.registerBeforeLeave(handleBeforeLeave)
         }
@@ -1412,12 +2308,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         applyBehavior()
         void load()
+        startSignflowPolling()
       })
       onBeforeUnmount(() => {
+        stopSignflowPolling()
         cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
         document.removeEventListener('scroll', onDocumentScroll, true)
         window.removeEventListener('beforeunload', onWindowBeforeUnload)
+        window.removeEventListener('message', onSignflowCaptchaMessage)
         if (typeof unregisterBeforeLeave === 'function') {
           unregisterBeforeLeave()
           unregisterBeforeLeave = null
@@ -1901,8 +2800,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
+        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
+          switchRow(
+            'settings.resolution.restore',
+            'settings.resolution.restoreDesc',
+            behavior.resolution.restore,
+            value => {
+              behavior.resolution.restore = value
+            }
+          ),
+        ])
+
         return [
           statusBanner,
+          settingsPanel,
           h('div', { class: 'bettermas-form-panel bettermas-rule-panel' }, [
             h('div', { class: 'bettermas-rule-head' }, [
               h('span', {}, t('settings.resolution.script')),
@@ -1967,14 +2878,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ),
             ]),
             ruleErrorAlert,
-            switchRow(
-              'settings.resolution.restore',
-              'settings.resolution.restoreDesc',
-              behavior.resolution.restore,
-              value => {
-                behavior.resolution.restore = value
-              }
-            ),
           ]),
           runtimeNote(),
           h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
@@ -2382,9 +3285,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
         return [
           statusBanner,
+          settingsPanel,
           materialsPanel,
           sourcesPanel,
-          settingsPanel,
           runtimeNote(),
           actionBar,
         ]
@@ -2523,124 +3426,88 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   { class: 'bettermas-activity-game-picker-empty' },
                   t('settings.activity.gamesNone')
                 ),
-            h(
-              'span',
-              { class: 'bettermas-activity-game-picker-count' },
-              t('settings.activity.gamesSelected', {
-                count: activity.games.length,
-                total: activity.gameOptions.length,
-              })
-            ),
-            h(
-              antd.Button,
-              {
-                size: 'small',
-                type: 'default',
-                class: 'bettermas-activity-game-picker-toggle',
-                disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
-                icon: h(icons.DownOutlined),
-                onClick: () => {
-                  activityView.gamesExpanded = true
-                },
-              },
-              { default: () => t('settings.activity.gamesChoose') }
-            ),
           ]
         )
-        const gamePickerExpanded = [
-          h('div', { class: 'bettermas-activity-game-picker-head' }, [
-            h(
-              'span',
-              { class: 'bettermas-activity-game-picker-count' },
-              t('settings.activity.gamesSelected', {
-                count: activity.games.length,
-                total: activity.gameOptions.length,
-              })
-            ),
-            h('div', { class: 'bettermas-activity-game-picker-actions' }, [
+        const gamePickerExpanded = h(
+          'div',
+          { class: 'bettermas-activity-game-picker-expanded' },
+          [
+            h('div', { class: 'bettermas-activity-game-picker-expanded-inner' }, [
+              h('div', { class: 'bettermas-activity-game-picker-head' }, [
+                h('div', { class: 'bettermas-activity-game-picker-actions' }, [
+                  h(
+                    antd.Button,
+                    {
+                      size: 'small',
+                      type: 'link',
+                      disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
+                      onClick: () => {
+                        activity.games = activity.gameOptions.map(option => String(option.value))
+                      },
+                    },
+                    { default: () => t('settings.activity.selectAll') }
+                  ),
+                  h(
+                    antd.Button,
+                    {
+                      size: 'small',
+                      type: 'link',
+                      disabled: activity.loading || activity.syncing || !activity.games.length,
+                      onClick: () => {
+                        activity.games = []
+                      },
+                    },
+                    { default: () => t('settings.activity.clearAll') }
+                  ),
+                ]),
+              ]),
               h(
-                antd.Button,
-                {
-                  size: 'small',
-                  type: 'link',
-                  disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
-                  onClick: () => {
-                    activity.games = activity.gameOptions.map(option => String(option.value))
-                  },
-                },
-                { default: () => t('settings.activity.selectAll') }
-              ),
-              h(
-                antd.Button,
-                {
-                  size: 'small',
-                  type: 'link',
-                  disabled: activity.loading || activity.syncing || !activity.games.length,
-                  onClick: () => {
-                    activity.games = []
-                  },
-                },
-                { default: () => t('settings.activity.clearAll') }
-              ),
-              h(
-                antd.Button,
-                {
-                  size: 'small',
-                  type: 'link',
-                  class: 'bettermas-activity-game-picker-collapse',
-                  onClick: () => {
-                    activityView.gamesExpanded = false
-                  },
-                },
-                { default: () => t('settings.collapse') }
+                'div',
+                { class: 'bettermas-activity-game-grid' },
+                activity.gameOptions.map(option => {
+                  const value = String(option?.value || '')
+                  const label = String(option?.label || value)
+                  const selected = activity.games.includes(value)
+                  const iconUrl = calGameIconUrl(calGameKey(value))
+                  return h(
+                    'button',
+                    {
+                      type: 'button',
+                      key: value,
+                      class: [
+                        'bettermas-activity-game-chip',
+                        selected ? 'is-selected' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' '),
+                      'aria-pressed': selected ? 'true' : 'false',
+                      title: label,
+                      disabled: activity.loading || activity.syncing,
+                      onClick: () => toggleGame(value),
+                    },
+                    [
+                      iconUrl
+                        ? h('img', {
+                            class: 'bettermas-activity-game-chip-icon',
+                            src: iconUrl,
+                            alt: '',
+                            loading: 'lazy',
+                            draggable: false,
+                          })
+                        : null,
+                      h('span', { class: 'bettermas-activity-game-chip-name' }, label),
+                      h(
+                        'span',
+                        { class: 'bettermas-activity-game-chip-check', 'aria-hidden': 'true' },
+                        selected ? '✓' : ''
+                      ),
+                    ]
+                  )
+                })
               ),
             ]),
-          ]),
-          h(
-            'div',
-            { class: 'bettermas-activity-game-grid' },
-            activity.gameOptions.map(option => {
-              const value = String(option?.value || '')
-              const label = String(option?.label || value)
-              const selected = activity.games.includes(value)
-              const iconUrl = calGameIconUrl(calGameKey(value))
-              return h(
-                'button',
-                {
-                  type: 'button',
-                  key: value,
-                  class: [
-                    'bettermas-activity-game-chip',
-                    selected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' '),
-                  'aria-pressed': selected ? 'true' : 'false',
-                  title: label,
-                  disabled: activity.loading || activity.syncing,
-                  onClick: () => toggleGame(value),
-                },
-                [
-                  iconUrl
-                    ? h('img', {
-                        class: 'bettermas-activity-game-chip-icon',
-                        src: iconUrl,
-                        alt: '',
-                        loading: 'lazy',
-                        draggable: false,
-                      })
-                    : null,
-                  h('span', { class: 'bettermas-activity-game-chip-name' }, label),
-                  h(
-                    'span',
-                    { class: 'bettermas-activity-game-chip-check', 'aria-hidden': 'true' },
-                    selected ? '✓' : ''
-                  ),
-                ]
-              )
-            })
-          ),
-        ]
+          ]
+        )
         const gamePicker = h(
           'div',
           {
@@ -2651,8 +3518,134 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             role: 'group',
             'aria-label': t('settings.activity.games'),
           },
-          gamesExpanded ? gamePickerExpanded : gamePickerCompact
+          [
+            gamePickerCompact,
+            h(
+              Transition,
+              {
+                css: false,
+                onEnter: onExpandEnter,
+                onAfterEnter: onExpandAfterEnter,
+                onLeave: onExpandLeave,
+                onAfterLeave: onExpandAfterLeave,
+              },
+              {
+                default: () => (gamesExpanded ? gamePickerExpanded : null),
+              }
+            ),
+          ]
         )
+        const gamePickerToggle = h(
+          antd.Button,
+          {
+            size: 'small',
+            type: 'default',
+            class: 'bettermas-activity-game-picker-toggle',
+            disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
+            icon: h(gamesExpanded ? icons.UpOutlined : icons.DownOutlined),
+            onClick: () => {
+              activityView.gamesExpanded = !gamesExpanded
+            },
+          },
+          {
+            default: () =>
+              gamesExpanded ? t('settings.collapse') : t('settings.activity.gamesChoose'),
+          }
+        )
+
+        const statusBanner = h('div', { class: 'bettermas-status-banner bettermas-activity-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(ui.StatusChip, { tone: syncTone }, { default: () => syncChipText }),
+            h(
+              antd.Tag,
+              {
+                color: 'blue',
+                bordered: false,
+                class: 'bettermas-account-tag',
+                title: syncDetail,
+              },
+              {
+                default: () => [
+                  h(icons.CalendarOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h(
+                    'span',
+                    {},
+                    t('settings.activity.statusTag', {
+                      total: Number(summary.total) || 0,
+                      ongoing: Number(summary.ongoing) || 0,
+                      ending: Number(summary.ending) || 0,
+                    })
+                  ),
+                ],
+              }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Tag,
+              {
+                color: !hasSync ? 'default' : sync.ok ? 'green' : 'orange',
+                bordered: false,
+                class: 'bettermas-account-tag',
+                title: syncDetail,
+              },
+              {
+                default: () => [
+                  h(icons.ClockCircleOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h(
+                    'span',
+                    {},
+                    hasSync
+                      ? `${t('settings.activity.lastSyncAt', {
+                          time: formatActivityShort(sync.lastAt),
+                        })}${
+                          activity.syncCached
+                            ? ` · ${t('settings.activity.syncCachedTag', {
+                                minutes: activity.syncCooldownMinutes || 30,
+                              })}`
+                            : ''
+                        }`
+                      : t('settings.activity.neverSynced')
+                  ),
+                ],
+              }
+            ),
+            h(
+              antd.Button,
+              {
+                size: 'small',
+                type: 'default',
+                class: 'bettermas-activity-sync-button',
+                loading: activity.syncing,
+                disabled: !activity.games.length || activity.notifying,
+                icon: h(icons.ReloadOutlined),
+                onClick: () => void syncActivity(false, true),
+              },
+              {
+                default: () =>
+                  activity.syncing ? t('settings.activity.syncing') : t('settings.activity.syncNow'),
+              }
+            ),
+            h(
+              antd.Button,
+              {
+                size: 'small',
+                type: 'default',
+                class: 'bettermas-activity-notify-button',
+                loading: activity.notifying,
+                disabled: !activity.games.length || activity.syncing,
+                icon: h(icons.SendOutlined),
+                onClick: () => void notifyActivity(),
+              },
+              {
+                default: () =>
+                  activity.notifying
+                    ? t('settings.activity.notifying')
+                    : t('settings.activity.notifyNow'),
+              }
+            ),
+          ]),
+        ])
 
         const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
           switchRow(
@@ -2674,66 +3667,27 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behaviorSaving.activity || activity.syncing || !activity.enabled
           ),
           h('div', { class: 'bettermas-activity-setting-row bettermas-activity-setting-row--games' }, [
-            h('div', { class: 'bettermas-switch-text' }, [
-              h('span', { class: 'bettermas-switch-title' }, [
-                h('span', {}, t('settings.activity.games')),
-                inlineHelp('settings.activity.games', 'settings.activity.gamesDesc'),
+            h('div', { class: 'bettermas-activity-games-header' }, [
+              h('div', { class: 'bettermas-switch-text' }, [
+                h('span', { class: 'bettermas-switch-title' }, [
+                  h('span', {}, t('settings.activity.games')),
+                  inlineHelp('settings.activity.games', 'settings.activity.gamesDesc'),
+                ]),
+              ]),
+              h('div', { class: 'bettermas-activity-games-top-actions' }, [
+                h(
+                  'span',
+                  { class: 'bettermas-activity-game-picker-count' },
+                  t('settings.activity.gamesSelected', {
+                    count: activity.games.length,
+                    total: activity.gameOptions.length,
+                  })
+                ),
+                gamePickerToggle,
               ]),
             ]),
             h('div', { class: 'bettermas-activity-setting-control bettermas-activity-games-control' }, [
               gamePicker,
-            ]),
-          ]),
-          h('div', { class: 'bettermas-activity-setting-row' }, [
-            h('div', { class: 'bettermas-switch-text' }, [
-              h('span', { class: 'bettermas-switch-title' }, [
-                h('span', {}, t('settings.activity.status')),
-                inlineHelp('settings.activity.status', 'settings.activity.statusDesc'),
-              ]),
-              h('span', { class: 'bettermas-activity-status-line' }, [
-                h(ui.StatusChip, { tone: syncTone }, { default: () => syncChipText }),
-                h(
-                  'span',
-                  { class: 'bettermas-activity-status-message', title: syncDetail },
-                  syncDetail
-                ),
-              ]),
-            ]),
-            h('div', { class: 'bettermas-activity-setting-control' }, [
-              h('div', { class: 'bettermas-activity-status-actions' }, [
-                h(
-                  antd.Button,
-                  {
-                    size: 'small',
-                    type: 'default',
-                    loading: activity.syncing,
-                    disabled: !activity.games.length || activity.notifying,
-                    icon: h(icons.ReloadOutlined),
-                    onClick: () => void syncActivity(false, true),
-                  },
-                  {
-                    default: () =>
-                      activity.syncing ? t('settings.activity.syncing') : t('settings.activity.syncNow'),
-                  }
-                ),
-                h(
-                  antd.Button,
-                  {
-                    size: 'small',
-                    type: 'default',
-                    loading: activity.notifying,
-                    disabled: !activity.games.length || activity.syncing,
-                    icon: h(icons.SendOutlined),
-                    onClick: () => void notifyActivity(),
-                  },
-                  {
-                    default: () =>
-                      activity.notifying
-                        ? t('settings.activity.notifying')
-                        : t('settings.activity.notifyNow'),
-                  }
-                ),
-              ]),
             ]),
           ]),
         ])
@@ -3500,31 +4454,72 @@ if (visibleRows.length) {
         const metaEnding = filteredRows.filter(item => item.row.status === 'ending').length
         const metaUpcoming = filteredRows.filter(item => item.row.status === 'upcoming').length
 
+        const showCards = activityView.showCards !== false
+        const calendarBody = h('div', { class: 'bettermas-activity-overview-body' }, [
+          toolbar,
+          gameTabsRow,
+          nodesRibbon,
+          calendarCanvas ||
+            h('div', { class: 'bettermas-log-empty' }, t('settings.activity.ledgerEmpty')),
+        ])
         const calendarPanel = h(
           'div',
-          { class: 'bettermas-form-panel bettermas-log-panel bettermas-activity-calendar-panel' },
+          {
+            class: [
+              'bettermas-form-panel',
+              'bettermas-log-panel',
+              'bettermas-activity-calendar-panel',
+              showCards ? null : 'bettermas-activity-calendar-panel--collapsed',
+            ]
+              .filter(Boolean)
+              .join(' '),
+          },
           [
             h('div', { class: 'bettermas-activity-section-head' }, [
               h('div', { class: 'bettermas-log-section-title' }, [
                 h(icons.CalendarOutlined, { class: 'bettermas-log-section-icon' }),
                 h('span', {}, t('settings.activity.ledgerTitle')),
               ]),
-              h(
-                'span',
-                { class: 'bettermas-activity-section-meta' },
-                t('settings.activity.ledgerMeta', {
-                  total: filteredRows.length,
-                  ongoing: metaOngoing,
-                  ending: metaEnding,
-                  upcoming: metaUpcoming,
-                })
-              ),
+              h('div', { class: 'bettermas-activity-section-tools' }, [
+                h(
+                  'span',
+                  { class: 'bettermas-activity-section-meta' },
+                  t('settings.activity.ledgerMeta', {
+                    total: filteredRows.length,
+                    ongoing: metaOngoing,
+                    ending: metaEnding,
+                    upcoming: metaUpcoming,
+                  })
+                ),
+                h('div', { class: 'bettermas-activity-section-switch' }, [
+                  h(
+                    'span',
+                    { class: 'bettermas-activity-section-switch-label' },
+                    t('settings.activity.showCards')
+                  ),
+                  h(antd.Switch, {
+                    checked: showCards,
+                    'aria-label': t('settings.activity.showCards'),
+                    onChange: value => {
+                      activityView.showCards = Boolean(value)
+                    },
+                  }),
+                ]),
+              ]),
             ]),
-            toolbar,
-            gameTabsRow,
-            nodesRibbon,
-            calendarCanvas ||
-              h('div', { class: 'bettermas-log-empty' }, t('settings.activity.ledgerEmpty')),
+            h(
+              Transition,
+              {
+                css: false,
+                onEnter: onExpandEnter,
+                onAfterEnter: onExpandAfterEnter,
+                onLeave: onExpandLeave,
+                onAfterLeave: onExpandAfterLeave,
+              },
+              {
+                default: () => (showCards ? calendarBody : null),
+              }
+            ),
           ]
         )
 
@@ -3532,7 +4527,866 @@ if (visibleRows.length) {
           autoSaveStatus('activity'),
         ])
 
-        return [settingsPanel, calendarPanel, actionBar]
+        return [statusBanner, settingsPanel, calendarPanel, actionBar]
+      }
+
+      const renderSignflowBody = () => {
+        const data = signflow.data || {}
+        const summary = data.summary && typeof data.summary === 'object' ? data.summary : {}
+        const targets = Array.isArray(data.targets) ? data.targets : []
+        const accounts = Array.isArray(data.accounts) ? data.accounts : []
+        const providers = Array.isArray(data.providers) ? data.providers : []
+        const providerLabels =
+          data.providerLabels && typeof data.providerLabels === 'object' ? data.providerLabels : {}
+        const gameOptions = currentSignflowGameOptions()
+        const providerLabel = name => String(providerLabels[name] || name || '')
+        const SF_GAME_ICON_FILES = {
+          'miyoushe:hk4e_cn': 'game-ys.webp',
+          'miyoushe:hkrpg_cn': 'game-sr.webp',
+          'miyoushe:nap_cn': 'game-zzz.webp',
+          'miyoushe:bh2_cn': 'game-bh2.webp',
+          'miyoushe:bh3_cn': 'game-bh3.webp',
+          'miyoushe:nxx_cn': 'game-nxx.webp',
+          'miyoushe:hyg_cn': 'game-hyg.webp',
+          'skland:arknights': 'game-ak.webp',
+          'skland:endfield': 'game-end.webp',
+          'kuro:2': 'game-pgr.webp',
+          'kuro:3': 'game-ww.webp',
+          'taygedo:1256': 'game-tof.webp',
+          'taygedo:1289': 'game-nte.webp',
+          'taygedo:cloud': 'game-nte.webp',
+          'cloud_genshin:genshin': 'game-ys.webp',
+          'cloud_starrail:starrail': 'game-sr.webp',
+        }
+        const sfAssetUrl = file => {
+          if (!file) return ''
+          if (PLUGIN_SCRIPT_URL) {
+            try {
+              const scriptUrl = new URL(
+                PLUGIN_SCRIPT_URL,
+                typeof window !== 'undefined' ? window.location.href : undefined
+              )
+              const basePath = scriptUrl.pathname.slice(0, scriptUrl.pathname.lastIndexOf('/'))
+              return `${scriptUrl.origin}${basePath}/assets/${file}`
+            } catch {
+              // 回退到面板挂载信息。
+            }
+          }
+          const mount = panel.mount || {}
+          if (!mount.pluginName || !mount.revision) return ''
+          const origin =
+            typeof window !== 'undefined' &&
+            window.location &&
+            /^https?:$/.test(window.location.protocol)
+              ? window.location.origin
+              : 'http://127.0.0.1:36163'
+          return `${origin}/api/plugin/${encodeURIComponent(mount.pluginName)}/ui/${encodeURIComponent(
+            mount.revision
+          )}/assets/${file}`
+        }
+        const sfGameIcon = item => {
+          const file = SF_GAME_ICON_FILES[String(item?.key || '')] || ''
+          const url = sfAssetUrl(file)
+          if (url) {
+            return h('img', {
+              class: 'bettermas-sf-editor-game-icon',
+              src: url,
+              alt: '',
+              loading: 'lazy',
+              draggable: false,
+            })
+          }
+          return h(
+            'span',
+            { class: 'bettermas-sf-editor-game-icon bettermas-sf-editor-game-icon--text' },
+            String(item?.name || item?.key || '?').slice(0, 1)
+          )
+        }
+        const busy = Boolean(signflow.accepting) || behaviorSaving.signflow
+        const stateLabels = {}
+        SIGNFLOW_STATE_KEYS.forEach(key => {
+          stateLabels[key] = t(`settings.signflow.state.${key}`)
+        })
+        const stateTones = {
+          pending: 'neutral',
+          running: 'processing',
+          waiting: 'warning',
+          done: 'success',
+          failed: 'error',
+          blocked: 'error',
+        }
+        const resultLabels = {}
+        SIGNFLOW_RESULT_KEYS.forEach(key => {
+          resultLabels[key] = t(`settings.signflow.result.${key}`)
+        })
+        const resultTones = {
+          success: 'success',
+          already: 'success',
+          skipped: 'neutral',
+          failed: 'error',
+          risk: 'warning',
+        }
+        const waitLabels = {
+          login: t('settings.signflow.waitLogin'),
+          captcha: t('settings.signflow.waitCaptcha'),
+        }
+
+        // ── 配置区：触发开关 / 米游币 / 随通知附送 ──────────────────────────────
+        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
+          switchRow(
+            'settings.signflow.autoOnStartup',
+            'settings.signflow.autoOnStartupDesc',
+            Boolean(signflow.autoOnStartup),
+            value => {
+              signflow.autoOnStartup = value
+            },
+            behaviorSaving.signflow
+          ),
+          switchRow(
+            'settings.signflow.autoOnScriptRun',
+            'settings.signflow.autoOnScriptRunDesc',
+            Boolean(signflow.autoOnScriptRun),
+            value => {
+              signflow.autoOnScriptRun = value
+            },
+            behaviorSaving.signflow
+          ),
+          switchRow(
+            'settings.signflow.notify',
+            'settings.signflow.notifyDesc',
+            Boolean(signflow.notify),
+            value => {
+              signflow.notify = value
+            },
+            behaviorSaving.signflow
+          ),
+          switchRow(
+            'settings.signflow.miyousheCoin',
+            'settings.signflow.miyousheCoinDesc',
+            Boolean(signflow.miyousheCoin),
+            value => {
+              handleSignflowCoinToggle(Boolean(value))
+            },
+            behaviorSaving.signflow
+          ),
+        ])
+
+        // ── 状态总览区 ─────────────────────────────────────────────────────
+        const summaryChips = SIGNFLOW_STATE_KEYS.map(key =>
+          h('span', { class: 'bettermas-sf-summary-item', key }, [
+            h(
+              ui.StatusChip,
+              { tone: stateTones[key] || 'neutral' },
+              { default: () => `${stateLabels[key]} ${Number(summary[key] || 0)}` }
+            ),
+          ])
+        )
+        let nextDueText = t('settings.signflow.nextDueNone')
+        if (!signflow.enabled) {
+          nextDueText = t('settings.signflow.disabledHint')
+        } else if (data.nextDueIn !== null && data.nextDueIn !== undefined) {
+          const nextSeconds = Math.max(0, Math.round(Number(data.nextDueIn) || 0))
+          nextDueText =
+            nextSeconds <= 1
+              ? t('settings.signflow.nextDueNow')
+              : t('settings.signflow.nextDueIn', { text: formatSignflowDuration(nextSeconds) })
+        }
+        const providersText = providers.length
+          ? t('settings.signflow.providersValue', { names: providers.map(providerLabel).join(' · ') })
+          : t('settings.signflow.providersNone')
+
+        const actionButtons = h('div', { class: 'bettermas-sf-actions' }, [
+          h(
+            antd.Button,
+            {
+              size: 'small',
+              type: 'primary',
+              icon: h(icons.SendOutlined),
+              loading: signflow.accepting === 'all',
+              disabled: busy || !targets.length,
+              onClick: () => void runSignflow(),
+            },
+            { default: () => t('settings.signflow.runAll') }
+          ),
+          h(
+            antd.Button,
+            {
+              size: 'small',
+              icon: h(icons.ReloadOutlined),
+              loading: signflow.loading,
+              disabled: Boolean(signflow.accepting),
+              onClick: () => void refreshSignflow(),
+            },
+            { default: () => t('settings.signflow.refresh') }
+          ),
+        ])
+
+
+        // ── 账号库 ─────────────────────────────────────────────────────────
+        const renderTokenTag = (account, item, switches) => {
+          const tokens = account.tokens && typeof account.tokens === 'object' ? account.tokens : {}
+          if (!tokens[item.field]) return null
+          const communityGames = gameOptions
+            .filter(game => {
+              const provider = String(game.provider || String(game.key || '').split(':')[0] || '')
+              return (SIGNFLOW_PROVIDER_CREDENTIAL[provider] || provider) === item.platform
+            })
+            .filter(game => switches[String(game.key || '')] !== false)
+            .map(game => String(game.name || ''))
+            .filter(Boolean)
+          return h(
+            antd.Tooltip,
+            {
+              key: item.field,
+              title: h(
+                'div',
+                { class: 'bettermas-help-tooltip-content' },
+                communityGames.length
+                  ? t('settings.signflow.gamesSummary', { names: communityGames.join('、') })
+                  : t('settings.signflow.gamesNone')
+              ),
+              placement: 'top',
+              trigger: ['hover', 'focus'],
+              overlayClassName: 'bettermas-help-tooltip',
+            },
+            {
+              default: () =>
+                h('span', { class: 'bettermas-sf-token bettermas-sf-token--set', tabindex: 0 }, [
+                  h('span', { class: 'bettermas-sf-token-label' }, t(item.labelKey)),
+                ]),
+            }
+          )
+        }
+
+        const renderAccount = account => {
+          const uid = String(account.uid || '')
+          const accountBusy = signflow.accepting === `account:${uid}`
+          const displayName = String(account.name || uid)
+          const switches =
+            account.gameSwitches && typeof account.gameSwitches === 'object'
+              ? account.gameSwitches
+              : {}
+          const tokens = account.tokens && typeof account.tokens === 'object' ? account.tokens : {}
+          const configuredFields = SIGNFLOW_TOKEN_FIELDS.filter(item => Boolean(tokens[item.field]))
+          const coinBlockedText = account.coinBlockedOn
+            ? t('settings.signflow.coinBlocked', { date: String(account.coinBlockedOn) })
+            : ''
+          return h('div', { class: 'bettermas-sf-account', key: uid }, [
+            h('div', { class: 'bettermas-sf-account-main' }, [
+              h('div', { class: 'bettermas-sf-account-title' }, [
+                h(icons.UserOutlined, { class: 'bettermas-sf-account-icon' }),
+                h('div', { class: 'bettermas-sf-account-text' }, [
+                  h('span', { class: 'bettermas-sf-account-name' }, displayName),
+                ]),
+              ]),
+              configuredFields.length
+                ? h(
+                    'div',
+                    { class: 'bettermas-sf-tokens' },
+                    configuredFields.map(item => renderTokenTag(account, item, switches))
+                  )
+                : null,
+              account.coinBlockedOn
+                ? h('div', { class: 'bettermas-sf-account-warning' }, [
+                    h('span', {}, coinBlockedText),
+                    h(
+                      antd.Button,
+                      {
+                        size: 'small',
+                        disabled: busy || accountBusy,
+                        onClick: () => void clearSignflowCoinBlocked(account),
+                      },
+                      { default: () => t('settings.signflow.coinBlockedClear') }
+                    ),
+                  ])
+                : null,
+            ]),
+            h('div', { class: 'bettermas-sf-account-actions' }, [
+              h(antd.Switch, {
+                size: 'small',
+                checked: account.enabled !== false,
+                disabled: busy,
+                'aria-label': `${t('settings.signflow.enabled')}: ${displayName}`,
+                onChange: value => void toggleSignflowAccount(account, value),
+              }),
+              h(
+                antd.Button,
+                {
+                  size: 'small',
+                  disabled: busy,
+                  onClick: () => void openSignflowEditor(account),
+                },
+                { default: () => t('settings.signflow.edit') }
+              ),
+              h(
+                antd.Popconfirm,
+                {
+                  title: t('settings.signflow.deleteConfirm'),
+                  okText: t('settings.signflow.deleteOk'),
+                  cancelText: t('settings.signflow.deleteCancel'),
+                  okType: 'danger',
+                  placement: 'topRight',
+                  onConfirm: () => void deleteSignflowAccount(account),
+                },
+                {
+                  default: () =>
+                    h(
+                      antd.Button,
+                      {
+                        size: 'small',
+                        danger: true,
+                        loading: accountBusy,
+                        disabled: busy,
+                      },
+                      { default: () => t('settings.signflow.delete') }
+                    ),
+                }
+              ),
+            ]),
+          ])
+        }
+
+        const editor = signflow.editor
+        const editorInput = (value, placeholder, onUpdate) =>
+          h(antd.Input, {
+            value,
+            placeholder,
+            disabled: signflow.editorSaving,
+            spellcheck: false,
+            'onUpdate:value': onUpdate,
+          })
+        const editorTitle = editor
+          ? h('span', { class: 'bettermas-sf-editor-title' }, [
+              editor.mode === 'edit'
+                ? t('settings.signflow.editAccount')
+                : t('settings.signflow.addAccount'),
+            ])
+          : t('settings.signflow.addAccount')
+        const editorModal = h(
+          antd.Modal,
+          {
+            open: Boolean(editor),
+            title: editorTitle,
+            footer: null,
+            width: 600,
+            centered: true,
+            destroyOnClose: true,
+            className: 'bettermas-sf-editor-modal',
+            rootClassName: 'bettermas-sf-editor-modal',
+            maskClosable: false,
+            keyboard: false,
+            onCancel: () => closeSignflowEditor(),
+          },
+          {
+            default: () => {
+              if (!editor) return null
+              const credentialPlatforms = new Set(
+                SIGNFLOW_TOKEN_FIELDS.filter(
+                  item =>
+                    Boolean(String(editor.tokens?.[item.field] || '').trim()) ||
+                    Boolean(editor.existingTokens?.[item.field])
+                ).map(item => item.platform)
+              )
+              const gameAvailable = item => {
+                const provider = String(
+                  item?.provider || String(item?.key || '').split(':')[0] || ''
+                )
+                const credentialPlatform = SIGNFLOW_PROVIDER_CREDENTIAL[provider] || provider
+                return credentialPlatforms.has(credentialPlatform)
+              }
+              return h('div', { class: 'bettermas-sf-editor' }, [
+                h('div', { class: 'bettermas-sf-editor-section' }, [
+                  h('div', { class: 'bettermas-field' }, [
+                    label('settings.signflow.name', 'settings.signflow.name', 'settings.signflow.nameDesc'),
+                    h('div', { class: 'bettermas-field-control' }, editorInput(
+                      editor.name,
+                      t('settings.signflow.namePlaceholder'),
+                      value => {
+                        editor.name = value
+                      }
+                    )),
+                  ]),
+                ]),
+                h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-tokens' }, [
+                  h('div', { class: 'bettermas-sf-editor-section-head' }, [
+                    h('span', { class: 'bettermas-sf-editor-section-title' }, [
+                      t('settings.signflow.credentialsTitle'),
+                      inlineHelp(
+                        'settings.signflow.credentialsTitle',
+                        editor.mode === 'edit'
+                          ? 'settings.signflow.tokensKeepHint'
+                          : 'settings.signflow.tokensDesc'
+                      ),
+                    ]),
+                  ]),
+                  h(
+                    'div',
+                    { class: 'bettermas-sf-editor-token-list' },
+                    SIGNFLOW_TOKEN_FIELDS.map(item => {
+                      const loginMode = signflow.loginModes[item.platform] || 'qr'
+                      const useSms = Boolean(item.smsPlatform) && (loginMode === 'sms' || !item.qrPlatform)
+                      const switchable = Boolean(item.qrPlatform && item.smsPlatform)
+                      let loginControl = h('span', { class: 'bettermas-sf-editor-token-qr-slot' })
+                      if (item.qrPlatform || item.smsPlatform) {
+                        const loginButton = h(
+                          antd.Button,
+                          {
+                            class: 'bettermas-sf-editor-token-qr',
+                            icon: h(
+                              useSms ? icons.SafetyCertificateOutlined : icons.QrcodeOutlined
+                            ),
+                            disabled: signflow.editorSaving,
+                            onClick: () => {
+                              if (useSms) openSignflowSms(item.smsPlatform)
+                              else void startSignflowQr(item.qrPlatform)
+                            },
+                          },
+                          {
+                            default: () =>
+                              t(useSms ? 'settings.signflow.smsLogin' : 'settings.signflow.qrLogin'),
+                          }
+                        )
+                        if (switchable) {
+                          const switchTitle = t(
+                            useSms ? 'settings.signflow.switchToQr' : 'settings.signflow.switchToSms'
+                          )
+                          loginControl = h('div', { class: 'bettermas-sf-editor-token-login' }, [
+                            loginButton,
+                            h('button', {
+                              type: 'button',
+                              class: 'bettermas-sf-editor-token-switch',
+                              title: switchTitle,
+                              'aria-label': switchTitle,
+                              disabled: signflow.editorSaving,
+                              onClick: event => {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                signflow.loginModes[item.platform] = useSms ? 'qr' : 'sms'
+                              },
+                            }),
+                          ])
+                        } else {
+                          loginControl = loginButton
+                        }
+                      }
+                      return h('div', { class: 'bettermas-sf-editor-token', key: item.field }, [
+                        h('span', { class: 'bettermas-sf-editor-token-label' }, t(item.labelKey)),
+                        h(antd.Input.Password, {
+                          value: editor.tokens[item.field] || '',
+                          placeholder:
+                            editor.mode === 'edit'
+                              ? t('settings.signflow.tokenPlaceholderKeep')
+                              : t('settings.signflow.tokenPlaceholderNew'),
+                          disabled: signflow.editorSaving,
+                          autocomplete: 'new-password',
+                          spellcheck: false,
+                          'onUpdate:value': value => {
+                            editor.tokens[item.field] = value
+                          },
+                        }),
+                        loginControl,
+                      ])
+                    })
+                  ),
+                ]),
+                gameOptions.length
+                  ? h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-games' }, [
+                      h('div', { class: 'bettermas-sf-editor-section-head' }, [
+                        h('span', { class: 'bettermas-sf-editor-section-title' }, [
+                          t('settings.signflow.gamesTitle'),
+                          inlineHelp('settings.signflow.gamesTitle', 'settings.signflow.gamesDesc'),
+                        ]),
+                      ]),
+                      h(
+                        'div',
+                        { class: 'bettermas-sf-editor-games-grid' },
+                        gameOptions.map(item => {
+                          const available = gameAvailable(item)
+                          return h(
+                            antd.Checkbox,
+                            {
+                              key: item.key,
+                              class: [
+                                'bettermas-sf-editor-game-option',
+                                available ? '' : 'bettermas-sf-editor-game-option--disabled',
+                              ]
+                                .filter(Boolean)
+                                .join(' '),
+                              checked: available && editor.gameSwitches?.[item.key] === true,
+                              disabled: signflow.editorSaving || !available,
+                              onChange: event => {
+                                if (!editor.gameSwitches) editor.gameSwitches = {}
+                                editor.gameSwitches[item.key] = Boolean(event?.target?.checked)
+                              },
+                            },
+                            {
+                              default: () =>
+                                h('span', { class: 'bettermas-sf-editor-game' }, [
+                                  sfGameIcon(item),
+                                  h(
+                                    'span',
+                                    { class: 'bettermas-sf-editor-game-name' },
+                                    String(item.name || item.key)
+                                  ),
+                                ]),
+                            }
+                          )
+                        })
+                      ),
+                    ])
+                  : null,
+                signflow.editorError
+                  ? h('div', { class: 'bettermas-sf-editor-error' }, signflow.editorError)
+                  : null,
+                h('div', { class: 'bettermas-sf-editor-actions' }, [
+                  h(
+                    antd.Button,
+                    {
+                      disabled: signflow.editorSaving,
+                      onClick: closeSignflowEditor,
+                    },
+                    { default: () => t('settings.signflow.cancel') }
+                  ),
+                  h(
+                    antd.Button,
+                    {
+                      type: 'primary',
+                      icon: h(icons.SaveOutlined),
+                      loading: signflow.editorSaving,
+                      onClick: () => void saveSignflowAccount(),
+                    },
+                    { default: () => t('settings.signflow.saveAccount') }
+                  ),
+                ]),
+              ])
+            },
+          }
+        )
+
+        const qrState = signflow.qr
+        const qrStatusText = (() => {
+          switch (qrState.status) {
+            case 'Loading':
+            case 'Waiting':
+            case 'Init':
+            case 'Created':
+              return t('settings.signflow.qrWaiting')
+            case 'Scanned':
+              return t('settings.signflow.qrScanned')
+            case 'Expired':
+              return t('settings.signflow.qrExpired')
+            case 'Canceled':
+              return t('settings.signflow.qrCanceled')
+            case 'Error':
+              return qrState.message || t('settings.signflow.qrFailed')
+            default:
+              return t('settings.signflow.qrScanHint')
+          }
+        })()
+        const qrModal = h(
+          antd.Modal,
+          {
+            open: Boolean(qrState.open),
+            title: t('settings.signflow.qrTitle'),
+            footer: null,
+            width: 360,
+            destroyOnClose: true,
+            onCancel: () => void closeSignflowQr(true),
+          },
+          {
+            default: () =>
+              h('div', { class: 'bettermas-sf-qr', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', padding: '8px 0' } }, [
+                qrState.label
+                  ? h('div', { class: 'bettermas-sf-qr-platform', style: { fontSize: '13px', color: 'var(--ant-color-text-secondary, #666)' } }, qrState.label)
+                  : null,
+                qrState.qrUrl
+                  ? h('div', { class: 'bettermas-sf-qr-code' }, [
+                      h(antd.QRCode, { value: qrState.qrUrl, size: 200, bordered: false }),
+                    ])
+                  : h('div', { class: 'bettermas-sf-qr-loading', style: { minHeight: '200px', display: 'flex', alignItems: 'center', justifyContent: 'center' } }, [
+                      qrState.status === 'Error' ? null : h(antd.Spin),
+                    ]),
+                h('div', { class: 'bettermas-sf-qr-status', style: { fontSize: '13px', textAlign: 'center', lineHeight: '20px' } }, qrStatusText),
+                qrState.status === 'Waiting' || qrState.status === 'Scanned'
+                  ? h('div', { class: 'bettermas-sf-qr-hint', style: { fontSize: '12px', color: 'var(--ant-color-text-tertiary, #999)', textAlign: 'center', lineHeight: '18px' } }, t('settings.signflow.qrScanHint'))
+                  : null,
+                ['Expired', 'Canceled', 'Error'].includes(qrState.status)
+                  ? h(
+                      antd.Button,
+                      {
+                        size: 'small',
+                        type: 'primary',
+                        onClick: () => void startSignflowQr(qrState.platform),
+                      },
+                      { default: () => t('settings.signflow.qrRegenerate') }
+                    )
+                  : null,
+              ]),
+          }
+        )
+
+        const smsState = signflow.sms
+        const smsPhoneValid = /^1[3-9]\d{9}$/.test(String(smsState.phone || '').trim())
+        const smsSendLabel = smsState.sending
+          ? t('settings.signflow.smsSending')
+          : smsState.cooldown > 0
+            ? t('settings.signflow.smsCooldown', { seconds: smsState.cooldown })
+            : smsState.sent
+              ? t('settings.signflow.smsResend')
+              : t('settings.signflow.smsSend')
+        const smsModal = h(
+          antd.Modal,
+          {
+            open: Boolean(smsState.open),
+            title: smsState.label
+              ? `${t('settings.signflow.smsTitle')} · ${smsState.label}`
+              : t('settings.signflow.smsTitle'),
+            footer: null,
+            width: 420,
+            centered: true,
+            destroyOnClose: true,
+            className: 'bettermas-sf-sms-modal',
+            rootClassName: 'bettermas-sf-sms-modal',
+            maskClosable: !smsState.sending && !smsState.loggingIn,
+            onCancel: () => void closeSignflowSms(true),
+          },
+          {
+            default: () =>
+              h('div', { class: 'bettermas-sf-sms' }, [
+                h('div', { class: 'bettermas-sf-sms-hint' }, t('settings.signflow.smsHint')),
+                h('div', { class: 'bettermas-sf-sms-field' }, [
+                  h('span', { class: 'bettermas-sf-sms-label' }, t('settings.signflow.smsPhone')),
+                  h(antd.Input, {
+                    value: smsState.phone,
+                    placeholder: t('settings.signflow.smsPhonePlaceholder'),
+                    inputmode: 'tel',
+                    autocomplete: 'off',
+                    maxlength: 11,
+                    disabled: Boolean(smsState.loginId) || smsState.sending || smsState.loggingIn,
+                    'onUpdate:value': value => {
+                      smsState.phone = String(value || '').replace(/\D/g, '').slice(0, 11)
+                    },
+                  }),
+                ]),
+                h('div', { class: 'bettermas-sf-sms-field' }, [
+                  h('span', { class: 'bettermas-sf-sms-label' }, t('settings.signflow.smsCode')),
+                  h('div', { class: 'bettermas-sf-sms-code-row' }, [
+                    h(antd.Input, {
+                      value: smsState.code,
+                      placeholder: t('settings.signflow.smsCodePlaceholder'),
+                      inputmode: 'numeric',
+                      autocomplete: 'one-time-code',
+                      maxlength: 8,
+                      disabled: !smsState.sent || smsState.sending || smsState.loggingIn,
+                      'onUpdate:value': value => {
+                        smsState.code = String(value || '').replace(/\D/g, '').slice(0, 8)
+                      },
+                    }),
+                    h(
+                      antd.Button,
+                      {
+                        class: 'bettermas-sf-sms-send',
+                        loading: smsState.sending,
+                        disabled:
+                          smsState.loggingIn ||
+                          smsState.cooldown > 0 ||
+                          (!smsState.loginId && !smsPhoneValid),
+                        onClick: () => void requestSignflowSmsCode(),
+                      },
+                      { default: () => smsSendLabel }
+                    ),
+                  ]),
+                ]),
+                smsState.message
+                  ? h(
+                      'div',
+                      {
+                        class: [
+                          'bettermas-sf-sms-message',
+                          smsState.status === 'ok' ? 'bettermas-sf-sms-message--ok' : 'bettermas-sf-sms-message--error',
+                        ].join(' '),
+                      },
+                      smsState.message
+                    )
+                  : null,
+                h('div', { class: 'bettermas-sf-sms-actions' }, [
+                  h(
+                    antd.Button,
+                    {
+                      disabled: smsState.loggingIn,
+                      onClick: () => void closeSignflowSms(true),
+                    },
+                    { default: () => t('settings.signflow.cancel') }
+                  ),
+                  h(
+                    antd.Button,
+                    {
+                      type: 'primary',
+                      loading: smsState.loggingIn,
+                      disabled: smsState.sending || !smsState.sent,
+                      onClick: () => void submitSignflowSmsLogin(),
+                    },
+                    { default: () => t('settings.signflow.smsSubmit') }
+                  ),
+                ]),
+              ]),
+          }
+        )
+
+        const captchaScriptUrl = pluginStaticAssetUrl('geetest.js')
+        const captchaConfig = JSON.stringify({
+          nonce: smsState.captchaNonce,
+          mode: smsState.captchaMode || 'geetest4',
+          captchaId: smsState.captchaId || smsState.captchaGt || '',
+          gt: smsState.captchaGt || smsState.captchaId || '',
+          challenge: smsState.captchaChallenge || '',
+          riskType: smsState.captchaRiskType || '',
+          userInfo: smsState.captchaSessionId
+            ? JSON.stringify({ session_id: smsState.captchaSessionId })
+            : '',
+          newCaptcha: smsState.captchaNewCaptcha !== false,
+        }).replace(/</g, '\\u003c')
+        const captchaDoc =
+          captchaScriptUrl && smsState.captchaNonce
+            ? [
+                '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">',
+                '<style>html,body{margin:0;padding:0;background:#fff;color:#555;font:14px/1.5 system-ui,-apple-system,"Microsoft YaHei",sans-serif}#status{margin:0 0 10px;text-align:center;min-height:21px}#captcha{min-height:320px}</style>',
+                '</head><body><p id="status">正在加载验证，请稍候…</p><div id="captcha"></div>',
+                `<script>window.__BETTERMAS_SMS_CAPTCHA__=${captchaConfig};<\/script>`,
+                `<script src="${captchaScriptUrl.replace(/"/g, '&quot;')}"><\/script>`,
+                '</body></html>',
+              ].join('')
+            : ''
+        const smsCaptchaModal = h(
+          antd.Modal,
+          {
+            open: Boolean(smsState.captchaOpen),
+            title: t('settings.signflow.smsCaptchaTitle'),
+            footer: null,
+            width: 420,
+            centered: true,
+            destroyOnClose: true,
+            className: 'bettermas-sf-sms-modal',
+            rootClassName: 'bettermas-sf-sms-modal',
+            onCancel: closeSignflowSmsCaptcha,
+          },
+          {
+            default: () =>
+              h('div', { class: 'bettermas-sf-captcha' }, [
+                smsState.captchaError
+                  ? h('div', { class: 'bettermas-sf-captcha-error' }, [
+                      h('div', { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error' }, smsState.captchaError),
+                      h(
+                        antd.Button,
+                        {
+                          size: 'small',
+                          onClick: openSignflowSmsCaptcha,
+                        },
+                        { default: () => t('settings.signflow.smsCaptchaRetry') }
+                      ),
+                    ])
+                  : captchaDoc
+                    ? h('iframe', {
+                        key: smsState.captchaNonce,
+                        ref: el => {
+                          smsCaptchaFrame = el
+                        },
+                        srcdoc: captchaDoc,
+                        class: 'bettermas-sf-captcha-frame',
+                        title: t('settings.signflow.smsCaptchaTitle'),
+                      })
+                    : h('div', { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error' }, t('settings.signflow.smsCaptchaFailed')),
+              ]),
+          }
+        )
+
+        const accountsPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel bettermas-sf-panel' }, [
+          h('div', { class: 'bettermas-sf-section-head' }, [
+            h('div', { class: 'bettermas-log-section-title' }, [
+              h(icons.UserOutlined, { class: 'bettermas-log-section-icon' }),
+              h('span', {}, [
+                t('settings.signflow.accountsTitle'),
+                inlineHelp('settings.signflow.accountsTitle', 'settings.signflow.tokensDesc'),
+              ]),
+            ]),
+            h('div', { class: 'bettermas-sf-account-toolbar' }, [
+              actionButtons,
+              h(antd.Button, {
+                size: 'small',
+                icon: h(icons.PlusOutlined),
+                disabled: busy || Boolean(signflow.editor),
+                onClick: () => void openSignflowEditor(null),
+              }, { default: () => t('settings.signflow.add') }),
+            ]),
+          ]),
+          signflow.error
+            ? h('div', { class: 'bettermas-sf-error' }, String(signflow.error))
+            : null,
+          accounts.length
+            ? h('div', { class: 'bettermas-sf-accounts' }, accounts.map(renderAccount))
+            : h('div', { class: 'bettermas-log-empty' }, t('settings.signflow.accountsEmpty')),
+        ])
+
+        const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(ui.StatusChip, { tone: signflow.enabled ? 'success' : 'neutral' }, {
+              default: () =>
+                signflow.enabled ? t('settings.enabled') : t('settings.disabled'),
+            }),
+            h(
+              antd.Tag,
+              {
+                color: 'blue',
+                bordered: false,
+                class: 'bettermas-account-tag',
+                title: providersText,
+              },
+              {
+                default: () => [
+                  h(icons.UserOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h(
+                    'span',
+                    {},
+                    t('settings.signflow.accountsCount', { count: accounts.length })
+                  ),
+                ],
+              }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Tag,
+              {
+                color: signflow.enabled && accounts.length ? 'green' : 'default',
+                bordered: false,
+                class: 'bettermas-account-tag',
+              },
+              {
+                default: () => [
+                  h(icons.ClockCircleOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, nextDueText),
+                ],
+              }
+            ),
+          ]),
+        ])
+
+        const actionBar = h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
+          autoSaveStatus('signflow'),
+        ])
+
+        return [
+          statusBanner,
+          h('div', { class: 'bettermas-sf' }, [
+            settingsPanel,
+            accountsPanel,
+            actionBar,
+            editorModal,
+            qrModal,
+            smsModal,
+            smsCaptchaModal,
+          ]),
+        ]
       }
 
       const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle, disabled = false) =>
@@ -3831,38 +5685,50 @@ if (visibleRows.length) {
           ),
         ])
 
+        const autoLoginCard = h(
+          ui.SectionCard,
+          {
+            variant: 'card',
+            class: ['bettermas-settings-card', 'bettermas-behavior-card'],
+          },
+          {
+            title: () =>
+              h('span', { class: 'bettermas-card-title' }, [
+                h('span', {}, t('settings.title')),
+                help('settings.enable', 'settings.helpEnable'),
+              ]),
+            actions: headerActions,
+            default: () =>
+              h(
+                Transition,
+                {
+                  css: false,
+                  onEnter: onExpandEnter,
+                  onAfterEnter: onExpandAfterEnter,
+                  onLeave: onExpandLeave,
+                  onAfterLeave: onExpandAfterLeave,
+                },
+                {
+                  default: () =>
+                    expanded.value
+                      ? h('div', { class: 'bettermas-expand-content' }, renderBody())
+                      : null,
+                }
+              ),
+          }
+        )
+
         return h('div', { class: 'bettermas-settings-page', onClick: onPageClick }, [
-          h(
-            ui.SectionCard,
-            {
-              variant: 'card',
-              class: 'bettermas-settings-card',
+          behaviorCard(
+            'activity',
+            'settings.activity.title',
+            'settings.activity.help',
+            renderActivityBody(),
+            activity.enabled,
+            value => {
+              activity.enabled = value
             },
-            {
-              title: () =>
-                h('span', { class: 'bettermas-card-title' }, [
-                  h('span', {}, t('settings.title')),
-                  help('settings.enable', 'settings.helpEnable'),
-                ]),
-              actions: headerActions,
-              default: () =>
-                h(
-                  Transition,
-                  {
-                    css: false,
-                    onEnter: onExpandEnter,
-                    onAfterEnter: onExpandAfterEnter,
-                    onLeave: onExpandLeave,
-                    onAfterLeave: onExpandAfterLeave,
-                  },
-                  {
-                    default: () =>
-                      expanded.value
-                        ? h('div', { class: 'bettermas-expand-content' }, renderBody())
-                        : null,
-                  }
-                ),
-            }
+            activity.syncing
           ),
           behaviorCard(
             'resolution',
@@ -3877,17 +5743,6 @@ if (visibleRows.length) {
             }
           ),
           behaviorCard(
-            'ime',
-            'settings.ime.title',
-            'settings.ime.help',
-            renderImeBody(),
-            behavior.ime.enabled,
-            value => {
-              behavior.ime.enabled = value
-              if (!value) behaviorExpanded.ime = true
-            }
-          ),
-          behaviorCard(
             'log',
             'settings.log.title',
             'settings.log.help',
@@ -3898,15 +5753,27 @@ if (visibleRows.length) {
             }
           ),
           behaviorCard(
-            'activity',
-            'settings.activity.title',
-            'settings.activity.help',
-            renderActivityBody(),
-            activity.enabled,
+            'ime',
+            'settings.ime.title',
+            'settings.ime.help',
+            renderImeBody(),
+            behavior.ime.enabled,
             value => {
-              activity.enabled = value
-            },
-            activity.syncing
+              behavior.ime.enabled = value
+              if (!value) behaviorExpanded.ime = true
+            }
+          ),
+          autoLoginCard,
+          behaviorCard(
+            'signflow',
+            'settings.signflow.title',
+            'settings.signflow.help',
+            renderSignflowBody(),
+            signflow.enabled,
+            value => {
+              signflow.enabled = value
+              if (!value) behaviorExpanded.signflow = true
+            }
           ),
           verifyToastNode,
           headerRefreshNode,
