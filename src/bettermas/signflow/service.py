@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import threading
 import uuid
@@ -333,8 +332,7 @@ class SignFlowService:
         changed_tokens: set[str] = set()
         uid = str(payload.get("uid") or "").strip()
         name = str(payload.get("name") or "").strip()[:80]
-        record: AccountRecord | None = None
-        is_new = False
+        create_record: AccountRecord | None = None
         if not uid:
             if not name:
                 raise ValueError("请输入账号名称")
@@ -345,34 +343,16 @@ class SignFlowService:
             if existing is not None:
                 raise ValueError("已存在同名账号，请换一个名称")
             uid = uuid.uuid4().hex
-            is_new = True
-            record = AccountRecord(uid=uid, name=name)
+            create_record = AccountRecord(uid=uid, name=name)
         else:
             if len(uid) > 128:
                 raise ValueError("账号标识过长（最多 128 个字符）")
             if ":" in uid or any(ch.isspace() for ch in uid):
                 raise ValueError("账号标识不能包含冒号或空白字符")
-            record = self._accounts.get(uid)
-            is_new = record is None
-            if record is None:
+            if self._accounts.get(uid) is None:
                 if not name:
                     raise ValueError("账号不存在")
-                record = AccountRecord(uid=uid, name=name)
-            else:
-                # 在副本上修改：全部校验与 Token 换票成功后再写回，失败不污染已有账号。
-                record = copy.deepcopy(record)
-        if record is None:
-            raise ValueError("账号不存在")
-        uid = record.uid
-
-        if is_new and not name:
-            raise ValueError("请输入账号名称")
-        if name:
-            record.name = name
-        if "enabled" in payload:
-            record.enabled = bool(payload.get("enabled"))
-        elif is_new:
-            record.enabled = True
+                create_record = AccountRecord(uid=uid, name=name)
 
         device_fields = {
             "miyousheDeviceId": "miyoushe_device_id",
@@ -382,51 +362,61 @@ class SignFlowService:
             "coinBlockedOn": "coin_blocked_on",
             "coin_blocked_on": "coin_blocked_on",
         }
-        for incoming, attr in device_fields.items():
-            if incoming in payload and payload.get(incoming) not in (None, ""):
-                current = getattr(record, attr, "")
-                if not current:
-                    setattr(record, attr, str(payload.get(incoming))[:256])
-                    record.credential_errors.discard(attr)
-                    record._stored_raw.pop(attr, None)
-        if isinstance(payload.get("gameSwitches"), dict):
-            switches = {
-                str(key).strip(): bool(value)
-                for key, value in payload["gameSwitches"].items()
-                if str(key).strip()
-            }
-            if switches:
-                record.game_switches.update(switches)
-        if payload.get("clearCoinBlocked") is True:
-            record.coin_blocked_on = ""
 
-        tokens = payload.get("tokens")
-        if isinstance(tokens, dict):
-            for field_name in TOKEN_FIELDS:
-                if field_name not in tokens:
-                    continue
-                value = str(tokens.get(field_name) or "").strip()
-                if value:
-                    record.set_token(field_name, value)
+        def mutate(record: AccountRecord, is_new: bool) -> None:
+            if name:
+                record.name = name
+            if "enabled" in payload:
+                record.enabled = bool(payload.get("enabled"))
+            elif is_new:
+                record.enabled = True
+            for incoming, attr in device_fields.items():
+                if incoming in payload and payload.get(incoming) not in (None, ""):
+                    current_value = getattr(record, attr, "")
+                    if not current_value:
+                        setattr(record, attr, str(payload.get(incoming))[:256])
+                        record.credential_errors.discard(attr)
+                        record._stored_raw.pop(attr, None)
+            if isinstance(payload.get("gameSwitches"), dict):
+                switches = {
+                    str(key).strip(): bool(value)
+                    for key, value in payload["gameSwitches"].items()
+                    if str(key).strip()
+                }
+                if switches:
+                    record.game_switches.update(switches)
+            if payload.get("clearCoinBlocked") is True:
+                record.coin_blocked_on = ""
+
+            tokens = payload.get("tokens")
+            if isinstance(tokens, dict):
+                for field_name in TOKEN_FIELDS:
+                    if field_name not in tokens:
+                        continue
+                    value = str(tokens.get(field_name) or "").strip()
+                    if value:
+                        record.set_token(field_name, value)
+                        changed_tokens.add(field_name)
+            pending_requests: dict[str, str] = {}
+            pending = payload.get("pendingTokens")
+            if isinstance(pending, dict):
+                for field_name in TOKEN_FIELDS:
+                    if field_name in changed_tokens:
+                        continue
+                    credential_id = str(pending.get(field_name) or "").strip()
+                    if credential_id:
+                        pending_requests[field_name] = credential_id
+            if pending_requests:
+                # 先整体校验再一次性消费；任一凭据过期/不匹配则抛错，副本与账号均不更新。
+                resolved_tokens = self._pending_tokens.pop_fields(pending_requests)
+                for field_name, token_value in resolved_tokens.items():
+                    record.set_token(field_name, token_value)
                     changed_tokens.add(field_name)
-        pending_requests: dict[str, str] = {}
-        pending = payload.get("pendingTokens")
-        if isinstance(pending, dict):
-            for field_name in TOKEN_FIELDS:
-                if field_name in changed_tokens:
-                    continue
-                credential_id = str(pending.get(field_name) or "").strip()
-                if credential_id:
-                    pending_requests[field_name] = credential_id
-        if pending_requests:
-            # 先整体校验再一次性消费；任一凭据过期/不匹配则不改账号、不消费其他 credentialId。
-            resolved_tokens = self._pending_tokens.pop_fields(pending_requests)
-            for field_name, token_value in resolved_tokens.items():
-                record.set_token(field_name, token_value)
-                changed_tokens.add(field_name)
 
-        self._accounts.upsert(record)
-        return record.to_public(), changed_tokens
+        saved = self._accounts.update_account(uid, mutate, create=create_record)
+        if saved is None:
+            raise ValueError("账号不存在")
+        return saved.to_public(), changed_tokens
 
     def delete_account(self, uid: str) -> bool:
         return self._accounts.remove(str(uid).strip())

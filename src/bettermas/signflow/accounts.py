@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 logger = logging.getLogger("bettermas.signflow.accounts")
 
@@ -553,6 +554,38 @@ class AccountsStore:
             if not record.uid:
                 raise ValueError("账号 uid 不能为空")
             self._accounts[record.uid] = record
+            if persist:
+                self.save()
+            return record
+
+    def update_account(
+        self,
+        uid: str,
+        mutator: Callable[[AccountRecord, bool], None],
+        *,
+        create: AccountRecord | None = None,
+        persist: bool = True,
+    ) -> AccountRecord | None:
+        """在账号库锁内原子完成「读取当前记录 → 副本修改 → 写回」。
+
+        ``mutator(record, is_new)`` 持有账号库锁执行；修改位于深拷贝上，抛异常
+        或校验失败时原账号不变、不落盘。这样不会用锁外取得的旧副本覆盖后台刚
+        刷新写入的 Token。
+        """
+
+        key = str(uid)
+        with self._lock:
+            current = self._accounts.get(key)
+            if current is None:
+                if create is None:
+                    return None
+                record = create
+                is_new = True
+            else:
+                record = copy.deepcopy(current)
+                is_new = False
+            mutator(record, is_new)
+            self._accounts[key] = record
             if persist:
                 self.save()
             return record

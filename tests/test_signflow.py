@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import json
 import sys
+import threading
 import types
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2032,6 +2033,89 @@ def test_merge_records_keeps_failed_incoming_raw_when_current_missing(sf, tmp_pa
     assert kept.MiyousheToken == "mi-valid"
     assert "MiyousheToken" not in kept.credential_errors
     assert "MiyousheToken" not in kept._stored_raw
+
+
+def test_save_account_does_not_overwrite_concurrent_token_refresh(sf, tmp_path):
+    settings = sf.engine.SignFlowSettings(
+        enabled=True, daily_time="08:00", reset_hour=4, max_attempts=2, notify=False
+    )
+    codec = FakeCodec()
+    service = sf.service.SignFlowService(
+        tmp_path / "data" / "save_race",
+        codec=codec,
+        settings_provider=lambda: settings,
+        host_config_provider=lambda: None,
+        signflow_accounts_file=tmp_path / "missing.json",
+        legacy_config_dir=None,
+    )
+    service.save_account(
+        {
+            "uid": "u-race",
+            "name": "旧名字",
+            "tokens": {"MiyousheToken": "old-token"},
+        }
+    )
+    store = service._accounts
+    entered = threading.Event()
+    release = threading.Event()
+    original_update = store.update_account
+
+    def slow_update(uid, mutator, *, create=None, persist=True):
+        def slow_mutator(record, is_new):
+            entered.set()
+            assert release.wait(5)
+            mutator(record, is_new)
+
+        return original_update(uid, slow_mutator, create=create, persist=persist)
+
+    store.update_account = slow_update
+
+    save_results: list[Any] = []
+    save_errors: list[BaseException] = []
+
+    def saver() -> None:
+        try:
+            save_results.append(
+                service.save_account_ex({"uid": "u-race", "name": "新名字"})
+            )
+        except BaseException as error:  # noqa: BLE001 - 断言线程异常
+            save_errors.append(error)
+
+    save_thread = threading.Thread(target=saver)
+    save_thread.start()
+    assert entered.wait(3)
+
+    refresh_started = threading.Event()
+    refresh_done = threading.Event()
+    refresh_result: list[bool] = []
+
+    def refresher() -> None:
+        refresh_started.set()
+        refresh_result.append(
+            store.update_token_if_exists("u-race", "MiyousheToken", "new-token")
+        )
+        refresh_done.set()
+
+    refresh_thread = threading.Thread(target=refresher)
+    refresh_thread.start()
+    assert refresh_started.wait(3)
+    # 保存线程持锁修改期间，后台 Token 刷新不能先写回再被保存副本覆盖
+    assert refresh_done.wait(0.2) is False
+    release.set()
+    save_thread.join(5)
+    refresh_thread.join(5)
+
+    assert not save_errors
+    assert refresh_result == [True]
+    stored = store.get("u-race")
+    assert stored is not None
+    assert stored.name == "新名字"
+    assert stored.MiyousheToken == "new-token"
+    reloaded = sf.accounts.AccountsStore(tmp_path / "data" / "save_race", codec=codec)
+    persisted = reloaded.get("u-race")
+    assert persisted is not None
+    assert persisted.name == "新名字"
+    assert persisted.MiyousheToken == "new-token"
 
 
 def test_notify_uses_chinese_platform_names(sf):
