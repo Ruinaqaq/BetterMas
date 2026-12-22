@@ -1,4 +1,4 @@
-<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录\n● 启动分辨率固定\n● 输入法固定\n● 日志汇总","en-US":"● Windows Auto Sign-in\n● Startup Resolution Lock\n● Input Method Lock\n● Log Summary","ja-JP":"● Windows 自動サインイン\n● 起動解像度固定\n● 入力方式固定\n● ログ集計"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总"],"en-US":["Tools","AutoLogin","MAS","Log Summary"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計"]}} -->
+<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录\n● 启动分辨率固定\n● 输入法固定\n● 日志汇总\n● 活动日历","en-US":"● Windows Auto Sign-in\n● Startup Resolution Lock\n● Input Method Lock\n● Log Summary\n● Activity Calendar","ja-JP":"● Windows 自動サインイン\n● 起動解像度固定\n● 入力方式固定\n● ログ集計\n● イベントカレンダー"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー"]}} -->
 
 <div align="center">
 
@@ -6,7 +6,7 @@
 
 # 更好的MAS · BetterMas
 
-**AUTO-MAS 插件 · Windows 自动登录 / 启动分辨率固定 / 输入法固定 / 日志汇总**
+**AUTO-MAS 插件 · Windows 自动登录 / 启动分辨率固定 / 输入法固定 / 日志汇总 / 活动日历**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1677ff?style=flat-square)](#安装与启用)
 [![Plugin API](https://img.shields.io/badge/AUTO--MAS-plugin%20API%20v6-52c41a?style=flat-square)](#安装与启用)
@@ -254,11 +254,11 @@ uv build --python <Python 3.12 可执行文件>
 
 1. 确认 `pyproject.toml` 的 `name`、`version`、`authors`、`[project.urls]` 无误，并把 `version` 改为新版本号，同步更新 `CHANGELOG.md`。
 2. 提交并推送到 `main`。
-3. 打同名标签并推送（版本 `0.4.3` 对应 `v0.4.3`）：
+3. 打同名标签并推送（版本 `0.4.4` 对应 `v0.4.4`）：
 
    ```powershell
-   git tag v0.4.3
-   git push origin v0.4.3
+   git tag v0.4.4
+   git push origin v0.4.4
    ```
 
 4. GitHub Actions 工作流 `.github/workflows/publish.yml`（「构建并发布 PyPI 包」）会自动校验标签与版本号一致、构建并检查发行包，再通过 PyPI Trusted Publishing 发布到 PyPI，无需在本机保存或填写 PyPI API token；成功后仓库主页右侧「部署」会出现 `pypi` 记录。

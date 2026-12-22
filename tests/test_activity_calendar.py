@@ -288,8 +288,15 @@ def test_build_view_status_summary_ledger_and_timeline(activity_calendar):
     assert rows["长久活动"]["status"] == "ongoing"
     assert rows["长久活动"]["daysLeft"] == 10
     assert rows["后天开始"]["status"] == "upcoming"
-    assert rows["已结束"]["status"] == "ended"
+    assert rows["后天开始"]["daysLeft"] == 5
+    assert rows["后天开始"]["daysToStart"] == 2
+    assert rows["后天开始"]["elapsedRatio"] == 0.0
+    assert rows["长久活动"]["daysToStart"] is None
+    assert 0.0 < rows["长久活动"]["elapsedRatio"] < 0.5
+    assert 0.5 < rows["明天结束"]["elapsedRatio"] <= 1.0
     assert rows["已结束"]["daysLeft"] == 0
+    assert rows["已结束"]["daysToStart"] is None
+    assert rows["已结束"]["elapsedRatio"] == 1.0
     assert rows["明天结束"]["gameLabel"] == "原神"
 
     timeline = view["timeline"]
@@ -329,11 +336,17 @@ def test_build_view_without_store_or_selected_games(activity_calendar):
 def test_should_auto_sync(activity_calendar):
     ac = activity_calendar
     now = _now()
-    store = {"sync": {"lastAt": ac.iso(now - timedelta(hours=5))}, "activities": []}
-    assert ac.should_auto_sync(store, enabled=False, games="ys", interval_hours=6, now=now) is False
-    assert ac.should_auto_sync(store, enabled=True, games="", interval_hours=6, now=now) is False
-    assert ac.should_auto_sync(store, enabled=True, games="ys", interval_hours=6, now=now) is False
-    assert ac.should_auto_sync(store, enabled=True, games="ys", interval_hours=4, now=now) is True
+    fresh = {"sync": {"lastAt": ac.iso(now - timedelta(minutes=10))}, "activities": []}
+    stale = {"sync": {"lastAt": ac.iso(now - timedelta(hours=5))}, "activities": []}
+    # 只看「启动后自动同步」开关与已选游戏，不再受旧 interval_hours 调度影响
+    assert ac.should_auto_sync(stale, enabled=False, games="ys", interval_hours=6, now=now) is False
+    assert ac.should_auto_sync(stale, auto_sync=False, games="ys", now=now) is False
+    assert ac.should_auto_sync(stale, enabled=True, games="", interval_hours=6, now=now) is False
+    # 30 分钟缓存内沿用缓存，超过缓存且开关开启则同步
+    assert ac.should_auto_sync(fresh, auto_sync=True, games="ys", now=now) is False
+    assert ac.should_auto_sync(fresh, auto_sync=True, games="ys", cooldown_minutes=5, now=now) is True
+    assert ac.should_auto_sync(stale, enabled=True, games="ys", interval_hours=6, now=now) is True
+    assert ac.should_auto_sync(stale, auto_sync=True, games="ys", interval_hours=48, now=now) is True
     assert ac.should_auto_sync(ac.new_store(), enabled=True, games="ys", interval_hours=6, now=now) is True
 
 

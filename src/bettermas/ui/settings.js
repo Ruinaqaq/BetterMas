@@ -67,10 +67,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         syncing: false,
         error: '',
         enabled: false,
+        autoSync: true,
+        attachToNotification: false,
+        notifying: false,
         games: [],
         intervalHours: 6,
         minIntervalHours: 1,
         maxIntervalHours: 48,
+        syncCooldownMinutes: 30,
+        syncCached: false,
         endingSoonDays: 3,
         gameOptions: [],
         now: '',
@@ -82,6 +87,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       })
       const activityView = reactive({
         expanded: false,
+        gamesExpanded: false,
         game: 'all',
       })
       const LOG_DAYS_OPTIONS = [1, 3, 7, 14, 30]
@@ -360,8 +366,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function activitySnapshot() {
         return JSON.stringify({
           enabled: Boolean(activity.enabled),
+          autoSync: Boolean(activity.autoSync),
+          attachToNotification: Boolean(activity.attachToNotification),
           games: [...activity.games].sort(),
-          intervalHours: Number(activity.intervalHours) || 6,
         })
       }
 
@@ -378,6 +385,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         activity.minIntervalHours = Number(source.minIntervalHours) || 1
         activity.maxIntervalHours = Number(source.maxIntervalHours) || 48
         activity.endingSoonDays = Number(source.endingSoonDays) || 3
+        activity.syncCooldownMinutes = Number(source.syncCooldownMinutes) || 30
+        activity.syncCached = Boolean(source.syncCached)
         activity.now = String(source.now || '')
         activity.today = String(source.today || '')
         activity.sync = source.sync && typeof source.sync === 'object' ? source.sync : {}
@@ -393,6 +402,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function applyActivitySettings(data) {
         const source = data && typeof data === 'object' ? data : {}
         activity.enabled = Boolean(source.enabled)
+        activity.autoSync = source.autoSync !== undefined ? Boolean(source.autoSync) : Boolean(source.enabled)
+        activity.attachToNotification = Boolean(source.attachToNotification)
         activity.games = Array.isArray(source.games) ? source.games.slice() : []
         activity.intervalHours = Number(source.intervalHours) || 6
         behaviorBaseline.activity = activitySnapshot()
@@ -430,7 +441,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      async function syncActivity(silent = false) {
+      async function syncActivity(silent = false, manual = true) {
         if (activity.syncing) return
         if (!activity.games.length) {
           if (!silent) showVerifyToast('fail', t('settings.activity.chooseGamesFirst'))
@@ -438,16 +449,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         activity.syncing = true
         try {
-          const result = await panel.request('POST', '/activity_calendar/sync', {})
+          const result = await panel.request('POST', '/activity_calendar/sync', {
+            manual: Boolean(manual),
+          })
           if (!result?.ok || result.data?.code !== 200) {
             throw new Error(result?.data?.message || t('settings.activity.syncFailed'))
           }
           const data = result.data.data || {}
+          const skipped = Boolean(result.data?.skipped)
           applyActivityView(data)
           const message = String(result.data?.message || activity.sync?.message || '')
-          if (!silent || !activity.sync?.ok) {
-            if (activity.sync?.ok) showVerifyToast('ok', message || t('settings.activity.syncDone'))
-            else showVerifyToast('fail', message || t('settings.activity.syncFailed'))
+          if (!silent) {
+            if (skipped) {
+              showVerifyToast('ok', message || t('settings.activity.syncCached', { minutes: activity.syncCooldownMinutes || 30 }))
+            } else if (activity.sync?.ok) {
+              showVerifyToast('ok', message || t('settings.activity.syncDone'))
+            } else {
+              showVerifyToast('fail', message || t('settings.activity.syncFailed'))
+            }
+          } else if (!skipped && !activity.sync?.ok) {
+            showVerifyToast('fail', message || t('settings.activity.syncFailed'))
           }
         } catch (exception) {
           if (!silent) {
@@ -461,6 +482,27 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      async function notifyActivity() {
+        if (activity.notifying) return
+        activity.notifying = true
+        try {
+          const result = await panel.request('POST', '/activity_calendar/notify', {})
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.activity.notifyFailed'))
+          }
+          const data = result.data.data || {}
+          applyActivityView(data)
+          showVerifyToast('ok', String(result.data?.message || t('settings.activity.notifyDone')))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.activity.notifyFailed'))
+          )
+        } finally {
+          activity.notifying = false
+        }
+      }
+
       async function saveActivity() {
         const savedSnapshot = activitySnapshot()
         behaviorSaving.activity = true
@@ -469,12 +511,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const saved = await panel.saveConfig(
             [
               { group: 'ActivityCalendar', field: 'Enabled', value: Boolean(activity.enabled) },
-              { group: 'ActivityCalendar', field: 'Games', value: activity.games.join(',') },
+              { group: 'ActivityCalendar', field: 'AutoSync', value: Boolean(activity.autoSync) },
               {
                 group: 'ActivityCalendar',
-                field: 'IntervalHours',
-                value: Number(activity.intervalHours) || 6,
+                field: 'AttachToNotification',
+                value: Boolean(activity.attachToNotification),
               },
+              { group: 'ActivityCalendar', field: 'Games', value: activity.games.join(',') },
             ],
             'commit'
           )
@@ -485,9 +528,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           behaviorBaseline.activity = savedSnapshot
           behaviorLeaveAlert.activity = false
           await loadActivity(true, true)
-          if (activity.enabled && activity.games.length) {
-            void syncActivity(true)
-          }
           return true
         } catch (exception) {
           const message = String(
@@ -2363,130 +2403,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]
         }
 
-        const summary = activity.summary || {}
-        const sync = activity.sync || {}
-        const hasSync = Boolean(sync.lastAt)
-        const syncTone = !hasSync ? 'neutral' : sync.ok ? 'success' : 'warning'
-        const syncChipText = !hasSync
-          ? t('settings.activity.neverSynced')
-          : sync.ok
-            ? t('settings.activity.syncOk')
-            : t('settings.activity.syncError')
-        const syncDetail = hasSync
-          ? `${t('settings.activity.lastSyncAt', { time: formatActivityShort(sync.lastAt) })}${sync.message ? ` · ${sync.message}` : ''}`
-          : t('settings.activity.statusEmpty')
-
-        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
-          switchRow(
-            'settings.activity.autoSync',
-            'settings.activity.autoSyncDesc',
-            activity.enabled,
-            value => {
-              activity.enabled = value
-            },
-            behaviorSaving.activity
-          ),
-          h('div', { class: 'bettermas-activity-setting-row' }, [
-            h('div', { class: 'bettermas-switch-text' }, [
-              h('span', { class: 'bettermas-switch-title' }, [
-                h('span', {}, t('settings.activity.games')),
-                inlineHelp('settings.activity.games', 'settings.activity.gamesDesc'),
-              ]),
-            ]),
-            h('div', { class: 'bettermas-activity-setting-control' }, [
-              h(antd.Select, {
-                mode: 'multiple',
-                value: activity.games,
-                options: activity.gameOptions,
-                placeholder: t('settings.activity.gamesPlaceholder'),
-                class: 'bettermas-activity-games-select',
-                allowClear: true,
-                maxTagCount: 'responsive',
-                optionFilterProp: 'label',
-                disabled: activity.loading,
-                'aria-label': t('settings.activity.games'),
-                onChange: value => {
-                  activity.games = Array.isArray(value) ? value : []
-                },
-              }),
-            ]),
-          ]),
-          h('div', { class: 'bettermas-activity-setting-row' }, [
-            h('div', { class: 'bettermas-switch-text' }, [
-              h('span', { class: 'bettermas-switch-title' }, [
-                h('span', {}, t('settings.activity.interval')),
-                inlineHelp('settings.activity.interval', 'settings.activity.intervalDesc'),
-              ]),
-            ]),
-            h('div', { class: 'bettermas-activity-setting-control' }, [
-              h(antd.InputNumber, {
-                value: activity.intervalHours,
-                min: activity.minIntervalHours,
-                max: activity.maxIntervalHours,
-                step: 1,
-                precision: 0,
-                class: 'bettermas-activity-interval-input',
-                'aria-label': t('settings.activity.interval'),
-                onChange: value => {
-                  const number = Number(value)
-                  if (!Number.isFinite(number)) return
-                  activity.intervalHours = Math.min(
-                    activity.maxIntervalHours,
-                    Math.max(activity.minIntervalHours, Math.round(number))
-                  )
-                },
-              }),
-              h('span', { class: 'bettermas-activity-unit' }, t('settings.activity.hours')),
-            ]),
-          ]),
-          h('div', { class: 'bettermas-activity-setting-row' }, [
-            h('div', { class: 'bettermas-switch-text' }, [
-              h('span', { class: 'bettermas-switch-title' }, [
-                h('span', {}, t('settings.activity.status')),
-                inlineHelp('settings.activity.status', 'settings.activity.statusDesc'),
-              ]),
-              h('span', { class: 'bettermas-activity-status-line' }, [
-                h(ui.StatusChip, { tone: syncTone }, { default: () => syncChipText }),
-                h(
-                  'span',
-                  { class: 'bettermas-activity-status-message', title: syncDetail },
-                  syncDetail
-                ),
-              ]),
-            ]),
-            h('div', { class: 'bettermas-activity-setting-control' }, [
-              h(
-                antd.Button,
-                {
-                  size: 'small',
-                  type: 'default',
-                  loading: activity.syncing,
-                  disabled: !activity.games.length,
-                  icon: h(icons.ReloadOutlined),
-                  onClick: () => void syncActivity(),
-                },
-                {
-                  default: () =>
-                    activity.syncing ? t('settings.activity.syncing') : t('settings.activity.syncNow'),
-                }
-              ),
-            ]),
-          ]),
-        ])
-
-        const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
-        const statusTextOf = status =>
-          status === 'ending'
-            ? t('settings.activity.statusEnding')
-            : status === 'ongoing'
-              ? t('settings.activity.statusOngoing')
-              : status === 'upcoming'
-                ? t('settings.activity.statusUpcoming')
-                : t('settings.activity.statusEnded')
-
-        // ---- 活动日历：把时效台账与未来 7 天时间线聚合到同一条日期轴上 ----
+        // ---- 活动日历基础常量：游戏图标与资源地址（游戏选择器 / 日历共用） ----
         const CAL_DAY_MS = 24 * 60 * 60 * 1000
-        const CAL_GAME_KEYS = ['ys', 'sr', 'zzz', 'ww', 'ak', 'end', 'nte', 'xtlr']
+        const CAL_GAME_KEYS = ['ys', 'sr', 'zzz', 'ww', 'ak', 'end', 'nte', 'xtlr', 'ba', 'nikki', 'r1999', 'azurlane']
         const CAL_GAME_ICON_FILES = {
           ys: 'game-ys.webp',
           sr: 'game-sr.webp',
@@ -2496,6 +2415,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           end: 'game-end.webp',
           nte: 'game-nte.webp',
           xtlr: 'game-xtlr.webp',
+          ba: 'game-ba.webp',
+          nikki: 'game-nikki.webp',
+          r1999: 'game-r1999.webp',
+          azurlane: 'game-azurlane.webp',
         }
         const calGameKey = code => {
           const key = String(code || '').toLowerCase()
@@ -2528,6 +2451,340 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           )}/assets/${file}`
         }
         const calGameIconUrl = gameKey => calAssetUrl(CAL_GAME_ICON_FILES[gameKey] || '')
+
+        const summary = activity.summary || {}
+        const sync = activity.sync || {}
+        const hasSync = Boolean(sync.lastAt)
+        const syncTone = !hasSync ? 'neutral' : sync.ok ? 'success' : 'warning'
+        const syncChipText = !hasSync
+          ? t('settings.activity.neverSynced')
+          : sync.ok
+            ? t('settings.activity.syncOk')
+            : t('settings.activity.syncError')
+        const syncDetailBase = hasSync
+          ? `${t('settings.activity.lastSyncAt', { time: formatActivityShort(sync.lastAt) })}${sync.message ? ` · ${sync.message}` : ''}`
+          : t('settings.activity.statusEmpty')
+        const syncDetail = activity.syncCached
+          ? `${syncDetailBase} · ${t('settings.activity.syncCachedTag', { minutes: activity.syncCooldownMinutes || 30 })}`
+          : syncDetailBase
+
+        const toggleGame = value => {
+          if (activity.games.includes(value)) {
+            activity.games = activity.games.filter(item => item !== value)
+          } else {
+            activity.games = [...activity.games, value]
+          }
+        }
+        const gamesExpanded = Boolean(activityView.gamesExpanded)
+        const selectedGameOptions = activity.gameOptions.filter(option =>
+          activity.games.includes(String(option?.value || ''))
+        )
+        const compactGameIcons = selectedGameOptions
+          .map(option => calGameIconUrl(calGameKey(String(option?.value || ''))))
+          .filter(Boolean)
+        const gamePickerCompact = h(
+          'div',
+          { class: 'bettermas-activity-game-picker-compact' },
+          [
+            compactGameIcons.length
+              ? h(
+                  'span',
+                  {
+                    class: 'bettermas-activity-game-picker-icons',
+                    'aria-hidden': 'true',
+                    title: selectedGameOptions.map(option => String(option?.label || option?.value || '')).join('、'),
+                  },
+                  compactGameIcons.map((url, index) =>
+                    h('img', {
+                      key: `${url}-${index}`,
+                      class: 'bettermas-activity-game-picker-icon',
+                      src: url,
+                      alt: '',
+                      loading: 'lazy',
+                      draggable: false,
+                    })
+                  )
+                )
+              : h(
+                  'span',
+                  { class: 'bettermas-activity-game-picker-empty' },
+                  t('settings.activity.gamesNone')
+                ),
+            h(
+              'span',
+              { class: 'bettermas-activity-game-picker-count' },
+              t('settings.activity.gamesSelected', {
+                count: activity.games.length,
+                total: activity.gameOptions.length,
+              })
+            ),
+            h(
+              antd.Button,
+              {
+                size: 'small',
+                type: 'default',
+                class: 'bettermas-activity-game-picker-toggle',
+                disabled: activity.loading || !activity.gameOptions.length,
+                icon: h(icons.DownOutlined),
+                onClick: () => {
+                  activityView.gamesExpanded = true
+                },
+              },
+              { default: () => t('settings.activity.gamesChoose') }
+            ),
+          ]
+        )
+        const gamePickerExpanded = [
+          h('div', { class: 'bettermas-activity-game-picker-head' }, [
+            h(
+              'span',
+              { class: 'bettermas-activity-game-picker-count' },
+              t('settings.activity.gamesSelected', {
+                count: activity.games.length,
+                total: activity.gameOptions.length,
+              })
+            ),
+            h('div', { class: 'bettermas-activity-game-picker-actions' }, [
+              h(
+                antd.Button,
+                {
+                  size: 'small',
+                  type: 'link',
+                  disabled: activity.loading || !activity.gameOptions.length,
+                  onClick: () => {
+                    activity.games = activity.gameOptions.map(option => String(option.value))
+                  },
+                },
+                { default: () => t('settings.activity.selectAll') }
+              ),
+              h(
+                antd.Button,
+                {
+                  size: 'small',
+                  type: 'link',
+                  disabled: activity.loading || !activity.games.length,
+                  onClick: () => {
+                    activity.games = []
+                  },
+                },
+                { default: () => t('settings.activity.clearAll') }
+              ),
+              h(
+                antd.Button,
+                {
+                  size: 'small',
+                  type: 'link',
+                  class: 'bettermas-activity-game-picker-collapse',
+                  onClick: () => {
+                    activityView.gamesExpanded = false
+                  },
+                },
+                { default: () => t('settings.collapse') }
+              ),
+            ]),
+          ]),
+          h(
+            'div',
+            { class: 'bettermas-activity-game-grid' },
+            activity.gameOptions.map(option => {
+              const value = String(option?.value || '')
+              const label = String(option?.label || value)
+              const selected = activity.games.includes(value)
+              const iconUrl = calGameIconUrl(calGameKey(value))
+              return h(
+                'button',
+                {
+                  type: 'button',
+                  key: value,
+                  class: [
+                    'bettermas-activity-game-chip',
+                    selected ? 'is-selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' '),
+                  'aria-pressed': selected ? 'true' : 'false',
+                  title: label,
+                  disabled: activity.loading,
+                  onClick: () => toggleGame(value),
+                },
+                [
+                  iconUrl
+                    ? h('img', {
+                        class: 'bettermas-activity-game-chip-icon',
+                        src: iconUrl,
+                        alt: '',
+                        loading: 'lazy',
+                        draggable: false,
+                      })
+                    : null,
+                  h('span', { class: 'bettermas-activity-game-chip-name' }, label),
+                  h(
+                    'span',
+                    { class: 'bettermas-activity-game-chip-check', 'aria-hidden': 'true' },
+                    selected ? '✓' : ''
+                  ),
+                ]
+              )
+            })
+          ),
+        ]
+        const gamePicker = h(
+          'div',
+          {
+            class: [
+              'bettermas-activity-game-picker',
+              gamesExpanded ? 'is-expanded' : 'is-collapsed',
+            ].join(' '),
+            role: 'group',
+            'aria-label': t('settings.activity.games'),
+          },
+          gamesExpanded ? gamePickerExpanded : gamePickerCompact
+        )
+
+        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
+          switchRow(
+            'settings.activity.autoSync',
+            'settings.activity.autoSyncDesc',
+            activity.autoSync,
+            value => {
+              activity.autoSync = value
+            },
+            behaviorSaving.activity
+          ),
+          switchRow(
+            'settings.activity.attach',
+            'settings.activity.attachDesc',
+            activity.attachToNotification,
+            value => {
+              activity.attachToNotification = value
+            },
+            behaviorSaving.activity || !activity.enabled
+          ),
+          h('div', { class: 'bettermas-activity-setting-row bettermas-activity-setting-row--games' }, [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t('settings.activity.games')),
+                inlineHelp('settings.activity.games', 'settings.activity.gamesDesc'),
+              ]),
+            ]),
+            h('div', { class: 'bettermas-activity-setting-control bettermas-activity-games-control' }, [
+              gamePicker,
+            ]),
+          ]),
+          h('div', { class: 'bettermas-activity-setting-row' }, [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t('settings.activity.status')),
+                inlineHelp('settings.activity.status', 'settings.activity.statusDesc'),
+              ]),
+              h('span', { class: 'bettermas-activity-status-line' }, [
+                h(ui.StatusChip, { tone: syncTone }, { default: () => syncChipText }),
+                h(
+                  'span',
+                  { class: 'bettermas-activity-status-message', title: syncDetail },
+                  syncDetail
+                ),
+              ]),
+            ]),
+            h('div', { class: 'bettermas-activity-setting-control' }, [
+              h('div', { class: 'bettermas-activity-status-actions' }, [
+                h(
+                  antd.Button,
+                  {
+                    size: 'small',
+                    type: 'default',
+                    loading: activity.syncing,
+                    disabled: !activity.games.length,
+                    icon: h(icons.ReloadOutlined),
+                    onClick: () => void syncActivity(false, true),
+                  },
+                  {
+                    default: () =>
+                      activity.syncing ? t('settings.activity.syncing') : t('settings.activity.syncNow'),
+                  }
+                ),
+                h(
+                  antd.Button,
+                  {
+                    size: 'small',
+                    type: 'default',
+                    loading: activity.notifying,
+                    disabled: !activity.games.length,
+                    icon: h(icons.SendOutlined),
+                    onClick: () => void notifyActivity(),
+                  },
+                  {
+                    default: () =>
+                      activity.notifying
+                        ? t('settings.activity.notifying')
+                        : t('settings.activity.notifyNow'),
+                  }
+                ),
+              ]),
+            ]),
+          ]),
+        ])
+
+        const ledgerRows = Array.isArray(activity.activities) ? activity.activities : []
+        const statusTextOf = status =>
+          status === 'ending'
+            ? t('settings.activity.statusEnding')
+            : status === 'ongoing'
+              ? t('settings.activity.statusOngoing')
+              : status === 'upcoming'
+                ? t('settings.activity.statusUpcoming')
+                : t('settings.activity.statusEnded')
+        // 活动标签右侧提示：未开始显示距开始天数，已开始显示距结束天数；
+        // 剩余不足（后端 ending 状态）标红，开放时间已过一半标橙。
+        const calNowMs = (() => {
+          const parsed = Date.parse(String(activity.now || ''))
+          return Number.isFinite(parsed) ? parsed : Date.now()
+        })()
+        const calRowHint = row => {
+          const status = String(row?.status || '')
+          if (status === 'ended') {
+            return { tone: 'muted', text: t('settings.activity.hintEnded') }
+          }
+          const startMs = row?.startAt ? Date.parse(row.startAt) : NaN
+          const endMs = row?.endAt ? Date.parse(row.endAt) : NaN
+          if (status === 'upcoming') {
+            let days = Number(row?.daysToStart)
+            if (!Number.isFinite(days) || days <= 0) {
+              days =
+                Number.isFinite(startMs) && startMs > calNowMs
+                  ? Math.max(1, Math.ceil((startMs - calNowMs) / CAL_DAY_MS))
+                  : 0
+            }
+            if (days <= 0) return null
+            return {
+              tone: 'blue',
+              text: t('settings.activity.hintStartIn', { days }),
+            }
+          }
+          let days = Number(row?.daysLeft)
+          if (!Number.isFinite(days) || days <= 0) {
+            days =
+              Number.isFinite(endMs) && endMs > calNowMs
+                ? Math.max(1, Math.ceil((endMs - calNowMs) / CAL_DAY_MS))
+                : 0
+          }
+          if (days <= 0) return { tone: 'muted', text: t('settings.activity.hintEnded') }
+          const text = t('settings.activity.hintEndIn', { days })
+          if (status === 'ending') return { tone: 'red', text }
+          let elapsedRatio = Number(row?.elapsedRatio)
+          if (!Number.isFinite(elapsedRatio)) {
+            elapsedRatio =
+              Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+                ? (calNowMs - startMs) / (endMs - startMs)
+                : NaN
+          }
+          if (Number.isFinite(elapsedRatio) && elapsedRatio > 0.5) {
+            return { tone: 'orange', text }
+          }
+          return { tone: 'default', text }
+        }
+
+        // ---- 活动日历：把时效台账与未来 7 天时间线聚合到同一条日期轴上 ----
         const padCal = value => String(value).padStart(2, '0')
         const parseCalParts = text => {
           if (!text) return null
@@ -2564,6 +2821,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           end: '#dfa300',
           nte: '#3b6fe0',
           xtlr: '#429e58',
+          ba: '#3aa7e8',
+          nikki: '#d66a9b',
+          r1999: '#b58a4c',
+          azurlane: '#4a86c8',
         }
         const calAccentOf = gameKey => CAL_GAME_ACCENTS[gameKey] || '#748196'
         const calPluginBaseUrl = () => {
@@ -2665,9 +2926,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })
         })
 
-        // 日历窗口：只展示今天及以后的数据（默认显示未来 7 天，展开后显示完整活动时间轴）。
-        const futureRows = ledgerRows
-          .filter(row => row && row.status !== 'ended' && row.endAt)
+        // 默认窗口只展示今天及以后仍有效的数据；展开全部时把今天之前已结束的活动一并还原。
+        const allRows = ledgerRows
+          .filter(row => row && row.endAt)
           .map(row => {
             const start = parseCalParts(row.startAt)
             const end = parseCalParts(row.endAt)
@@ -2678,17 +2939,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             return { row, start, end, startSerial, endSerial }
           })
           .filter(Boolean)
-          .filter(item => item.endSerial >= todaySerial)
           .sort(
             (a, b) =>
               a.startSerial - b.startSerial ||
               a.endSerial - b.endSerial ||
               String(a.row.name || '').localeCompare(String(b.row.name || ''))
           )
+        const futureRows = allRows.filter(item => item.endSerial >= todaySerial)
+        const expandedCalendar = Boolean(activityView.expanded)
+        const baseRows = expandedCalendar ? allRows : futureRows
 
-        // 按游戏分组：只列出当前有未来活动的游戏，并用作筛选标签。
+        // 按游戏分组：默认列出有未来活动的游戏；展开后也包含只有历史活动的游戏。
         const gameBuckets = new Map()
-        futureRows.forEach(item => {
+        baseRows.forEach(item => {
           const key = calGameKey(item.row.game)
           if (!gameBuckets.has(key)) {
             gameBuckets.set(key, {
@@ -2708,8 +2971,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             : 'all'
         const filteredRows =
           filterGame === 'all'
-            ? futureRows
-            : futureRows.filter(item => calGameKey(item.row.game) === filterGame)
+            ? baseRows
+            : baseRows.filter(item => calGameKey(item.row.game) === filterGame)
+        const filteredAllRows =
+          filterGame === 'all'
+            ? allRows
+            : allRows.filter(item => calGameKey(item.row.game) === filterGame)
         const nextEvents =
           filterGame === 'all'
             ? allNextEvents
@@ -2718,22 +2985,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         nextEvents.forEach(event => {
           calendarEvents[event.serial] = (calendarEvents[event.serial] || []).concat(event)
         })
-        // 默认一周窗口；展开后以筛选结果的结束日作为窗口终点。
+        // 默认一周窗口（今天 ~ 今天 + 6）；展开后从最早活动开始日覆盖到最晚结束日。
         const weekEndSerial = todaySerial + 6
-        const expandedCalendar = Boolean(activityView.expanded)
-        const hasMoreBeyondWeek = filteredRows.some(
-          item => item.startSerial > weekEndSerial || item.endSerial > weekEndSerial
-        )
-        const winStart = todaySerial
+        let winStart = todaySerial
         let winEnd = weekEndSerial
         if (expandedCalendar) {
           filteredRows.forEach(item => {
+            winStart = Math.min(winStart, item.startSerial)
             winEnd = Math.max(winEnd, item.endSerial)
           })
         }
         const visibleRows = expandedCalendar
           ? filteredRows
           : filteredRows.filter(item => item.startSerial <= weekEndSerial && item.endSerial >= winStart)
+        // 折叠状态下只要还有被隐藏的活动（未来超出本周或今天之前的历史活动）就提供展开入口。
+        const hasMoreBeyondWeek =
+          !expandedCalendar && filteredAllRows.length > visibleRows.length
 
         const eventKindText = kind =>
           kind === 'start'
@@ -2875,8 +3142,15 @@ if (visibleRows.length) {
               const titleParts = [`${cell.parts.y}-${padCal(cell.parts.m)}-${padCal(cell.parts.d)}`]
               if (cell.isToday) titleParts.push(t('settings.activity.today'))
               if (eventTitle) titleParts.push(eventTitle)
+              const monthStep = totalDays > 365 ? 3 : totalDays > 90 ? 2 : 1
+              const nearToday =
+                totalDays > 90 && Math.abs(cell.serial - todaySerial) <= 18
+              const showMonthLabel =
+                cell.isMonthStart &&
+                !nearToday &&
+                (totalDays <= 90 || cell.parts.m % monthStep === 1)
               const showDate =
-                totalDays <= 14 || cell.index === 0 || cell.isMonthStart || cell.isToday
+                totalDays <= 14 || cell.index === 0 || cell.isToday || showMonthLabel
               const dateLabel =
                 cell.index === 0 || cell.isMonthStart
                   ? `${cell.parts.m}/${cell.parts.d}`
@@ -2940,9 +3214,10 @@ if (visibleRows.length) {
                 ? calMd(todayParts)
                 : formatActivityShort(row.startAt) || '—'
             const timeRange = `${startShort} ~ ${formatActivityShort(row.endAt)}`
+            const hint = calRowHint(row)
             const tooltip = `${gameLabel} · ${row.name || ''}\n${rangeText}\n${timeRange}\n${statusTextOf(
               row.status
-            )}${row.status === 'ending' ? ` · ${t('settings.activity.daysLeft', { days: Number(row.daysLeft) || 0 })}` : ''}`
+            )}${hint ? ` · ${hint.text}` : ''}`
             const rowKey = `${row.externalKey || row.name || 'activity'}-${index}`
             labelCells.push(
               h('div', { class: 'bettermas-cal-label', key: rowKey, title: tooltip }, [
@@ -2968,6 +3243,18 @@ if (visibleRows.length) {
                   h('span', { class: 'bettermas-cal-label-name' }, row.name || ''),
                   h('span', { class: 'bettermas-cal-label-meta' }, labelMeta),
                 ]),
+                hint
+                  ? h(
+                      'span',
+                      {
+                        class: [
+                          'bettermas-cal-label-hint',
+                          `bettermas-cal-label-hint--${hint.tone}`,
+                        ].join(' '),
+                      },
+                      hint.text
+                    )
+                  : null,
               ])
             )
             const cover = calCoverUrl(row)
@@ -3093,7 +3380,7 @@ if (visibleRows.length) {
                   expandedCalendar
                     ? t('settings.activity.calendarCollapse')
                     : t('settings.activity.calendarExpandAll', {
-                        total: filteredRows.length,
+                        total: filteredAllRows.length,
                       }),
               }
             )
@@ -3149,7 +3436,7 @@ if (visibleRows.length) {
                     h(
                       'span',
                       { class: 'bettermas-cal-game-tab-count' },
-                      String(futureRows.length)
+                      String(baseRows.length)
                     ),
                   ]
                 ),

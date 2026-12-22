@@ -9,14 +9,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import html
 import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import date, datetime, time, timedelta, timezone
@@ -41,6 +45,10 @@ SRA_GAMES: tuple[tuple[str, str], ...] = (
     ("end", "终末地"),
     ("nte", "异环"),
     ("xtlr", "星塔旅人"),
+    ("ba", "蔚蓝档案"),
+    ("nikki", "无限暖暖"),
+    ("r1999", "重返未来1999"),
+    ("azurlane", "碧蓝航线"),
 )
 SRA_GAME_LABELS: dict[str, str] = dict(SRA_GAMES)
 
@@ -51,10 +59,15 @@ ACTIVITY_STALE_HOURS = 24
 ENDING_SOON_DAYS = 3
 #: 未来时间线覆盖的自然日天数（含当天）
 TIMELINE_DAYS = 7
-#: 活动同步间隔（小时）
+#: 活动同步间隔（旧版配置兼容字段，已不再用于自动同步调度）
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 48
 DEFAULT_INTERVAL_HOURS = 6
+#: 非手动同步的缓存时间：30 分钟内不重复更新，避免任务 / 设置保存时反复抓取
+AUTO_SYNC_COOLDOWN_MINUTES = 30
+#: 活动通知回顾未来几天的开始 / 结束节点
+NOTIFY_DAYS = 7
+NOTIFY_MAX_ITEMS = 24
 MAX_ACTIVITY_NAME = 80
 MAX_ACTIVITY_COVER = 500
 MAX_SYNC_MESSAGE = 300
@@ -68,7 +81,7 @@ COVER_MEDIA_TYPES = {
     "webp": "image/webp",
     "gif": "image/gif",
 }
-#: 明日方舟 SRA 数据不带配图，用 PRTS 活动一览补齐
+#: 明日方舟 SRA 数据不带配图且活动不全，用 PRTS 活动一览补齐并作为主数据源
 PRTS_ACTIVITY_URL = "https://prts.wiki/w/%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88"
 PRTS_HEADERS = {"User-Agent": "AUTO-MAS"}
 _PRTS_ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
@@ -78,6 +91,16 @@ _PRTS_IMAGE = re.compile(r'src="(https://media\.prts\.wiki/[^"]+)"')
 _PRTS_THUMB_WIDTH = re.compile(r"/\d+px-")
 _PRTS_TAG = re.compile(r"<[^>]+>")
 _PRTS_START = re.compile(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})")
+_PRTS_END_TIME = re.compile(r'data-time="\d+,(\d+)"')
+_PRTS_RENDER_TIME = re.compile(r'data-time="(\d+),\d+"')
+
+#: 终末地官方活动数据（AKEData）：比 SRA 多出馈赠 / 趣味 / 预告活动，时间也更准
+AKEDATA_BASE_URL = "https://data.akedata.wiki"
+AKEDATA_MANIFEST_URL = AKEDATA_BASE_URL + "/manifest.json"
+AKEDATA_ACTIVITY_IMAGE_PATH = (
+    "/public/images/assets/beyond/dynamicassets/gameplay/ui/sprites/activity/"
+)
+AKEDATA_TIMEOUT_SECONDS = 30
 
 #: 原神 SRA 缺配图的活动用官方活动公告横幅补齐
 MIHOYO_ANN_LIST_URL = (
@@ -118,6 +141,87 @@ _NODWIKI_CARD = re.compile(
 _NODWIKI_TITLE = re.compile(r"<strong[^>]*>(.*?)</strong>", re.S | re.I)
 _NODWIKI_CI = re.compile(r'data-ci-r2="([^"]+)"', re.I)
 _NODWIKI_TAG = re.compile(r"<[^>]+>")
+_NODWIKI_SMALL = re.compile(r"<small[^>]*>(.*?)</small>", re.S | re.I)
+_NODWIKI_MD_RANGE = re.compile(
+    r"(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2}):(\d{2})|(维护后))?"
+    r"\s*[–\-—~至]\s*"
+    r"(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2}):(\d{2}))?"
+)
+
+#: Biligame Wiki 的 SMW 活动查询：原神 / 星穹铁道的活动一览比 SRA 完整
+BILIGAME_ASK_TEMPLATE = (
+    "{{#ask:[[分类:活动]]|?名称|?开始时间|?结束时间|?类型|?图"
+    "|sort=开始时间|order=desc|limit=80}}"
+)
+BILIGAME_ACTIVITY_API = "https://wiki.biligame.com/{wiki}/api.php"
+_SMW_CELL = re.compile(r'<td[^>]*class="([^"]*)"[^>]*>(.*?)</td>', re.S | re.I)
+_CN_DATE_RE = re.compile(
+    r"(\d{1,2})\s*(\d{1,2})月\s*(\d{4})\s*(\d{1,2}):(\d{2})"
+)
+_SLASH_DATE_RE = re.compile(
+    r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s*(\d{1,2}):(\d{2})"
+)
+
+#: 原神 / 星穹铁道官方公告：用于补 SRA 与 Wiki 都遗漏的版本活动，并给出准确起止时间
+MIHOYO_ANN_CONTENT_SOURCES: dict[str, dict[str, Any]] = {
+    "ys": {
+        "list_url": MIHOYO_ANN_LIST_URL,
+        "content_url": (
+            "https://hk4e-api.mihoyo.com/common/hk4e_cn/announcement/api/getAnnContent"
+        ),
+        "params": {
+            "game": "hk4e",
+            "game_biz": "hk4e_cn",
+            "lang": "zh-cn",
+            "bundle_id": "hk4e_cn",
+            "platform": "pc",
+            "region": "cn_gf01",
+            "level": "55",
+            "uid": "100000000",
+        },
+    },
+    "sr": {
+        "list_url": (
+            "https://hkrpg-api.mihoyo.com/common/hkrpg_cn/announcement/api/getAnnList"
+        ),
+        "content_url": (
+            "https://hkrpg-api.mihoyo.com/common/hkrpg_cn/announcement/api/getAnnContent"
+        ),
+        "params": {
+            "game": "hkrpg",
+            "game_biz": "hkrpg_cn",
+            "lang": "zh-cn",
+            "bundle_id": "hkrpg_cn",
+            "platform": "pc",
+            "region": "prod_gf_cn",
+            "level": "65",
+            "uid": "100000000",
+        },
+    },
+}
+_ANN_TEXT_DATE_RANGE = re.compile(
+    r"(?:整体)?(?:活动时间|开启时间|游玩时间|活动日期|开放时间)"
+    r"[^0-9]{0,20}"
+    r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s*(\d{1,2}):(\d{2})(?::\d{2})?"
+    r"[^0-9]{0,16}"
+    r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s*(\d{1,2}):(\d{2})(?::\d{2})?"
+)
+_ANN_EXCLUDE_WORDS = (
+    "创作", "征集", "绘画", "摄影", "比赛", "赛事", "激励", "问卷", "调研",
+    "访谈", "社区", "声明", "更新说明", "修复", "优化", "维护", "预下载",
+    "祈愿", "跃迁", "礼包", "商城", "上架", "装扮", "时装", "米游社",
+)
+
+#: 鸣潮官方 TapTap 动态：活动预告帖带准确活动时间与官方宣传图
+WW_TAPTAP_FEED_URL = "https://www.taptap.cn/app/234280/topic?type=official&page={page}"
+WW_TAPTAP_PAGES = 2
+_WW_TAPTAP_ANCHOR = re.compile(
+    r'<a[^>]*class="[^"]*moment-article__link[^"]*"[^>]*href="/moment/(\d+)[^"]*"[^>]*>(.*?)</a>',
+    re.S | re.I,
+)
+_WW_VERSION_STARTS: dict[str, datetime] = {
+    "4.0": datetime(2026, 12, 22, 11, 0, tzinfo=UTC8),
+}
 
 #: 星塔旅人官方公告列表（活动说明的 thumbnail 即活动封面）
 XTLR_NEWS_URL = "https://stellasora.yostar.cn/api/resource/news?index={index}"
@@ -138,6 +242,7 @@ STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("ys", "深境螺旋", "ys-abyss.jpg"),
     ("ys", "风之歌与花之名", "ys-windsong.jpg"),
     ("sr", "混沌回忆", "sr-moc.jpg"),
+    ("sr", "异相仲裁", "sr-yixiang.jpg"),
     ("zzz", "满格音浪大作战", "zzz-mange.jpg"),
     ("zzz", "星途赴约", "zzz-xingtu.jpg"),
     ("zzz", "「嗯呢」从天降", "zzz-enen.jpg"),
@@ -148,6 +253,7 @@ STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("zzz", "惊喜派送中", "zzz-jingxi.jpg"),
     ("zzz", "数据悬赏", "zzz-shuju.jpg"),
     ("zzz", "咔嚓！热点追踪", "zzz-kacha.jpg"),
+    ("zzz", "戏梦不知归处", "zzz-ximeng.jpg"),
     ("nte", "环期赏令", "nte-huanqi-ling.jpg"),
     ("nte", "异象竞逐", "nte-yixiang.jpg"),
     ("nte", "昔日旧影", "nte-xiri.jpg"),
@@ -155,9 +261,28 @@ STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("nte", "零度同行", "nte-lingdu.jpg"),
     ("nte", "活力焕能", "nte-huoli.jpg"),
     ("ww", "风之所向", "ww-fengzhi.jpg"),
+    ("ww", "方块对决", "ww-fangkuaiduijue.jpg"),
     ("xtlr", "紧急悬赏", "xtlr-xuanshang.jpg"),
     ("xtlr", "灾变防线", "xtlr-zaiabian.jpg"),
     ("xtlr", "巅峰巡回", "xtlr-xunhui.jpg"),
+    ("nikki", "流年金颂", "nikki-liunian.jpg"),
+    ("nikki", "虹彩的赠礼", "nikki-hongcai.jpg"),
+    ("nikki", "奇迹之旅", "nikki-qiji.jpg"),
+    ("nikki", "梦织新岁", "nikki-mengzhi.jpg"),
+    ("nikki", "与繁星相逢", "nikki-fanxing.jpg"),
+    ("nikki", "臻享累赠", "nikki-xufu.jpg"),
+    ("nikki", "旅间收集", "nikki-lvjian.jpg"),
+    ("end", "方兴！竞技大会", "end-fangxing.jpg"),
+    ("end", "丰碑揭示", "end-fengbei.jpg"),
+    ("end", "作战演练", "end-zuozhan.jpg"),
+    ("end", "漫野探奇", "end-manye.jpg"),
+    ("end", "蘑菇", "end-mogu.jpg"),
+    ("end", "蜜饼是我的祈愿", "end-mibing.jpg"),
+    ("end", "阵列建设", "end-zhenlie.jpg"),
+    ("end", "理智补给", "end-lizhi.jpg"),
+    ("end", "行军者的报到", "end-xingjun.jpg"),
+    ("end", "幸运萝卜", "end-lucky.jpg"),
+    ("end", "分拣吧", "end-guanli.jpg"),
 )
 STATIC_ACTIVITY_COVER_DIR = Path("ui") / "assets" / "activity"
 
@@ -428,6 +553,116 @@ def _trim_biligame_activity_frame(data: bytes) -> bytes:
         return data
 
 
+def _optimize_cover_bytes(data: bytes) -> bytes:
+    """压缩过大的活动头图：本地卡片最多显示约 700px 宽，压到 960px 以内体积可降一个数量级。"""
+    if not data or data[:6] in (b"GIF87a", b"GIF89a"):
+        return data
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+    except ImportError:
+        return data
+    try:
+        with Image.open(BytesIO(data)) as image:
+            width, height = image.size
+            if width <= 960 and height <= 720 and len(data) <= 350 * 1024:
+                return data
+            image.load()
+            scale = min(960 / max(width, 1), 720 / max(height, 1), 1.0)
+            if scale < 1.0:
+                resized = image.resize(
+                    (max(1, round(width * scale)), max(1, round(height * scale))),
+                    Image.LANCZOS,
+                )
+            else:
+                resized = image.copy()
+            out = BytesIO()
+            is_png = data.startswith(b"\x89PNG\r\n\x1a\n")
+            is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+            has_alpha = False
+            if is_png and resized.mode in ("RGBA", "LA"):
+                alpha_low, _ = resized.getchannel("A").getextrema()
+                has_alpha = alpha_low < 250
+            if is_png and resized.mode in ("RGBA", "LA") and has_alpha:
+                resized.save(out, "PNG", optimize=True)
+            elif is_png and resized.mode == "P":
+                resized.save(out, "PNG", optimize=True)
+            elif is_webp:
+                resized.convert("RGB").save(out, "WEBP", quality=80, method=4)
+            else:
+                resized.convert("RGB").save(
+                    out, "JPEG", quality=82, optimize=True, progressive=True
+                )
+            optimized = out.getvalue()
+            return optimized if 0 < len(optimized) < len(data) else data
+    except Exception:  # noqa: BLE001 - 压缩失败退回原图
+        return data
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _resolve_nodwiki_image_url(link: str, headers: Mapping[str, str]) -> str:
+    """NodWiki 的 /nte-data/ 图片会 302 到静态 CDN；直接 GET 有时会被前置节点拖慢，
+    先用 HEAD 拿 CDN 地址再下载，失败则回退原地址。"""
+    if "nod.wiki/nte-data/images/" not in link:
+        return link
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        request = urllib.request.Request(link, headers=dict(headers), method="HEAD")
+        try:
+            with opener.open(request, timeout=10) as response:
+                location = response.headers.get("Location")
+        except urllib.error.HTTPError as exc:
+            location = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else None
+        if location and location.startswith("https://"):
+            return location
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        pass
+    return link
+
+
+def _download_bytes_via_curl(
+    link: str, headers: Mapping[str, str], *, timeout: int = 25
+) -> bytes:
+    """部分 NodWiki 静态 CDN 在 Python urllib 下连接会卡住，用系统 curl 兜底。"""
+    curl = shutil.which("curl") or shutil.which("curl.exe")
+    if not curl:
+        return b""
+    command = [
+        curl,
+        "-sS",
+        "-L",
+        "--max-time",
+        str(timeout),
+        "-H",
+        f"User-Agent: {headers.get('User-Agent', 'Mozilla/5.0')}",
+        "-H",
+        "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    ]
+    if headers.get("Referer"):
+        command.extend(["-H", f"Referer: {headers['Referer']}"])
+    command.append(link)
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=timeout + 5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return b""
+    if completed.returncode != 0:
+        return b""
+    raw = completed.stdout or b""
+    if not raw or len(raw) > MAX_COVER_BYTES:
+        return b""
+    return raw
+
+
 def cache_cover_sync(
     url: object, cache_dir: str | os.PathLike[str] | None
 ) -> str:
@@ -441,7 +676,9 @@ def cache_cover_sync(
         return ""
     directory = Path(cache_dir)
     is_biligame = "biligame.com" in link
-    key_source = f"biligame-frame-v1:{link}" if is_biligame else link
+    key_source = (
+        f"biligame-frame-v2:{link}" if is_biligame else f"cover-optimized-v1:{link}"
+    )
     key = _cover_url_key(key_source)
     try:
         for suffix in COVER_MEDIA_TYPES:
@@ -459,18 +696,32 @@ def cache_cover_sync(
     }
     if "hdslb.com" in link or "bilibili.com" in link:
         headers["Referer"] = "https://www.bilibili.com/"
+    elif "nod.wiki" in link:
+        headers["Referer"] = "https://nod.wiki/"
+    elif "tapimg.com" in link or "taptap.cn" in link:
+        headers["Referer"] = "https://www.taptap.cn/"
     elif is_biligame:
         headers["Referer"] = "https://wiki.biligame.com/"
+    elif "gamekee.com" in link:
+        headers["Referer"] = "https://www.gamekee.com/"
+    elif "yostar" in link or "yo-star.com" in link:
+        headers["Referer"] = "https://stellasora.yostar.cn/"
+    raw = b""
     try:
-        request = urllib.request.Request(link, headers=headers)
-        with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
-            raw = response.read(MAX_COVER_BYTES + 1)
+        fetch_link = _resolve_nodwiki_image_url(link, headers)
+        if "nod.wiki" in link or "cis3.net" in fetch_link:
+            raw = _download_bytes_via_curl(fetch_link, headers)
+        if not raw:
+            request = urllib.request.Request(fetch_link, headers=headers)
+            with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+                raw = response.read(MAX_COVER_BYTES + 1)
     except (urllib.error.URLError, OSError, TimeoutError, ValueError):
-        return ""
+        raw = raw if isinstance(raw, bytes) else b""
     if not raw or len(raw) > MAX_COVER_BYTES:
         return ""
     if is_biligame:
         raw = _trim_biligame_activity_frame(raw)
+    raw = _optimize_cover_bytes(raw)
     sniffed = _sniff_image(raw)
     if sniffed is None:
         return ""
@@ -589,6 +840,1840 @@ def _match_prts_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> st
 
 async def fetch_prts_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_prts_covers_sync)
+
+
+def fetch_ak_activities_sync() -> dict[str, Any]:
+    """抓取 PRTS 活动一览作为明日方舟主数据源：含赠礼/复刻等 SRA 漏掉的活动与配对宣传图。"""
+    request = urllib.request.Request(PRTS_ACTIVITY_URL, headers=PRTS_HEADERS)
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        page = response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+    now = datetime.now(UTC8)
+    horizon = now - timedelta(hours=ACTIVITY_STALE_HOURS)
+    render_match = _PRTS_RENDER_TIME.search(page)
+    render_seconds = int(render_match.group(1)) if render_match else 0
+    activities: list[dict[str, Any]] = []
+    for row in _PRTS_ROW.findall(page):
+        end_match = _PRTS_END_TIME.search(row)
+        cells = _PRTS_CELL.findall(row)
+        if end_match is None or len(cells) < 3:
+            continue
+        end_ts = int(end_match.group(1))
+        if render_seconds and abs(end_ts - render_seconds) <= 60:
+            continue
+        end_at = datetime.fromtimestamp(end_ts, UTC8)
+        if end_at <= horizon:
+            continue
+        start_match = _PRTS_START.search(_prts_text(cells[0]))
+        name_match = _PRTS_NAME.search(cells[1])
+        if start_match is None or name_match is None:
+            continue
+        name = _prts_text(name_match.group(1))
+        if not name:
+            continue
+        year, month, day, hour, minute = (int(value) for value in start_match.groups())
+        start_at = datetime(year, month, day, hour, minute, tzinfo=UTC8)
+        if end_at <= start_at:
+            continue
+        cover_match = _PRTS_IMAGE.search(row)
+        cover = ""
+        if cover_match is not None:
+            cover = activity_cover(
+                _PRTS_THUMB_WIDTH.sub("/1300px-", cover_match.group(1))
+            )
+        activities.append(
+            {
+                "name": name,
+                "kind": _prts_text(cells[2]),
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": cover,
+            }
+        )
+    activities.sort(key=lambda item: item["startTime"])
+    return {"activities": activities}
+
+
+def _fetch_json_sync(
+    url: str, *, timeout: int = AKEDATA_TIMEOUT_SECONDS
+) -> Mapping[str, Any]:
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json,text/plain,*/*", "User-Agent": "AutoMas-BetterMas-ActivityCalendar"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        payload = json.loads(response.read(16 * 1024 * 1024).decode("utf-8", errors="replace"))
+    if not isinstance(payload, Mapping):
+        raise ValueError("活动数据格式无法识别")
+    return payload
+
+
+def fetch_end_ake_activities_sync() -> dict[str, Any]:
+    """从终末地 AKEData 读取活动表：SRA 缺少的馈赠/趣味活动在这里都有。"""
+    manifest = _fetch_json_sync(AKEDATA_MANIFEST_URL)
+    versions = manifest.get("versions")
+    if not isinstance(versions, list) or not versions:
+        raise ValueError("AKEData manifest 缺少版本列表")
+    latest = str(manifest.get("latest") or "")
+    version = next(
+        (item for item in versions if isinstance(item, Mapping) and str(item.get("id")) == latest),
+        versions[-1],
+    )
+    if not isinstance(version, Mapping):
+        raise ValueError("AKEData 版本信息无法识别")
+    table_path = str(version.get("tableCfgPath") or "").strip("/")
+    base = f"{AKEDATA_BASE_URL}/{table_path}"
+    activities_table = _fetch_json_sync(f"{base}/ActivityTable.json")
+    time_table = _fetch_json_sync(f"{base}/TimeRangeTable.json")
+    text_table = _fetch_json_sync(f"{base}/I18nTextTable_CN.json")
+
+    def resolve_text(ref: object) -> str:
+        if isinstance(ref, Mapping):
+            ref = ref.get("id")
+        if ref is None:
+            return ""
+        return str(text_table.get(str(ref)) or "").strip()
+
+    now = datetime.now(UTC8)
+    horizon = now - timedelta(hours=ACTIVITY_STALE_HOURS)
+    seen: set[tuple[str, str]] = set()
+    activities: list[dict[str, Any]] = []
+    for activity in activities_table.values():
+        if not isinstance(activity, Mapping):
+            continue
+        name = resolve_text(activity.get("name"))
+        if not name:
+            continue
+        time_id = activity.get("timeId")
+        time_node = time_table.get(str(time_id)) if time_id is not None else None
+        ranges = time_node.get("timeRangeList") if isinstance(time_node, Mapping) else None
+        if not isinstance(ranges, list):
+            continue
+        tab_img = str(activity.get("tabImg") or "").strip()
+        cover_url = ""
+        if tab_img and not _match_static_cover({"game": "end", "name": name}):
+            cover_url = (
+                AKEDATA_BASE_URL
+                + AKEDATA_ACTIVITY_IMAGE_PATH
+                + urllib.parse.quote(tab_img, safe="")
+                + ".png"
+            )
+        # timeRangeList 头一条是国服时间，其余是其他时区的重复项，只取第一条避免重复活动
+        item = ranges[0] if ranges else None
+        if not isinstance(item, Mapping):
+            continue
+        start_at = parse_time(item.get("openTime"))
+        end_at = parse_time(item.get("closeTime"))
+        if start_at is None or end_at is None or end_at <= start_at:
+            continue
+        if end_at <= horizon:
+            continue
+        key = (name, iso(start_at))
+        if key in seen:
+            continue
+        seen.add(key)
+        activities.append(
+            {
+                "name": name,
+                "kind": "活动",
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": cover_url,
+            }
+        )
+    activities.sort(key=lambda item: item["startTime"])
+    if not activities:
+        raise ValueError("AKEData 没有可用活动")
+    return {"activities": activities}
+
+
+async def fetch_xtlr_official_activities() -> dict[str, Any]:
+    """借用宿主现有的星塔旅人官方 CMS 抓取（含未来雪愿节活动），失败时由调用方回退 SRA。"""
+
+    def _load_provider() -> Any:
+        from app.tools.common.game_calendar import stella  # type: ignore[import-not-found]
+
+        return stella
+
+    provider = await asyncio.to_thread(_load_provider)
+    payload = await provider.fetch_official_activities(force=True)
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("activities"), list):
+        raise ValueError("星塔旅人官方活动数据格式无法识别")
+    if not payload["activities"]:
+        raise ValueError("星塔旅人官方活动数据为空")
+    return dict(payload)
+
+
+def _strip_html_text(fragment: object) -> str:
+    text = html.unescape(str(fragment or ""))
+    text = re.sub(r"<(?:br|/p|/div|/li)[^>]*>", " ", text, flags=re.I)
+    text = _NODWIKI_TAG.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _parse_activity_time_text(text: object) -> datetime | None:
+    clean = _NODWIKI_TAG.sub("", html.unescape(str(text or ""))).strip()
+    match = _CN_DATE_RE.search(clean)
+    if match is not None:
+        day, month, year, hour, minute = (int(value) for value in match.groups())
+        try:
+            return datetime(year, month, day, hour, minute, tzinfo=UTC8)
+        except ValueError:
+            return None
+    match = _SLASH_DATE_RE.search(clean)
+    if match is not None:
+        year, month, day, hour, minute = (int(value) for value in match.groups())
+        try:
+            return datetime(year, month, day, hour, minute, tzinfo=UTC8)
+        except ValueError:
+            return None
+    return None
+
+
+def fetch_biligame_activities_sync(wiki: str) -> dict[str, Any]:
+    """通过 Biligame Wiki 的 SMW 查询读取活动一览（原神 / 星穹铁道）。"""
+    payload_data = urllib.parse.urlencode(
+        {
+            "action": "parse",
+            "format": "json",
+            "contentmodel": "wikitext",
+            "prop": "text",
+            "text": BILIGAME_ASK_TEMPLATE,
+        }
+    ).encode("utf-8")
+    headers = dict(BILIGAME_HEADERS)
+    headers["Referer"] = f"https://wiki.biligame.com/{wiki}/"
+    request = urllib.request.Request(
+        BILIGAME_ACTIVITY_API.format(wiki=wiki), data=payload_data, headers=headers
+    )
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    text = (
+        payload.get("parse", {}).get("text", {}).get("*", "")
+        if isinstance(payload, Mapping)
+        else ""
+    )
+    activities: list[dict[str, Any]] = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", str(text), re.S | re.I):
+        cells: dict[str, str] = {}
+        for classes, content in _SMW_CELL.findall(row):
+            key = classes.split()[0] if classes.split() else ""
+            if key:
+                cells[key] = _strip_html_text(content)
+        name = cells.get("名称", "").strip()
+        if not name:
+            continue
+        start_at = _parse_activity_time_text(cells.get("开始时间"))
+        end_at = _parse_activity_time_text(cells.get("结束时间"))
+        if start_at is None or end_at is None or end_at <= start_at:
+            continue
+        activities.append(
+            {
+                "name": name,
+                "kind": cells.get("类型") or "活动",
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": "",
+            }
+        )
+    if not activities:
+        raise ValueError("Biligame 活动一览没有可用数据")
+    activities.sort(key=lambda item: item["startTime"])
+    return {"activities": activities}
+
+
+def _mihoyo_announcement_is_activity(code: str, title: str) -> bool:
+    if not title or "「" not in title or "」" not in title:
+        return False
+    if any(word in title for word in _ANN_EXCLUDE_WORDS):
+        return False
+    if code == "ys":
+        return "」活动" in title
+    if code == "sr":
+        return "」活动" in title or "」：" in title or "活动" in title
+    return "活动" in title
+
+
+def _mihoyo_announcement_name(title: str) -> str:
+    match = re.search(r"「([^」]{1,48})」", title)
+    return match.group(1).strip() if match is not None else ""
+
+
+def _mihoyo_announcement_time_range(text: str) -> tuple[datetime, datetime] | None:
+    match = _ANN_TEXT_DATE_RANGE.search(text)
+    if match is None:
+        return None
+    values = [int(value) for value in match.groups()]
+    try:
+        start_at = datetime(*values[:5], tzinfo=UTC8)
+        end_at = datetime(*values[5:], tzinfo=UTC8)
+    except ValueError:
+        return None
+    if end_at <= start_at:
+        return None
+    return start_at, end_at
+
+
+def fetch_mihoyo_ann_activities_sync(code: str) -> dict[str, Any]:
+    """从原神 / 星穹铁道官方公告补全活动：活动标题 + 正文中的活动起止时间 + 公告横幅。"""
+    source = MIHOYO_ANN_CONTENT_SOURCES.get(code)
+    if not isinstance(source, Mapping):
+        raise ValueError("未知的官方公告来源")
+    params = source["params"]
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "AutoMas-BetterMas-ActivityCalendar",
+    }
+    list_url = str(source["list_url"])
+    if "?" not in list_url:
+        list_url = list_url + "?" + urllib.parse.urlencode(params)
+    with urllib.request.urlopen(
+        urllib.request.Request(list_url, headers=headers), timeout=SRA_TIMEOUT_SECONDS
+    ) as response:
+        list_payload = json.loads(response.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    banners: dict[str, str] = {}
+    groups = list_payload.get("data", {}).get("list", []) if isinstance(list_payload, Mapping) else []
+    if isinstance(groups, list):
+        for group in groups:
+            if not isinstance(group, Mapping):
+                continue
+            for item in group.get("list", []) or []:
+                if not isinstance(item, Mapping):
+                    continue
+                cover = activity_cover(item.get("banner"))
+                if cover and item.get("ann_id") is not None:
+                    banners[str(item.get("ann_id"))] = cover
+    content_url = str(source["content_url"]) + "?" + urllib.parse.urlencode(params)
+    with urllib.request.urlopen(
+        urllib.request.Request(content_url, headers=headers), timeout=SRA_TIMEOUT_SECONDS
+    ) as response:
+        content_payload = json.loads(
+            response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+        )
+    entries = (
+        content_payload.get("data", {}).get("list", [])
+        if isinstance(content_payload, Mapping)
+        else []
+    )
+    activities: list[dict[str, Any]] = []
+    for item in entries or []:
+        if not isinstance(item, Mapping):
+            continue
+        title = _strip_html_text(item.get("title"))
+        if not _mihoyo_announcement_is_activity(code, title):
+            continue
+        name = _mihoyo_announcement_name(title)
+        if not name:
+            continue
+        time_range = _mihoyo_announcement_time_range(_strip_html_text(item.get("content")))
+        if time_range is None:
+            continue
+        start_at, end_at = time_range
+        activities.append(
+            {
+                "name": name,
+                "kind": "活动",
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": banners.get(str(item.get("ann_id")), ""),
+            }
+        )
+    return {"activities": activities}
+
+
+def _parse_month_day_dt(
+    month: int, day: int, hour: int, minute: int, now: datetime
+) -> datetime:
+    year = now.year
+    try:
+        candidate = datetime(year, month, day, hour, minute, tzinfo=UTC8)
+    except ValueError:
+        candidate = datetime(year, month, min(day, 28), hour, minute, tzinfo=UTC8)
+    if candidate < now - timedelta(days=180):
+        candidate = candidate.replace(year=year + 1)
+    return candidate
+
+
+def fetch_nte_nodwiki_activities_sync() -> dict[str, Any]:
+    """从 NodWiki 异环活动列表读取进行中与即将开放的活动：包含 SRA 漏掉的礼遇/探索/赛事活动。"""
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": "https://nod.wiki/",
+        "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    }
+    request = urllib.request.Request(NTE_NODWIKI_EVENTS_URL, headers=headers)
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        page = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+    now = datetime.now(UTC8)
+    activities: list[dict[str, Any]] = []
+    for card in _NODWIKI_CARD.findall(page):
+        title_match = _NODWIKI_TITLE.search(card)
+        small_match = _NODWIKI_SMALL.search(card)
+        if title_match is None or small_match is None:
+            continue
+        name = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
+        label = _strip_html_text(small_match.group(1))
+        range_match = _NODWIKI_MD_RANGE.search(label)
+        if not name or range_match is None:
+            continue
+        (
+            start_month,
+            start_day,
+            start_hour,
+            start_minute,
+            maintenance,
+            end_month,
+            end_day,
+            end_hour,
+            end_minute,
+        ) = range_match.groups()
+        start_at = _parse_month_day_dt(
+            int(start_month),
+            int(start_day),
+            int(start_hour) if start_hour else 11,
+            int(start_minute) if start_minute else 0,
+            now,
+        )
+        end_at = _parse_month_day_dt(
+            int(end_month),
+            int(end_day),
+            int(end_hour) if end_hour else 5,
+            int(end_minute) if end_minute else 59,
+            now,
+        )
+        if end_at <= start_at:
+            end_at = end_at.replace(year=end_at.year + 1)
+        if end_at <= start_at:
+            continue
+        image_match = _NODWIKI_CI.search(card)
+        cover = ""
+        if image_match is not None:
+            path = html.unescape(image_match.group(1)).strip()
+            if path:
+                cover = activity_cover(urljoin(NTE_NODWIKI_EVENTS_URL, path))
+        activities.append(
+            {
+                "name": name,
+                "kind": "活动",
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": cover,
+            }
+        )
+    if not activities:
+        raise ValueError("NodWiki 活动列表没有可用数据")
+    activities.sort(key=lambda item: item["startTime"])
+    return {"activities": activities}
+
+
+_WW_DATE_RE = re.compile(
+    r"(\d{4})[年/\-](\d{1,2})[月/\-](\d{1,2})日?\s*(\d{1,2}):(\d{2})"
+)
+
+
+def fetch_ww_taptap_activities_sync() -> dict[str, Any]:
+    """从鸣潮官方 TapTap 账号动态读取活动预告：取活动名、活动时间与首张官方配图。"""
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    }
+    now = datetime.now(UTC8)
+    activities: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for page_no in range(1, WW_TAPTAP_PAGES + 1):
+        url = WW_TAPTAP_FEED_URL.format(page=page_no)
+        try:
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+                page = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+            continue
+        anchors = list(_WW_TAPTAP_ANCHOR.finditer(page))
+        for index, anchor in enumerate(anchors):
+            body = anchor.group(2)
+            title_match = re.search(
+                r'itemprop="name"[^>]*>(.*?)</span>', body, re.S | re.I
+            )
+            if title_match is None:
+                continue
+            title = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
+            if not any(word in title for word in ("活动预告", "活动说明", "即将开启")):
+                continue
+            text = _strip_html_text(body)
+            time_marker = text.find("活动时间")
+            if time_marker < 0:
+                continue
+            name_match = re.search(r"[<＜《「]([^>＞》」]+)[>＞》」]", title)
+            if name_match is None:
+                continue
+            name = name_match.group(1).strip()
+            if not name or name in seen_names:
+                continue
+            window = text[time_marker : time_marker + 180]
+            dates = _WW_DATE_RE.findall(window)
+            parsed_dates: list[datetime] = []
+            for year, month, day, hour, minute in dates:
+                try:
+                    parsed_dates.append(
+                        datetime(int(year), int(month), int(day), int(hour), int(minute), tzinfo=UTC8)
+                    )
+                except ValueError:
+                    continue
+            start_at: datetime | None = None
+            end_at: datetime | None = None
+            if len(parsed_dates) >= 2:
+                start_at, end_at = parsed_dates[0], parsed_dates[1]
+            elif parsed_dates:
+                end_at = parsed_dates[0]
+                version_match = re.search(r"(\d+\.\d+)\s*版本更新后", window)
+                if version_match is not None:
+                    start_at = _WW_VERSION_STARTS.get(version_match.group(1))
+                if start_at is None:
+                    start_at = now.replace(hour=11, minute=0, second=0, microsecond=0)
+            if start_at is None or end_at is None or end_at <= start_at:
+                continue
+            tail_end = anchors[index + 1].start() if index + 1 < len(anchors) else len(page)
+            tail = page[anchor.end() : tail_end]
+            cover = ""
+            for src in re.findall(r'<img[^>]+src="(https://img2-tc\.tapimg\.com/[^"]+)"', tail):
+                candidate = html.unescape(src)
+                if candidate.lower().endswith(".gif"):
+                    continue
+                cover = activity_cover(candidate)
+                if cover:
+                    break
+            seen_names.add(name)
+            activities.append(
+                {
+                    "name": name,
+                    "kind": "活动",
+                    "startTime": iso(start_at),
+                    "endTime": iso(end_at),
+                    "cover": cover,
+                }
+            )
+    return {"activities": activities}
+
+
+def _activities_overlap(
+    first: Mapping[str, Any], second: Mapping[str, Any]
+) -> bool:
+    start_a = parse_time(first.get("startTime"))
+    end_a = parse_time(first.get("endTime"))
+    start_b = parse_time(second.get("startTime"))
+    end_b = parse_time(second.get("endTime"))
+    if end_a is None or end_b is None:
+        return True
+    if start_a is None:
+        start_a = end_a
+    if start_b is None:
+        start_b = end_b
+    return min(end_a, end_b) > max(start_a, start_b) - timedelta(days=2)
+
+
+def _find_same_activity(
+    activities: list[dict[str, Any]], candidate: Mapping[str, Any]
+) -> int:
+    cand_key = _title_key(candidate.get("name"))
+    if not cand_key:
+        return -1
+    for index, existing in enumerate(activities):
+        other_key = _title_key(existing.get("name"))
+        if not other_key:
+            continue
+        if cand_key == other_key:
+            return index
+        if len(cand_key) >= 4 and len(other_key) >= 4 and (
+            cand_key in other_key or other_key in cand_key
+        ):
+            if _activities_overlap(existing, candidate):
+                return index
+    return -1
+
+
+def _merge_source_activities(
+    *batches: tuple[list[dict[str, Any]], int],
+) -> list[dict[str, Any]]:
+    """合并多个活动源并去重：同活动优先保留优先级高（更权威）的来源。"""
+    merged: list[dict[str, Any]] = []
+    for items, priority in batches:
+        for raw in items or []:
+            if not isinstance(raw, Mapping):
+                continue
+            candidate = dict(raw)
+            candidate["_priority"] = priority
+            index = _find_same_activity(merged, candidate)
+            if index < 0:
+                merged.append(candidate)
+                continue
+            existing = merged[index]
+            existing_priority = int(existing.get("_priority") or 0)
+            if priority > existing_priority:
+                merged[index] = candidate
+            elif priority == existing_priority:
+                existing_end = parse_time(existing.get("endTime"))
+                candidate_end = parse_time(candidate.get("endTime"))
+                if candidate_end is not None and (
+                    existing_end is None or candidate_end > existing_end
+                ):
+                    merged[index] = candidate
+                elif candidate.get("cover") and not existing.get("cover"):
+                    merged[index] = candidate
+            elif candidate.get("cover") and not existing.get("cover"):
+                existing["cover"] = candidate["cover"]
+    return [
+        {key: value for key, value in item.items() if key != "_priority"}
+        for item in merged
+    ]
+
+
+# ==================== 蔚蓝档案 / 无限暖暖 / 重返未来1999 / 碧蓝航线 ====================
+
+def _sra_simple_activities(
+    payload: object, *, now: datetime
+) -> list[dict[str, Any]]:
+    """把 SRA 原始 JSON 转成各源通用的活动条目（供多源合并使用）。"""
+    if not isinstance(payload, Mapping):
+        return []
+    items = payload.get("activities")
+    if not isinstance(items, list):
+        return []
+    horizon = to_tz(now) - timedelta(hours=ACTIVITY_STALE_HOURS)
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip()
+        start_at = parse_time(item.get("startTime"))
+        end_at = parse_time(item.get("endTime"))
+        if not name or end_at is None or end_at < horizon:
+            continue
+        if start_at is not None and start_at > end_at:
+            start_at = None
+        dedupe_key = (name, iso(start_at) if start_at else iso(end_at))
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        out.append(
+            {
+                "name": name[:MAX_ACTIVITY_NAME],
+                "kind": str(item.get("kind") or "").strip(),
+                "startTime": iso(start_at) if start_at else iso(end_at),
+                "endTime": iso(end_at),
+                "cover": activity_cover(item.get("cover")),
+            }
+        )
+    return out
+
+
+# ---- 蔚蓝档案：GameKee 活动接口（带 GameKee 配图），失败回退 SRA 国服 ----
+
+BA_GAMEKEE_ACTIVITY_URL = "https://www.gamekee.com/v1/activity/page-list"
+BA_GAMEKEE_HEADERS = {
+    "game-alias": "ba",
+    "Accept": "application/json, text/plain, */*",
+    "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    "Referer": "https://www.gamekee.com/ba/huodong/16",
+}
+
+
+def _epoch_to_datetime(value: object) -> datetime | None:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    if number > 1e12:
+        number /= 1000.0
+    try:
+        return datetime.fromtimestamp(number, UTC8)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def fetch_ba_activities_sync(now: datetime | None = None) -> dict[str, Any]:
+    """蔚蓝档案国服：读取 GameKee 活动列表（含总力/多倍/活动分类与封面）。"""
+    now = to_tz(now) if now is not None else datetime.now(UTC8)
+    params = {
+        "serverId": 16,
+        "page_no": 1,
+        "limit": 100,
+        "status": 0,
+        "importance": 0,
+        "sort": -1,
+        "keyword": "",
+    }
+    request = urllib.request.Request(
+        f"{BA_GAMEKEE_ACTIVITY_URL}?{urllib.parse.urlencode(params)}",
+        headers=BA_GAMEKEE_HEADERS,
+    )
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    rows = payload.get("data") if isinstance(payload, Mapping) else None
+    if not isinstance(rows, list):
+        raise ValueError("GameKee 蔚蓝档案活动接口返回格式异常")
+    horizon = now - timedelta(hours=ACTIVITY_STALE_HOURS)
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in rows:
+        if not isinstance(item, Mapping):
+            continue
+        title = html.unescape(str(item.get("title") or ""))
+        title = re.sub(r"[\ufeff\u200b-\u200d\u2060]", "", title).strip()
+        start_at = _epoch_to_datetime(item.get("begin_at"))
+        end_at = _epoch_to_datetime(item.get("end_at"))
+        if not title or start_at is None or end_at is None:
+            continue
+        if end_at < horizon or end_at <= start_at:
+            continue
+        key = (title, iso(start_at))
+        if key in seen:
+            continue
+        seen.add(key)
+        picture = str(item.get("picture") or "").strip()
+        if picture.startswith("//"):
+            picture = "https:" + picture
+        out.append(
+            {
+                "name": title[:MAX_ACTIVITY_NAME],
+                "kind": str(item.get("activity_kind_name") or "").strip(),
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": activity_cover(picture),
+            }
+        )
+    out.sort(key=lambda entry: (entry["startTime"], entry["name"]))
+    if not out:
+        raise ValueError("GameKee 蔚蓝档案没有可用活动")
+    return {"activities": out}
+
+
+# ---- 无限暖暖：SRA 活动时刻表 + TapTap 官方活动帖（配图 / 新活动 / 修正期数） ----
+
+NIKKI_SRA_CODE = "infinitynikki"
+NIKKI_TAPTAP_FEED_URL = "https://www.taptap.cn/forum/g406374?type=official&page={page}"
+NIKKI_TAPTAP_PAGES = 6
+_NIKKI_HEADING_RE = re.compile(r"^[^「」]{0,8}「([^「」]{2,24})」(?!.{0,2}版本)")
+_NIKKI_RANGE_RE = re.compile(
+    r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日\s*"
+    r"(?:(\d{1,2}):(\d{2})|(?:版本)?更新后)?\s*"
+    r"[—\-~至]+\s*"
+    r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日\s*"
+    r"(?:(\d{1,2}):(\d{2}))?"
+)
+
+
+def _now_cn_datetime(
+    year: str | None,
+    month: str,
+    day: str,
+    hour: int,
+    minute: int,
+    *,
+    reference: datetime,
+    roll_forward: bool = True,
+) -> datetime | None:
+    try:
+        y = int(year) if year else reference.year
+        dt = datetime(y, int(month), int(day), hour, minute, tzinfo=UTC8)
+    except ValueError:
+        return None
+    if not year and roll_forward:
+        if dt < reference - timedelta(days=180):
+            try:
+                dt = dt.replace(year=dt.year + 1)
+            except ValueError:
+                return None
+    return dt
+
+
+def _nikki_time_range(
+    text: str, *, reference: datetime, now: datetime
+) -> tuple[datetime, datetime] | None:
+    match = _NIKKI_RANGE_RE.search(text or "")
+    if match is None:
+        return None
+    (
+        y1,
+        m1,
+        d1,
+        h1,
+        mi1,
+        y2,
+        m2,
+        d2,
+        h2,
+        mi2,
+    ) = match.groups()
+    start_hour = int(h1) if h1 else (11 if "更新后" in match.group(0) else 5)
+    start_minute = int(mi1) if mi1 else 0
+    end_hour = int(h2) if h2 else 4
+    end_minute = int(mi2) if mi2 else 59
+    start_at = _now_cn_datetime(
+        y1, m1, d1, start_hour, start_minute, reference=reference
+    )
+    if start_at is None:
+        return None
+    end_ref = start_at
+    end_at = _now_cn_datetime(
+        y2, m2, d2, end_hour, end_minute, reference=end_ref, roll_forward=False
+    )
+    if end_at is None:
+        return None
+    if not y2 and end_at < start_at:
+        try:
+            end_at = end_at.replace(year=end_at.year + 1)
+        except ValueError:
+            return None
+    if end_at <= start_at or end_at < now - timedelta(hours=ACTIVITY_STALE_HOURS):
+        return None
+    return start_at, end_at
+
+
+def _tap_rich_rows(raw_html: str) -> list[dict[str, Any]]:
+    """提取 TapTap 帖子正文的富文本行，按顺序保留文本与配图。"""
+    marker = raw_html.find("tap-rich-content__row")
+    if marker < 0:
+        return []
+    segment = raw_html[max(0, marker - 200) : marker + 200_000]
+    rows: list[dict[str, Any]] = []
+    for _, body in re.findall(
+        r'<div[^>]*class="[^"]*tap-rich-content__row[^"]*"[^>]*'
+        r'data-rich-content-index="(\d+)"[^>]*>(.*?)</div>',
+        segment,
+        re.S,
+    ):
+        images = [
+            html.unescape(src)
+            for src in re.findall(r'<img[^>]+src="([^"]+)"', body)
+        ]
+        images = [
+            image
+            for image in images
+            if "tapimg.com" in image and not image.lower().split("?")[0].endswith(".gif")
+        ]
+        text = html.unescape(_NODWIKI_TAG.sub(" ", body))
+        text = re.sub(r"\s+", " ", text).strip()
+        rows.append({"text": text, "images": images})
+    return rows
+
+
+def _taptap_og_image(raw_html: str) -> str:
+    match = re.search(
+        r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', raw_html, re.I
+    )
+    if match is None:
+        match = re.search(
+            r'<meta[^>]+content="([^"]+)"[^>]+property="og:image"', raw_html, re.I
+        )
+    if match is None:
+        return ""
+    return activity_cover(html.unescape(match.group(1)))
+
+
+def _taptap_published_at(raw_html: str, fallback: datetime) -> datetime:
+    match = re.search(
+        r'<meta[^>]+content="([^"]+)"[^>]+(?:property|name)="(?:article:published_time|bytedance:published_time)"',
+        raw_html,
+        re.I,
+    )
+    if match is None:
+        match = re.search(
+            r'<meta[^>]+(?:property|name)="(?:article:published_time|bytedance:published_time)"[^>]+content="([^"]+)"',
+            raw_html,
+            re.I,
+        )
+    if match is not None:
+        parsed = parse_time(match.group(1))
+        if parsed is not None:
+            return parsed
+    return fallback
+
+
+def _taptap_feed_posts(
+    feed_url_template: str, pages: int, *, max_posts: int = 60
+) -> list[tuple[str, str]]:
+    """按页读取 TapTap 官方动态列表，返回 (moment_id, title)。"""
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    }
+    posts: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for page_no in range(1, pages + 1):
+        try:
+            request = urllib.request.Request(
+                feed_url_template.format(page=page_no), headers=headers
+            )
+            with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+                page = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+            continue
+        for anchor in _WW_TAPTAP_ANCHOR.finditer(page):
+            moment_id = anchor.group(1)
+            if moment_id in seen:
+                continue
+            body = anchor.group(2)
+            title_match = re.search(
+                r'itemprop="name"[^>]*>(.*?)</span>', body, re.S | re.I
+            )
+            if title_match is None:
+                continue
+            title = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
+            if not title:
+                continue
+            seen.add(moment_id)
+            posts.append((moment_id, title))
+            if len(posts) >= max_posts:
+                return posts
+    return posts
+
+
+def _nikki_clean_name(name: str) -> str:
+    text = str(name or "").strip()
+    match = re.search(r"「([^「」]+)」", text)
+    if match is not None:
+        return match.group(1).strip()[:MAX_ACTIVITY_NAME]
+    return text[:MAX_ACTIVITY_NAME]
+
+
+def _parse_nikki_activity_posts(
+    raw_html: str, *, now: datetime, reference: datetime
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """从无限暖暖官方活动帖提取活动（带活动时间）与仅封面索引。"""
+    activities: list[dict[str, Any]] = []
+    cover_map: dict[str, str] = {}
+    pending: dict[str, Any] | None = None
+    pending_images: list[str] = []
+
+    def finalize() -> None:
+        nonlocal pending
+        if pending is None:
+            return
+        name = _nikki_clean_name(pending.get("name") or "")
+        cover = next((item for item in pending.get("images", []) if item), "")
+        time_ranges = pending.get("time_ranges") or []
+        if cover and name:
+            cover_map.setdefault(_title_key(name), activity_cover(cover))
+        if name and time_ranges:
+            start_at, end_at = time_ranges[0]
+            activities.append(
+                {
+                    "name": name,
+                    "kind": "活动",
+                    "startTime": iso(start_at),
+                    "endTime": iso(end_at),
+                    "cover": activity_cover(cover) if cover else "",
+                }
+            )
+        pending = None
+
+    for row in _tap_rich_rows(raw_html):
+        # TapTap 富文本里配图通常放在下一个活动标题之前，先缓存，等标题出现再归属。
+        if row.get("images"):
+            pending_images.extend(row["images"])
+        text = str(row.get("text") or "").strip()
+        heading = None
+        if text and len(text) <= 60 and "活动时间" not in text and "活动规则" not in text:
+            heading_match = _NIKKI_HEADING_RE.match(text)
+            if heading_match is not None:
+                candidate = heading_match.group(1).strip()
+                if candidate and candidate not in ("昨日之城，明日之声", "活动说明"):
+                    heading = candidate
+        if heading is not None:
+            finalize()
+            pending = {
+                "name": heading,
+                "images": list(pending_images),
+                "time_ranges": [],
+            }
+            pending_images = []
+            continue
+        if pending is None:
+            continue
+        marker = text.find("活动时间")
+        if marker >= 0:
+            window = text[marker : marker + 160]
+            parsed = _nikki_time_range(window, reference=reference, now=now)
+            if parsed is not None:
+                pending["time_ranges"].append(parsed)
+        elif not pending["time_ranges"] and "—" in text and "年" in text and "月" in text:
+            parsed = _nikki_time_range(text[:160], reference=reference, now=now)
+            if parsed is not None and re.search(r"活动时间", text) is not None:
+                pending["time_ranges"].append(parsed)
+    finalize()
+    return activities, cover_map
+
+
+def fetch_nikki_activities_sync(now: datetime | None = None) -> dict[str, Any]:
+    """无限暖暖：SRA 时间线 + TapTap 官方活动提醒/活动说明补齐配图与当期新活动。"""
+    now = to_tz(now) if now is not None else datetime.now(UTC8)
+    sra_items: list[dict[str, Any]] = []
+    try:
+        raw_sra = fetch_sra_activities_sync(NIKKI_SRA_CODE)
+        sra_items = _sra_simple_activities(raw_sra, now=now)
+    except Exception:  # noqa: BLE001 - 官方动态仍可独立提供数据
+        sra_items = []
+    posts = _taptap_feed_posts(NIKKI_TAPTAP_FEED_URL, NIKKI_TAPTAP_PAGES, max_posts=60)
+    selected = [
+        (moment_id, title)
+        for moment_id, title in posts
+        if any(word in title for word in ("活动开启提醒", "活动说明"))
+    ][:6]
+    taptap_activities: list[dict[str, Any]] = []
+    cover_map: dict[str, str] = {}
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    }
+    for moment_id, _title in selected:
+        try:
+            request = urllib.request.Request(
+                f"https://www.taptap.cn/moment/{moment_id}", headers=headers
+            )
+            with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+                raw = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+            continue
+        reference = _taptap_published_at(raw, now)
+        parsed_activities, parsed_covers = _parse_nikki_activity_posts(
+            raw, now=now, reference=reference
+        )
+        taptap_activities.extend(parsed_activities)
+        for name_key, cover in parsed_covers.items():
+            cover_map.setdefault(name_key, cover)
+    # 合并前先规整名字（SRA 会带「」与活动后缀），再把 TapTap 的有效配图匹配到 SRA 活动上。
+    for item in sra_items:
+        item["name"] = _nikki_clean_name(item.get("name") or "")
+        if item.get("cover"):
+            continue
+        matched = _match_activity_name_cover(item, cover_map)
+        if matched:
+            item["cover"] = matched
+    merged = _merge_source_activities((taptap_activities, 3), (sra_items, 1))
+    if not merged:
+        raise ValueError("无限暖暖活动数据源暂不可用")
+    return {"activities": merged}
+
+
+# ---- 重返未来 1999：M9A 版本时间线 + TapTap 官方活动帖（细项活动与配图） ----
+
+R1999_M9A_CN_URL = "https://api.github.com/repos/MAA1999/M9A/contents/data/activity/cn.json"
+R1999_TAPTAP_FEED_URL = "https://www.taptap.cn/app/221062/topic?type=official&page={page}"
+R1999_TAPTAP_PAGES = 5
+_R1999_RANGE_RE = re.compile(
+    r"(?:(\d{4})[年/])?(\d{1,2})[/月](\d{1,2})日?\s*"
+    r"(\d{1,2}):(\d{2})\s*[-—~至]+\s*"
+    r"(?:(\d{4})[年/])?(\d{1,2})[/月](\d{1,2})日?\s*"
+    r"(\d{1,2}):(\d{2})"
+)
+_R1999_EXCLUDE = (
+    "征集", "卡池", "表情包", "壁纸", "EP", "PV", "角色介绍", "1分钟", "音乐", "原声",
+    "预下载", "更新公告", "更新维护", "维护公告", "问答", "访谈", "同人", "周边", "预售",
+    "展览", "手办", "礼包", "返场", "服饰", "潮流", "播报", "漫画", "壁纸",
+)
+_R1999_INCLUDE = ("活动", "开启", "开幕", "签到", "轶事", "玩法", "系统")
+
+
+def _r1999_title_name(title: str, time_window: str = "") -> str:
+    text = html.unescape(title or "").strip()
+    if "轶事" in text:
+        match = re.search(r"「([^」]+)」", time_window or "") or re.search(
+            r"「([^」]+)」", text
+        )
+        if match is not None:
+            return f"轶事 · {match.group(1).strip()}"[:MAX_ACTIVITY_NAME]
+    match = re.search(r"「([^」]+)」", text) or re.search(r"【([^】]+)】", text)
+    if match is not None:
+        core = match.group(1).strip()
+        if "签到" in text and "签到" not in core:
+            core = f"{core}签到活动"
+        elif "角色剧情" in text and "剧情" not in core:
+            core = f"{core}·角色剧情"
+        return core[:MAX_ACTIVITY_NAME]
+    cleaned = re.sub(
+        r"(即将开启|现已开启|正式开启|即将开幕|现已开幕|开幕).*$", "", text
+    ).strip("！!。 ")
+    cleaned = re.sub(r"^(策略布阵团战玩法|剧情拓展系统|全新活动|限时活动)", "", cleaned).strip()
+    return (cleaned or text or "活动")[:MAX_ACTIVITY_NAME]
+
+
+def _r1999_ranges_from_window(
+    window: str, *, reference: datetime, now: datetime
+) -> list[tuple[datetime, datetime]]:
+    ranges: list[tuple[datetime, datetime]] = []
+    for match in _R1999_RANGE_RE.finditer(window or ""):
+        y1, m1, d1, h1, mi1, y2, m2, d2, h2, mi2 = match.groups()
+        start_at = _now_cn_datetime(
+            y1, m1, d1, int(h1), int(mi1), reference=reference
+        )
+        if start_at is None:
+            continue
+        end_at = _now_cn_datetime(
+            y2, m2, d2, int(h2), int(mi2), reference=start_at, roll_forward=False
+        )
+        if end_at is None:
+            continue
+        if not y2 and end_at < start_at:
+            try:
+                end_at = end_at.replace(year=end_at.year + 1)
+            except ValueError:
+                continue
+        if end_at <= start_at or end_at < now - timedelta(hours=ACTIVITY_STALE_HOURS):
+            continue
+        ranges.append((start_at, end_at))
+    return ranges
+
+
+def _fetch_r1999_m9a_versions_sync(now: datetime) -> list[dict[str, Any]]:
+    request = urllib.request.Request(
+        R1999_M9A_CN_URL,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "AutoMas-BetterMas-ActivityCalendar",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    content = payload.get("content") if isinstance(payload, Mapping) else None
+    if not isinstance(content, str) or not content:
+        raise ValueError("M9A 活动数据为空")
+    raw = json.loads(base64.b64decode(content).decode("utf-8", errors="replace"))
+    if not isinstance(raw, Mapping):
+        raise ValueError("M9A 活动数据格式异常")
+    horizon = now - timedelta(hours=ACTIVITY_STALE_HOURS)
+    versions: list[dict[str, Any]] = []
+    for key, value in raw.items():
+        if not isinstance(value, Mapping):
+            continue
+        start_at = _epoch_to_datetime(value.get("start_time"))
+        end_at = _epoch_to_datetime(value.get("end_time"))
+        if start_at is None or end_at is None or end_at <= start_at or end_at < horizon:
+            continue
+        version_name = str(value.get("version_name") or "").strip()
+        label = f"{key} {version_name}".strip() if version_name else str(key)
+        versions.append(
+            {
+                "key": str(key),
+                "versionName": version_name,
+                "name": label[:MAX_ACTIVITY_NAME],
+                "startAt": start_at,
+                "endAt": end_at,
+            }
+        )
+    versions.sort(key=lambda item: item["startAt"])
+    return versions
+
+
+def fetch_r1999_activities_sync(now: datetime | None = None) -> dict[str, Any]:
+    """重返未来 1999：M9A 版本时间线 + TapTap 官方动态中的当期活动（带活动时间与配图）。"""
+    now = to_tz(now) if now is not None else datetime.now(UTC8)
+    versions: list[dict[str, Any]] = []
+    try:
+        versions = _fetch_r1999_m9a_versions_sync(now)
+    except Exception:  # noqa: BLE001 - TapTap 仍可提供当期活动
+        versions = []
+    version_keys = [item["versionName"] for item in versions if item.get("versionName")]
+    posts = _taptap_feed_posts(R1999_TAPTAP_FEED_URL, R1999_TAPTAP_PAGES, max_posts=60)
+    candidates: list[tuple[str, str, bool]] = []
+    for moment_id, title in posts:
+        if any(word in title for word in _R1999_EXCLUDE):
+            continue
+        is_version = any(key in title for key in version_keys) and "版本" in title and any(
+            word in title for word in ("现已开幕", "现已开启", "即将开启", "即将开幕")
+        )
+        if not is_version and not any(word in title for word in _R1999_INCLUDE):
+            continue
+        candidates.append((moment_id, title, is_version))
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    }
+    taptap_activities: list[dict[str, Any]] = []
+    version_covers: dict[str, str] = {}
+    seen_names: set[str] = set()
+    for moment_id, title, is_version in candidates[:18]:
+        try:
+            request = urllib.request.Request(
+                f"https://www.taptap.cn/moment/{moment_id}", headers=headers
+            )
+            with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+                raw = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+            continue
+        cover = _taptap_og_image(raw)
+        if is_version:
+            for key in version_keys:
+                if key in title and key not in version_covers and cover:
+                    version_covers[key] = cover
+            continue
+        reference = _taptap_published_at(raw, now)
+        marker = raw.find("tap-rich-content__row")
+        segment = raw[max(0, marker - 200) : marker + 80_000] if marker >= 0 else raw
+        plain = html.unescape(_NODWIKI_TAG.sub(" ", segment))
+        plain = re.sub(r"\s+", " ", plain)
+        time_marker = plain.find("活动时间")
+        if time_marker < 0:
+            time_marker = plain.find("开启时间")
+        if time_marker < 0:
+            continue
+        window = plain[time_marker : time_marker + 260]
+        ranges = _r1999_ranges_from_window(window, reference=reference, now=now)
+        if not ranges:
+            continue
+        name = _r1999_title_name(title, window)
+        name_key = _title_key(name)
+        if not name_key or name_key in seen_names:
+            continue
+        seen_names.add(name_key)
+        start_at = min(item[0] for item in ranges)
+        end_at = max(item[1] for item in ranges)
+        taptap_activities.append(
+            {
+                "name": name,
+                "kind": "活动",
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": cover,
+            }
+        )
+    version_entries: list[dict[str, Any]] = []
+    for item in versions:
+        version_entries.append(
+            {
+                "name": item["name"],
+                "kind": "版本主线",
+                "startTime": iso(item["startAt"]),
+                "endTime": iso(item["endAt"]),
+                "cover": version_covers.get(item["versionName"], ""),
+            }
+        )
+    merged = _merge_source_activities((version_entries, 1), (taptap_activities, 2))
+    if not merged:
+        raise ValueError("重返未来1999活动数据源暂不可用")
+    return {"activities": merged}
+
+
+# ---- 碧蓝航线：碧蓝海事局 WIKI「活动日历」维基文本 + 逐活动封面解析 ----
+
+AZUR_LANE_WIKI_API = "https://wiki.biligame.com/blhx/api.php"
+AZUR_LANE_WIKI_PAGE = "活动日历"
+AZUR_LANE_WIKI_HEADERS = {
+    "User-Agent": BILIGAME_HEADERS["User-Agent"],
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://wiki.biligame.com/blhx/",
+}
+AZUR_LANE_DEFAULT_COVER = (
+    "https://i0.hdslb.com/bfs/new_dyn/7be0c3be64a99903ee5f13d41236121e233114659.jpg"
+)
+AZUR_LANE_WORLD_COVER = (
+    "https://i0.hdslb.com/bfs/new_dyn/67bf8f9d99263e6aef28c0682903ae2f233114659.png"
+)
+_AZUR_LANE_ROW_RE = re.compile(
+    r"\[\[(?P<page>[^\]|]+?)(?:\|(?P<label>[^\]]*))?\]\]\s*"
+    r"<small>\s*"
+    r"(?:(?P<sy>\d{4})\.)?(?P<sm>\d{1,2})\.(?P<sd>\d{1,2})\s*[-~—–]\s*"
+    r"(?:(?P<ey>\d{4})\.)?(?P<em>\d{1,2})\.(?P<ed>\d{1,2})\s*"
+    r"</small>"
+)
+_AZUR_LANE_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.I)
+_AZUR_LANE_ATTR_RE = re.compile(r'([a-zA-Z_-]+)="([^"]*)"')
+_AZUR_LANE_THUMB_RE = re.compile(
+    r"^(https://patchwiki\.biligame\.com/images/[^/]+)/thumb/(.+?)/[^/]+$"
+)
+_AZUR_LANE_GENERIC_TOKENS = {
+    "活动", "限时", "开启", "特别", "特别巡游", "巡游", "投票", "回礼", "赠礼",
+    "福利", "签到", "挑战", "复刻", "版本", "准备", "作战", "计划", "剧情",
+    "纪念", "今日", "信标", "蓝图", "蓝图补完", "蓝图补完计划",
+}
+_AZUR_LANE_ICON_WORDS = (
+    "头像", "表情", "折扣券", "优惠券", "头像框", "小图", "徽章", "代币", "积分",
+    "奖券", "道具", "装备", "教材", "科研", "物资", "家具币", "聊天气泡", "角色卡",
+    "表情包", "小图标",
+)
+_AZUR_LANE_GOOD_WORDS = (
+    "预告图", "宣传图", "海报", "主视觉", "过场图", "活动福利", "活动图", "插画",
+    "贺图", "纪念图", "新闻图", "头图", "banner", "宣传",
+)
+_AZUR_LANE_VIDEO_WORDS = ("剧情图标", "视频", "pv封面", "实况")
+
+
+def _azurlane_api_json(
+    params: Mapping[str, Any], cache: dict[tuple[tuple[str, str], ...], Any]
+) -> Any:
+    key = tuple(sorted((str(k), str(v)) for k, v in params.items()))
+    if key in cache:
+        return cache[key]
+    query = urllib.parse.urlencode(params)
+    request = urllib.request.Request(
+        f"{AZUR_LANE_WIKI_API}?{query}", headers=AZUR_LANE_WIKI_HEADERS
+    )
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        data = json.loads(
+            response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        )
+    cache[key] = data
+    return data
+
+
+def _azurlane_imageinfo(
+    titles: list[str], cache: dict[tuple[tuple[str, str], ...], Any]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for index in range(0, len(titles), 20):
+        chunk = titles[index : index + 20]
+        data = _azurlane_api_json(
+            {
+                "action": "query",
+                "titles": "|".join(chunk),
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime",
+                "iiurlwidth": 960,
+                "format": "json",
+                "formatversion": "2",
+            },
+            cache,
+        )
+        for page in data.get("query", {}).get("pages", []):
+            info = (page.get("imageinfo") or [{}])[0]
+            if not info:
+                continue
+            out.append(
+                {
+                    "title": str(page.get("title") or ""),
+                    "url": str(info.get("thumburl") or info.get("url") or ""),
+                    "width": int(info.get("width") or 0),
+                    "height": int(info.get("height") or 0),
+                    "mime": str(info.get("mime") or ""),
+                    "source": "file",
+                }
+            )
+    return out
+
+
+def _azurlane_search_files(
+    query: str, cache: dict[tuple[tuple[str, str], ...], Any]
+) -> list[dict[str, Any]]:
+    query = query.strip()
+    if not query:
+        return []
+    data = _azurlane_api_json(
+        {
+            "action": "query",
+            "list": "search",
+            "srsearch": query,
+            "srnamespace": 6,
+            "srlimit": 6,
+            "format": "json",
+            "formatversion": "2",
+        },
+        cache,
+    )
+    titles = [item["title"] for item in data.get("query", {}).get("search", [])]
+    return _azurlane_imageinfo(titles, cache) if titles else []
+
+
+def _azurlane_date_files(
+    prefix: str, cache: dict[tuple[tuple[str, str], ...], Any]
+) -> list[dict[str, Any]]:
+    data = _azurlane_api_json(
+        {
+            "action": "query",
+            "list": "allimages",
+            "aiprefix": prefix,
+            "ailimit": 50,
+            "aiprop": "url|size|mime",
+            "format": "json",
+            "formatversion": "2",
+        },
+        cache,
+    )
+    out: list[dict[str, Any]] = []
+    for image in data.get("query", {}).get("allimages", []):
+        out.append(
+            {
+                "title": str(image.get("name") or ""),
+                "url": str(image.get("url") or ""),
+                "width": int(image.get("width") or 0),
+                "height": int(image.get("height") or 0),
+                "mime": str(image.get("mime") or ""),
+                "source": "date",
+            }
+        )
+    return out
+
+
+def _azurlane_page_images(
+    page: str, cache: dict[tuple[tuple[str, str], ...], Any]
+) -> list[dict[str, Any]]:
+    data = _azurlane_api_json(
+        {
+            "action": "parse",
+            "page": page,
+            "prop": "text",
+            "format": "json",
+            "formatversion": "2",
+        },
+        cache,
+    )
+    text = str((data.get("parse") or {}).get("text") or "")
+    out: list[dict[str, Any]] = []
+    for match in _AZUR_LANE_IMG_TAG_RE.finditer(text):
+        attrs = {
+            key: html.unescape(value)
+            for key, value in _AZUR_LANE_ATTR_RE.findall(match.group(0))
+        }
+        src = attrs.get("data-src") or attrs.get("src") or ""
+        if not src.startswith("http") or ".svg" in src.lower():
+            continue
+        width = int(re.sub(r"\D", "", attrs.get("width") or "0") or 0)
+        height = int(re.sub(r"\D", "", attrs.get("height") or "0") or 0)
+        thumb = _AZUR_LANE_THUMB_RE.match(src)
+        url = (
+            f"{thumb.group(1)}/{thumb.group(2)}" if thumb else src
+        )
+        title = attrs.get("alt") or Path(url.split("?")[0]).name
+        out.append(
+            {
+                "title": title,
+                "url": url,
+                "width": width,
+                "height": height,
+                "mime": "",
+                "source": "page",
+            }
+        )
+    return out
+
+
+def _azurlane_norm(text: object) -> str:
+    return re.sub(
+        r"[\s·•・：:！!？?（）()\[\]「」『』\-—–_/|,，。.]+", "", str(text or "")
+    ).lower()
+
+
+def _azurlane_strip_suffix(name: str) -> str:
+    return re.sub(r"[（(][^）)]*[）)]", "", str(name or "")).strip()
+
+
+def _azurlane_tokens(name: str) -> list[str]:
+    raw = _azurlane_strip_suffix(name)
+    parts = re.split(
+        r"[\s·•・：:！!？?（）()\[\]「」『』\-—–_/|,，。.]+", raw
+    )
+    out: list[str] = []
+    for part in parts:
+        part = part.strip()
+        if len(part) < 2 or part in _AZUR_LANE_GENERIC_TOKENS:
+            continue
+        out.append(part)
+    return out
+
+
+def _azurlane_search_queries(name: str) -> list[str]:
+    raw = _azurlane_strip_suffix(name)
+    for mark in ("「", "」", "『", "』"):
+        raw = raw.replace(mark, "")
+    queries: list[str] = []
+    if raw:
+        queries.append(raw)
+    tokens = _azurlane_tokens(name)
+    if tokens:
+        joined = " ".join(tokens[:3])
+        if joined and joined not in queries:
+            queries.append(joined)
+        longest = sorted(tokens, key=len, reverse=True)[0]
+        if longest and longest not in queries:
+            queries.append(longest)
+    return queries[:3]
+
+
+def _azurlane_cover_score(
+    name: str, page: str, candidate: Mapping[str, Any], used_count: int = 0
+) -> float:
+    width = int(candidate.get("width") or 0)
+    height = int(candidate.get("height") or 0)
+    if width < 80 or height < 80 or candidate.get("mime") == "image/svg+xml":
+        return -9999.0
+    title = str(candidate.get("title") or "")
+    haystack = _azurlane_norm(f"{title} {candidate.get('url') or ''}")
+    name_norm = _azurlane_norm(_azurlane_strip_suffix(name))
+    aspect = width / height if height else 0.0
+    score = 0.0
+    if aspect >= 1.25:
+        score += 40
+    if aspect >= 1.6:
+        score += 12
+    if aspect >= 2.3:
+        score += 12
+    if 0.9 <= aspect < 1.25:
+        score += 8
+    if width >= 1600:
+        score += 26
+    elif width >= 1000:
+        score += 20
+    elif width >= 600:
+        score += 12
+    elif width >= 300:
+        score += 6
+    matched_tokens = 0
+    if name_norm and name_norm in haystack:
+        score += 85
+    else:
+        for token in _azurlane_tokens(name):
+            if _azurlane_norm(token) in haystack:
+                matched_tokens += 1
+                score += 28
+    if any(word in title for word in _AZUR_LANE_GOOD_WORDS):
+        score += 16
+    base_page = page.split("#", 1)[0]
+    page_norm = _azurlane_norm(
+        re.sub(r"活动专题|专题|活动", "", base_page)
+    )
+    is_hero = width >= 800 and aspect >= 2.5
+    page_matches_name = bool(name_norm and name_norm in page_norm)
+    if matched_tokens == 0 and not page_matches_name and is_hero:
+        # 页面头图只留给该页面主活动，子活动 / 无关活动不抢头图。
+        return -9999.0
+    source = candidate.get("source")
+    if source == "page":
+        if page_matches_name:
+            score += 42
+        if is_hero:
+            if page_matches_name or (name_norm and name_norm in haystack):
+                score += 34
+        elif width >= 500 and aspect >= 1.3:
+            score += 14
+        elif width < 120:
+            score -= 55
+        if not matched_tokens and not (name_norm and name_norm in haystack):
+            score -= 8
+    elif source == "date" and matched_tokens == 0:
+        if any(word in title for word in ("纪念图", "公告图", "实装")):
+            return -9999.0
+        if not any(word in title for word in ("预告图", "活动福利", "活动图")):
+            score -= 22
+    if any(word in title for word in _AZUR_LANE_VIDEO_WORDS):
+        score -= 130
+    if any(word in title for word in _AZUR_LANE_ICON_WORDS):
+        score -= 65
+    if candidate.get("mime") == "image/gif":
+        score -= 8
+    if aspect < 0.9:
+        score -= 30
+    if width < 200:
+        score -= 14
+    if used_count:
+        score -= 1000 * used_count
+    return score
+
+
+def _azurlane_resolve_covers(
+    rows: list[dict[str, Any]],
+) -> list[str]:
+    """为每条碧蓝航线活动找一张独立的 WIKI 官方配图。
+
+    优先使用 BWIKI 文件空间里与活动名匹配的官方海报 / 预告图 / 剧情 CG，
+    其次使用活动所在公告页或专题页里的活动配图（按活动名去重），
+    避免之前所有活动共用同一张固定封面。
+    """
+    cache: dict[tuple[tuple[str, str], ...], Any] = {}
+    page_images: dict[str, list[dict[str, Any]]] = {}
+    date_files: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        base_page = str(row["page"]).split("#", 1)[0]
+        if base_page and base_page not in page_images:
+            try:
+                page_images[base_page] = _azurlane_page_images(base_page, cache)
+            except Exception:  # noqa: BLE001 - 单页失败不影响整批封面
+                page_images[base_page] = []
+        match = re.search(
+            r"(\d{4})年(\d{1,2})月(\d{1,2})日", base_page
+        )
+        if base_page and match and base_page not in date_files:
+            prefix = f"{match.group(1)}年{match.group(2)}月{match.group(3)}日"
+            try:
+                date_files[base_page] = _azurlane_date_files(prefix, cache)
+            except Exception:  # noqa: BLE001
+                date_files[base_page] = []
+    candidates_by_name: dict[str, list[dict[str, Any]]] = {}
+    search_cache: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        name = str(row["name"])
+        if "世界巡游" in name:
+            candidates_by_name[name] = []
+            continue
+        base_page = str(row["page"]).split("#", 1)[0]
+        candidates: list[dict[str, Any]] = []
+        for query in _azurlane_search_queries(name):
+            if query not in search_cache:
+                try:
+                    search_cache[query] = _azurlane_search_files(query, cache)
+                except Exception:  # noqa: BLE001
+                    search_cache[query] = []
+            candidates.extend(search_cache[query])
+        candidates.extend(date_files.get(base_page, []))
+        candidates.extend(page_images.get(base_page, []))
+        seen: set[tuple[str, str]] = set()
+        unique: list[dict[str, Any]] = []
+        for candidate in candidates:
+            key = (str(candidate.get("url") or ""), str(candidate.get("title") or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(candidate)
+        candidates_by_name[name] = unique
+
+    used: dict[str, int] = {}
+    covers: list[str] = []
+    # 先处理专题页 / 公告页的主活动，再让同页子活动挑剩下的图。
+    order = sorted(
+        range(len(rows)),
+        key=lambda index: (
+            0
+            if _azurlane_norm(_azurlane_strip_suffix(rows[index]["name"]))
+            in _azurlane_norm(
+                re.sub(
+                    r"活动专题|专题|活动",
+                    "",
+                    str(rows[index]["page"]).split("#", 1)[0],
+                )
+            )
+            else 1,
+            index,
+        ),
+    )
+    selected: dict[int, str] = {}
+    for index in order:
+        row = rows[index]
+        name = str(row["name"])
+        if "世界巡游" in name:
+            selected[index] = AZUR_LANE_WORLD_COVER
+            continue
+        scored = [
+            (
+                _azurlane_cover_score(
+                    name,
+                    str(row["page"]),
+                    candidate,
+                    used.get(str(candidate.get("url") or ""), 0),
+                ),
+                candidate,
+            )
+            for candidate in candidates_by_name.get(name, [])
+        ]
+        scored.sort(key=lambda item: item[0], reverse=True)
+        url = ""
+        for score, candidate in scored:
+            if score <= -9000:
+                continue
+            candidate_url = str(candidate.get("url") or "")
+            if candidate_url:
+                url = candidate_url
+                used[candidate_url] = used.get(candidate_url, 0) + 1
+                break
+        selected[index] = url or AZUR_LANE_DEFAULT_COVER
+    return [selected.get(index, AZUR_LANE_DEFAULT_COVER) for index in range(len(rows))]
+
+
+def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any]:
+    now = to_tz(now) if now is not None else datetime.now(UTC8)
+    query = urllib.parse.urlencode(
+        {
+            "action": "parse",
+            "page": AZUR_LANE_WIKI_PAGE,
+            "prop": "wikitext",
+            "format": "json",
+            "formatversion": "2",
+        }
+    )
+    request = urllib.request.Request(
+        f"{AZUR_LANE_WIKI_API}?{query}", headers=AZUR_LANE_WIKI_HEADERS
+    )
+    with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
+        payload = json.loads(response.read(4 * 1024 * 1024).decode("utf-8", errors="replace"))
+    parse = payload.get("parse") if isinstance(payload, Mapping) else None
+    wikitext = parse.get("wikitext") if isinstance(parse, Mapping) else None
+    if not isinstance(wikitext, str) or not wikitext:
+        raise ValueError("碧蓝航线 WIKI 活动日历为空")
+    wikitext = re.sub(r"<!--.*?-->", "", wikitext, flags=re.S)
+    horizon = now - timedelta(hours=ACTIVITY_STALE_HOURS)
+    raw_rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for match in _AZUR_LANE_ROW_RE.finditer(wikitext):
+        page = html.unescape(match.group("page") or "").strip()
+        label = html.unescape(match.group("label") or "").strip()
+        name = label or page
+        if name.startswith("「") and name.endswith("」"):
+            name = name[1:-1].strip()
+        if not name:
+            continue
+        sm, sd = int(match.group("sm")), int(match.group("sd"))
+        em, ed = int(match.group("em")), int(match.group("ed"))
+        try:
+            if match.group("sy"):
+                start_dt = datetime(
+                    int(match.group("sy")), sm, sd, 10, 0, tzinfo=UTC8
+                )
+            else:
+                start_dt = datetime(now.year, sm, sd, 10, 0, tzinfo=UTC8)
+                if start_dt < now - timedelta(days=180):
+                    start_dt = start_dt.replace(year=now.year + 1)
+            if match.group("ey"):
+                end_dt = datetime(
+                    int(match.group("ey")), em, ed, 23, 59, tzinfo=UTC8
+                )
+            else:
+                end_dt = datetime(start_dt.year, em, ed, 23, 59, tzinfo=UTC8)
+                if end_dt < start_dt:
+                    end_dt = end_dt.replace(year=start_dt.year + 1)
+        except ValueError:
+            continue
+        if end_dt < horizon or end_dt <= start_dt:
+            continue
+        key = (name, iso(start_dt))
+        if key in seen:
+            continue
+        seen.add(key)
+        raw_rows.append(
+            {
+                "name": name,
+                "page": page,
+                "startTime": iso(start_dt),
+                "endTime": iso(end_dt),
+            }
+        )
+    if not raw_rows:
+        raise ValueError("碧蓝航线活动日历没有可用活动")
+    try:
+        covers = _azurlane_resolve_covers(raw_rows)
+    except Exception:  # noqa: BLE001 - 封面解析失败时退回固定图，不影响时间同步
+        covers = [
+            AZUR_LANE_WORLD_COVER
+            if "世界巡游" in str(row.get("name") or "")
+            else AZUR_LANE_DEFAULT_COVER
+            for row in raw_rows
+        ]
+    out = [
+        {
+            "name": str(row["name"])[:MAX_ACTIVITY_NAME],
+            "kind": "活动",
+            "startTime": row["startTime"],
+            "endTime": row["endTime"],
+            "cover": covers[index] or AZUR_LANE_DEFAULT_COVER,
+        }
+        for index, row in enumerate(raw_rows)
+    ]
+    out.sort(key=lambda entry: (entry["startTime"], entry["name"]))
+    return {"activities": out}
+
+
+async def fetch_game_activities(code: str) -> dict[str, Any]:
+    """按游戏路由到最全的活动源，任何官方源异常都回退 SRA 公共接口。"""
+    if code in ("ys", "sr"):
+        base: list[dict[str, Any]] = []
+        try:
+            base = (await fetch_sra_activities(code)).get("activities", []) or []
+        except Exception:  # noqa: BLE001 - 仍可依赖 Wiki / 官方公告
+            base = []
+        wiki: list[dict[str, Any]] = []
+        try:
+            wiki = (
+                await asyncio.to_thread(fetch_biligame_activities_sync, code)
+            ).get("activities", []) or []
+        except Exception:  # noqa: BLE001
+            wiki = []
+        official: list[dict[str, Any]] = []
+        try:
+            official = (
+                await asyncio.to_thread(fetch_mihoyo_ann_activities_sync, code)
+            ).get("activities", []) or []
+        except Exception:  # noqa: BLE001
+            official = []
+        merged = _merge_source_activities((base, 2), (wiki, 1), (official, 3))
+        if merged:
+            return {"activities": merged}
+        raise ValueError("活动数据源暂不可用")
+    elif code == "nte":
+        base = []
+        try:
+            base = (await fetch_sra_activities(code)).get("activities", []) or []
+        except Exception:  # noqa: BLE001
+            base = []
+        nodwiki: list[dict[str, Any]] = []
+        try:
+            nodwiki = (
+                await asyncio.to_thread(fetch_nte_nodwiki_activities_sync)
+            ).get("activities", []) or []
+        except Exception:  # noqa: BLE001
+            nodwiki = []
+        merged = _merge_source_activities((base, 1), (nodwiki, 2))
+        if merged:
+            return {"activities": merged}
+        raise ValueError("活动数据源暂不可用")
+    elif code == "ww":
+        base = []
+        try:
+            base = (await fetch_sra_activities(code)).get("activities", []) or []
+        except Exception:  # noqa: BLE001
+            base = []
+        taptap: list[dict[str, Any]] = []
+        try:
+            taptap = (
+                await asyncio.to_thread(fetch_ww_taptap_activities_sync)
+            ).get("activities", []) or []
+        except Exception:  # noqa: BLE001
+            taptap = []
+        merged = _merge_source_activities((base, 1), (taptap, 3))
+        if merged:
+            return {"activities": merged}
+        raise ValueError("活动数据源暂不可用")
+    elif code == "ak":
+        try:
+            payload = await asyncio.to_thread(fetch_ak_activities_sync)
+            if payload.get("activities"):
+                return payload
+        except Exception:  # noqa: BLE001 - 回退 SRA
+            pass
+    elif code == "end":
+        try:
+            payload = await asyncio.to_thread(fetch_end_ake_activities_sync)
+            if payload.get("activities"):
+                return payload
+        except Exception:  # noqa: BLE001 - 回退 SRA
+            pass
+    elif code == "xtlr":
+        try:
+            return await fetch_xtlr_official_activities()
+        except Exception:  # noqa: BLE001 - 回退 SRA
+            pass
+    elif code == "ba":
+        try:
+            payload = await asyncio.to_thread(fetch_ba_activities_sync)
+            if payload.get("activities"):
+                return payload
+        except Exception:  # noqa: BLE001 - 回退 SRA 国服
+            pass
+        raw_sra = await fetch_sra_activities("ba-cn")
+        sra_activities = _sra_simple_activities(
+            raw_sra, now=datetime.now(UTC8)
+        )
+        if sra_activities:
+            return {"activities": sra_activities}
+        raise ValueError("蔚蓝档案活动数据源暂不可用")
+    elif code == "nikki":
+        return await asyncio.to_thread(fetch_nikki_activities_sync)
+    elif code == "r1999":
+        return await asyncio.to_thread(fetch_r1999_activities_sync)
+    elif code == "azurlane":
+        return await asyncio.to_thread(fetch_azurlane_activities_sync)
+    return await fetch_sra_activities(code)
 
 
 def fetch_mihoyo_ann_covers_sync() -> dict[str, str]:
@@ -1058,7 +3143,7 @@ async def sync_activities(
         }
         return old_list, outcome
 
-    fetcher: Fetcher = fetch or fetch_sra_activities
+    fetcher: Fetcher = fetch or fetch_game_activities
     done: list[str] = []
     failed: list[str] = []
     fresh: dict[str, dict[str, Any]] = {}
@@ -1182,6 +3267,17 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
+        # 异环 / 终末地的动态图源可能返回动画 WebP 或发灰的小尺寸页签图；
+        # 个别动态图源（星铁异相仲裁、绝区零戏梦不知归处）只有竖版长图，横条里会被裁成空白，统一优先用精修静态图。
+        for entry in fresh.values():
+            if not _match_static_cover(entry):
+                continue
+            name_key = _title_key(entry.get("name"))
+            if entry["game"] in ("nte", "end", "ww") or name_key.startswith(
+                _title_key("异相仲裁")
+            ) or name_key == _title_key("戏梦不知归处"):
+                entry["cover"] = ""
+
         # 常驻玩法 / 尚未发布公告的活动 / 动态图源不可用时，使用随插件打包的活动图。
         for entry in fresh.values():
             if entry.get("cover") or entry.get("coverCache"):
@@ -1255,28 +3351,58 @@ async def sync_activities(
     return activities, outcome
 
 
+def _last_sync_time(store: Mapping[str, Any]) -> datetime | None:
+    if not isinstance(store, Mapping):
+        return None
+    sync = store.get("sync")
+    last_raw = sync.get("lastAt") if isinstance(sync, Mapping) else None
+    if not last_raw:
+        last_raw = store.get("lastSyncAt")
+    return parse_time(last_raw)
+
+
+def is_sync_fresh(
+    store: Mapping[str, Any],
+    now: datetime,
+    *,
+    cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
+) -> bool:
+    """距上次成功记录同步是否仍在缓存窗口（默认 30 分钟）内。"""
+    last = _last_sync_time(store)
+    if last is None:
+        return False
+    try:
+        minutes = max(0, int(cooldown_minutes))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        minutes = AUTO_SYNC_COOLDOWN_MINUTES
+    if minutes <= 0:
+        return False
+    return to_tz(now) - last < timedelta(minutes=minutes)
+
+
 def should_auto_sync(
     store: Mapping[str, Any],
     *,
-    enabled: bool,
     games: object,
-    interval_hours: object,
     now: datetime,
+    enabled: bool | None = None,
+    auto_sync: bool | None = None,
+    interval_hours: object = None,
+    cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
 ) -> bool:
-    """自动同步是否到点：开启开关、选了游戏，且距上次同步已满一个同步间隔。"""
-    if not enabled or not parse_games(games):
+    """AUTO-MAS 启动后自动同步是否应执行。
+
+    - 只看独立的「启动后自动同步」开关与已选游戏，不再受总开关 ``enabled`` 约束；
+      ``enabled`` 仅作为旧调用方的兼容别名（未传 ``auto_sync`` 时沿用）。
+    - ``interval_hours`` 仅为旧配置兼容保留，不再参与调度。
+    - 距上次记录同步不足 ``cooldown_minutes`` 分钟时返回 False（30 分钟缓存），
+      避免任务结束 / 保存设置时反复抓取。
+    """
+    del interval_hours
+    active = auto_sync if auto_sync is not None else enabled
+    if not active or not parse_games(games):
         return False
-    sync = store.get("sync") if isinstance(store, Mapping) else None
-    last_raw = None
-    if isinstance(sync, Mapping):
-        last_raw = sync.get("lastAt")
-    if not last_raw and isinstance(store, Mapping):
-        last_raw = store.get("lastSyncAt")
-    last = parse_time(last_raw)
-    if last is None:
-        return True
-    interval = timedelta(hours=clamp_interval_hours(interval_hours))
-    return to_tz(now) - last >= interval
+    return not is_sync_fresh(store, now, cooldown_minutes=cooldown_minutes)
 
 
 # ==================== 台账与未来 7 天时间线 ====================
@@ -1302,7 +3428,10 @@ def build_view(
     *,
     enabled: bool,
     games: object,
-    interval_hours: object,
+    interval_hours: object = DEFAULT_INTERVAL_HOURS,
+    auto_sync: bool | None = None,
+    attach_to_notification: bool = False,
+    cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
     now: datetime,
 ) -> dict[str, Any]:
     """组装活动日历页面所需的完整视图：设置快照、同步状态、时效台账、未来 7 天时间线。"""
@@ -1312,6 +3441,12 @@ def build_view(
     raw_store = store if isinstance(store, Mapping) else new_store()
     all_activities = normalize_activities(raw_store.get("activities"))
     activities = [row for row in all_activities if row["game"] in selected_set]
+    auto_sync_value = bool(auto_sync) if auto_sync is not None else bool(enabled)
+    try:
+        cooldown_value = max(0, int(cooldown_minutes))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        cooldown_value = AUTO_SYNC_COOLDOWN_MINUTES
+    sync_cached = is_sync_fresh(raw_store, now, cooldown_minutes=cooldown_value)
 
     ledger: list[dict[str, Any]] = []
     summary = {"total": len(activities), "ongoing": 0, "ending": 0, "upcoming": 0, "ended": 0}
@@ -1322,12 +3457,26 @@ def build_view(
             continue
         status, days_left = _activity_status(start_at, end_at, now)
         summary[status] = int(summary.get(status, 0)) + 1
+        days_to_start: int | None = None
+        if status == "upcoming" and start_at is not None:
+            days_to_start = max(
+                1, int(math.ceil((start_at - now).total_seconds() / 86400))
+            )
+        elapsed_ratio: float | None = None
+        if start_at is not None and end_at > start_at:
+            total_seconds = (end_at - start_at).total_seconds()
+            elapsed_ratio = round(
+                max(0.0, min(1.0, (now - start_at).total_seconds() / total_seconds)),
+                4,
+            )
         ledger.append(
             {
                 **entry,
                 "gameLabel": game_label(entry["game"]),
                 "status": status,
                 "daysLeft": days_left,
+                "daysToStart": days_to_start,
+                "elapsedRatio": elapsed_ratio,
             }
         )
     ledger.sort(
@@ -1393,12 +3542,17 @@ def build_view(
         "removed": int(sync.get("removed") or 0),
         "total": int(sync.get("total") or len(activities)),
         "failedGames": list(sync.get("failedGames") or []),
+        "cached": sync_cached,
     }
     return {
         "enabled": bool(enabled),
+        "autoSync": auto_sync_value,
+        "attachToNotification": bool(attach_to_notification),
         "games": selected,
         "gamesText": ",".join(selected),
         "intervalHours": clamp_interval_hours(interval_hours),
+        "syncCooldownMinutes": cooldown_value,
+        "syncCached": sync_cached,
         "gameOptions": game_options(),
         "minIntervalHours": MIN_INTERVAL_HOURS,
         "maxIntervalHours": MAX_INTERVAL_HOURS,
@@ -1418,8 +3572,296 @@ def build_view(
     }
 
 
+# ==================== 活动通知（随任务通知附送 / 手动发送） ====================
+
+
+def _notify_short(at: datetime) -> str:
+    return f"{at:%m-%d %H:%M}"
+
+
+def build_notification_summary(
+    view: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+    days: int = NOTIFY_DAYS,
+    max_items: int = NOTIFY_MAX_ITEMS,
+) -> dict[str, Any]:
+    """汇总未来 ``days`` 天内即将结束 / 即将开始的活动，生成通知标题、纯文本与 HTML。"""
+    raw_now = to_tz(now) if now is not None else parse_time(
+        view.get("now") if isinstance(view, Mapping) else None
+    )
+    now_dt = to_tz(raw_now) if raw_now is not None else datetime.now(UTC8)
+    span = max(1, int(days))
+    horizon = now_dt + timedelta(days=span)
+    start_day = now_dt.date()
+    end_day = (horizon - timedelta(seconds=1)).date()
+    title = f"活动日历 · 未来 {span} 天提醒（{start_day:%m/%d} - {end_day:%m/%d}）"
+    raw_games = view.get("games") if isinstance(view, Mapping) else None
+    selected = parse_games(raw_games)
+    games_text = "、".join(game_label(code) for code in selected) or "未选择游戏"
+    empty: dict[str, Any] = {
+        "empty": True,
+        "title": title,
+        "caption": "",
+        "text": title,
+        "html": "",
+        "ending": [],
+        "starting": [],
+        "total": 0,
+        "days": span,
+        "start": start_day.isoformat(),
+        "end": end_day.isoformat(),
+    }
+    if not selected:
+        empty["reason"] = "no-games"
+        empty["emptyText"] = "未选择要同步的游戏，无法生成活动通知。"
+        empty["text"] = f"{title}\n\n{empty['emptyText']}"
+        empty["html"] = f"<p>{html.escape(empty['emptyText'])}</p>"
+        return empty
+    rows = view.get("activities") if isinstance(view, Mapping) else None
+    ending: list[dict[str, Any]] = []
+    starting: list[dict[str, Any]] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, Mapping):
+            continue
+        code = str(row.get("game") or "")
+        if code not in selected:
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        label = str(row.get("gameLabel") or game_label(code))
+        start_at = parse_time(row.get("startAt")) if row.get("startAt") else None
+        end_at = parse_time(row.get("endAt"))
+        if end_at is None or end_at <= now_dt:
+            continue
+        status, days_left = _activity_status(start_at, end_at, now_dt)
+        base = {
+            "game": code,
+            "gameLabel": label,
+            "name": name,
+            "externalKey": str(row.get("externalKey") or ""),
+            "coverCache": str(row.get("coverCache") or ""),
+            "startAt": iso(start_at) if start_at is not None else None,
+            "endAt": iso(end_at),
+        }
+        if status in ("ongoing", "ending") and end_at <= horizon:
+            ending.append(
+                {
+                    **base,
+                    "at": iso(end_at),
+                    "atText": _notify_short(end_at),
+                    "daysLeft": days_left,
+                    "detail": f"{_notify_short(end_at)} 结束（剩余 {days_left} 天）",
+                }
+            )
+        elif start_at is not None and now_dt < start_at <= horizon:
+            starting.append(
+                {
+                    **base,
+                    "at": iso(start_at),
+                    "atText": _notify_short(start_at),
+                    "detail": f"{_notify_short(start_at)} 开始",
+                }
+            )
+    ending.sort(key=lambda item: (item["at"], item["game"], item["name"]))
+    starting.sort(key=lambda item: (item["at"], item["game"], item["name"]))
+    limit = max(1, int(max_items))
+    ending = ending[:limit]
+    starting = starting[:limit]
+    total = len(ending) + len(starting)
+    result = {
+        "empty": total == 0,
+        "title": title,
+        "ending": ending,
+        "starting": starting,
+        "total": total,
+        "days": span,
+        "start": start_day.isoformat(),
+        "end": end_day.isoformat(),
+        "games": selected,
+        "gamesText": games_text,
+    }
+    if total == 0:
+        empty_text = f"未来 {span} 天内没有即将开始或即将结束的活动。"
+        result["reason"] = "empty"
+        result["emptyText"] = empty_text
+        result["text"] = f"{title}\n已选游戏：{games_text}\n\n{empty_text}"
+        result["html"] = (
+            f"<div style=\"font-family:inherit;\"><p style=\"margin:0 0 8px;\">"
+            f"<b>{html.escape(title)}</b></p>"
+            f"<p style=\"margin:0 0 8px;color:#64748b;\">已选游戏：{html.escape(games_text)}</p>"
+            f"<p style=\"margin:0;color:#64748b;\">{html.escape(empty_text)}</p></div>"
+        )
+        return result
+    text_lines = [title, f"已选游戏：{games_text}", ""]
+    html_parts = [
+        "<div style=\"font-family:inherit;\">",
+        f"<p style=\"margin:0 0 6px;\"><b>{html.escape(title)}</b></p>",
+        f"<p style=\"margin:0 0 12px;color:#64748b;\">已选游戏：{html.escape(games_text)}</p>",
+    ]
+    if ending:
+        text_lines.append(f"【即将结束 · {len(ending)} 项】")
+        html_parts.append(
+            f"<p style=\"margin:12px 0 4px;font-weight:600;\">即将结束 · {len(ending)} 项</p>"
+            "<ul style=\"margin:0;padding-left:18px;\">"
+        )
+        for item in ending:
+            text_lines.append(f"- {item['gameLabel']} · {item['name']}：{item['detail']}")
+            html_parts.append(
+                f"<li style=\"margin:4px 0;\"><b>{html.escape(item['gameLabel'])}</b> · "
+                f"{html.escape(item['name'])} "
+                f"<span style=\"color:#d97706;\">{html.escape(item['detail'])}</span></li>"
+            )
+        html_parts.append("</ul>")
+        text_lines.append("")
+    if starting:
+        text_lines.append(f"【即将开始 · {len(starting)} 项】")
+        html_parts.append(
+            f"<p style=\"margin:12px 0 4px;font-weight:600;\">即将开始 · {len(starting)} 项</p>"
+            "<ul style=\"margin:0;padding-left:18px;\">"
+        )
+        for item in starting:
+            text_lines.append(f"- {item['gameLabel']} · {item['name']}：{item['detail']}")
+            html_parts.append(
+                f"<li style=\"margin:4px 0;\"><b>{html.escape(item['gameLabel'])}</b> · "
+                f"{html.escape(item['name'])} "
+                f"<span style=\"color:#2563eb;\">{html.escape(item['detail'])}</span></li>"
+            )
+        html_parts.append("</ul>")
+        text_lines.append("")
+    html_parts.append(
+        f"<p style=\"margin:12px 0 0;color:#94a3b8;font-size:12px;\">"
+        f"共 {total} 项活动节点 · BetterMas 活动日历</p></div>"
+    )
+    result["text"] = "\n".join(text_lines).rstrip()
+    result["html"] = "".join(html_parts)
+    result["caption"] = (
+        f"即将结束 {len(ending)} 项 · 即将开始 {len(starting)} 项，完整日程见图片"
+    )
+    return result
+
+
+async def send_activity_notification(
+    view: Mapping[str, Any],
+    *,
+    cover_dir: str | os.PathLike[str] | None = None,
+    attempts: int = 2,
+    retry_delay: float = 1.5,
+) -> dict[str, Any]:
+    """把当前所选游戏未来 7 天的活动提醒合并渲染成一张图片，并通过 AUTO-MAS 通知渠道发送。"""
+    summary = build_notification_summary(view)
+    if summary.get("empty"):
+        return {
+            "ok": False,
+            "skipped": True,
+            "reason": str(summary.get("reason") or "empty"),
+            "title": summary["title"],
+            "total": 0,
+            "message": str(summary.get("emptyText") or "未来 7 天内没有需要提醒的活动"),
+        }
+    try:
+        from auto_mas_core.notify import NotificationImage, Notify, NotifyPayload  # type: ignore
+    except Exception as exc:  # noqa: BLE001 - 宿主通知模块不可用时给出明确原因
+        return {
+            "ok": False,
+            "skipped": False,
+            "title": summary["title"],
+            "total": summary["total"],
+            "message": f"活动通知发送失败：通知模块不可用（{type(exc).__name__}: {exc}）",
+        }
+    png = b""
+    image_id = "bettermas-activity-summary"
+    alt = str(summary.get("title") or "活动日历提醒")
+    try:
+        from .activity_notify_image import render_activity_notification_image
+
+        png = await asyncio.to_thread(
+            render_activity_notification_image, summary, cover_dir=cover_dir
+        )
+    except Exception:
+        # 图片渲染依赖 Pillow / 字体；失败时退回文字版，保证提醒仍能送达
+        png = b""
+    if png:
+        caption = str(summary.get("caption") or summary.get("text") or alt)
+        image_html = (
+            "<div style=\"font-family:inherit;\">"
+            f"<p style=\"margin:0 0 8px;\"><b>{html.escape(alt)}</b></p>"
+            f"<p style=\"margin:0 0 10px;color:#64748b;\">{html.escape(caption)}</p>"
+            "<p style=\"margin:0;\">"
+            f"<img src=\"notify-image://{image_id}\" alt=\"{html.escape(alt, quote=True)}\" "
+            "style=\"max-width:100%;height:auto\"></p></div>"
+        )
+        payload = NotifyPayload(
+            title=summary["title"],
+            text=caption,
+            html=image_html,
+            images=(
+                NotificationImage(
+                    id=image_id,
+                    data=png,
+                    alt=alt,
+                    mime_type="image/png",
+                ),
+            ),
+        )
+    else:
+        payload = NotifyPayload(
+            title=summary["title"], text=summary["text"], html=summary["html"]
+        )
+    try:
+        dispatch = await Notify.send_global(
+            payload,
+            include_system=False,
+            empty_policy="skip",
+            attempts=max(1, int(attempts)),
+            retry_delay=max(0.0, float(retry_delay)),
+        )
+    except Exception as exc:  # noqa: BLE001 - 通知渠道异常不应打断任务收尾
+        return {
+            "ok": False,
+            "skipped": False,
+            "title": summary["title"],
+            "total": summary["total"],
+            "message": f"活动通知发送失败：{type(exc).__name__}: {exc}",
+        }
+    succeeded = len(getattr(dispatch, "succeeded", ()) or ())
+    attempted = int(getattr(dispatch, "attempted", 0) or 0)
+    failed = [str(item) for item in (getattr(dispatch, "failed", ()) or ())]
+    base = {
+        "title": summary["title"],
+        "total": summary["total"],
+        "sent": succeeded,
+        "attempted": attempted,
+        "image": bool(png),
+        "imageBytes": len(png),
+    }
+    if succeeded <= 0:
+        if attempted <= 0:
+            message = "活动通知发送失败：未配置可用的通知渠道"
+        else:
+            tail = f"（{'; '.join(failed[:3])}）" if failed else ""
+            message = f"活动通知发送失败{tail}"
+        return {**base, "ok": False, "skipped": False, "message": message}
+    return {
+        **base,
+        "ok": True,
+        "skipped": False,
+        "message": (
+            f"已发送活动通知（{succeeded} 个渠道，共 {summary['total']} 项"
+            f"{'，图片提醒' if png else ''}）"
+        ),
+    }
+
+
 __all__ = [
     "ACTIVITY_STALE_HOURS",
+    "AUTO_SYNC_COOLDOWN_MINUTES",
+    "NOTIFY_DAYS",
+    "NOTIFY_MAX_ITEMS",
+    "build_notification_summary",
+    "is_sync_fresh",
+    "send_activity_notification",
     "COVER_DIR_NAME",
     "COVER_MEDIA_TYPES",
     "DEFAULT_INTERVAL_HOURS",

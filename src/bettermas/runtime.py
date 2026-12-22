@@ -61,6 +61,10 @@ class RuntimeSettings:
     log_summary_auto_after_task: bool = True
     log_summary_days: int = 7
     log_summary_attach_notification: bool = False
+    activity_enabled: bool = False
+    activity_auto_sync: bool = True
+    activity_attach_notification: bool = False
+    activity_games: str = ""
 
 JOURNAL_SCHEMA = 1
 EVENT_LIMIT = 40
@@ -733,6 +737,8 @@ class RuntimeController:
             self._last_input = self._public_ime(ime)
         # 收尾汇总：任务结束后按配置读取各软件日志并累计材料（后台线程，不阻塞任务收尾）
         self._schedule_log_summary_scan()
+        # 随通知附送：任务结束后按配置附带未来 7 天活动提醒（总开关与随通知附送都开启时）
+        self._schedule_activity_notification()
 
     def _schedule_log_summary_scan(self) -> None:
         """任务结束后自动读取一次各软件日志并汇总材料。"""
@@ -808,6 +814,83 @@ class RuntimeController:
         if loop is not None and loop.is_running():
             future = asyncio.run_coroutine_threadsafe(coro, loop)
             return future.result(timeout=150)
+        return asyncio.run(coro)
+
+    def _schedule_activity_notification(self) -> None:
+        """任务结束后把未来 7 天活动提醒随通知附送（后台线程，不阻塞任务收尾）。"""
+        try:
+            settings = self._safe_settings()
+            if not bool(getattr(settings, "activity_enabled", False)):
+                return
+            if not bool(getattr(settings, "activity_attach_notification", False)):
+                return
+            from . import activity_calendar
+
+            games = activity_calendar.parse_games(getattr(settings, "activity_games", ""))
+            if not games:
+                return
+            auto_sync = bool(getattr(settings, "activity_auto_sync", True))
+        except Exception:
+            logger.debug("bettermas runtime: 读取活动日历通知设置失败", exc_info=True)
+            return
+
+        def _run() -> None:
+            try:
+                from . import activity_calendar
+
+                store = activity_calendar.load_store(self.data_dir)
+                view = activity_calendar.build_view(
+                    store,
+                    enabled=True,
+                    auto_sync=auto_sync,
+                    attach_to_notification=True,
+                    games=games,
+                    now=datetime.now(activity_calendar.UTC8),
+                )
+                result = self._run_activity_notification(view)
+                if result.get("ok"):
+                    self._add_event(
+                        "activity",
+                        f"任务结束：已随通知附送活动提醒（未来 7 天共 {int(result.get('total') or 0)} 项）",
+                    )
+                elif result.get("skipped"):
+                    self._add_event(
+                        "activity",
+                        f"任务结束：未发送活动通知（{result.get('message') or '暂无可提醒的活动'}）",
+                    )
+                else:
+                    self._add_event(
+                        "activity",
+                        f"任务结束：活动通知未能发送（{result.get('message') or '未配置通知渠道或发送失败'}）",
+                        "warn",
+                    )
+            except Exception:
+                logger.exception("bettermas runtime: 随通知发送活动提醒失败")
+                self._add_event(
+                    "activity", "任务结束：随通知发送活动提醒失败", "warn"
+                )
+
+        try:
+            threading.Thread(
+                target=_run, name="bettermas-activity-notify", daemon=True
+            ).start()
+        except Exception:
+            logger.exception("bettermas runtime: 启动活动通知线程失败")
+
+    def _run_activity_notification(self, view: dict[str, Any]) -> dict[str, Any]:
+        """把活动提醒发送调度回宿主主事件循环（通知渠道绑定在主循环上）。"""
+        from . import activity_calendar
+
+        coro = activity_calendar.send_activity_notification(
+            view,
+            cover_dir=activity_calendar.cover_cache_dir(self.data_dir),
+            attempts=2,
+            retry_delay=1.5,
+        )
+        loop = self._main_loop
+        if loop is not None and loop.is_running():
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            return future.result(timeout=90)
         return asyncio.run(coro)
 
     # ── 账号级：启动参数固定分辨率 + 运行前分辨率快照 / 还原 ─────────────
@@ -1576,6 +1659,13 @@ class RuntimeController:
                 "logSummaryDays": int(getattr(settings, "log_summary_days", 7) or 7),
                 "logSummaryAttachNotification": bool(
                     getattr(settings, "log_summary_attach_notification", False)
+                ),
+                "activityEnabled": bool(getattr(settings, "activity_enabled", False)),
+                "activityAutoSync": bool(
+                    getattr(settings, "activity_auto_sync", True)
+                ),
+                "activityAttachNotification": bool(
+                    getattr(settings, "activity_attach_notification", False)
                 ),
             },
             "journalPath": str(self.journal.path),

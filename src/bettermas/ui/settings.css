@@ -1081,6 +1081,204 @@
     min-width: 0;
   }
 
+  .bettermas-activity-games-control {
+    flex: 0 1 62%;
+    align-items: stretch;
+  }
+
+  /* 游戏选择：独占整行避免挤在右半边；默认收起为一行已选摘要，展开后才显示卡片网格 */
+  .bettermas-activity-setting-row--games {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .bettermas-activity-setting-row--games .bettermas-activity-games-control {
+    flex: none;
+    width: 100%;
+    align-items: stretch;
+    justify-content: flex-start;
+  }
+
+  .bettermas-activity-game-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .bettermas-activity-game-picker-compact {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 38px;
+    padding: 5px 8px 5px 10px;
+    border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+    border-radius: 8px;
+    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
+  }
+
+  .bettermas-activity-game-picker-icons {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .bettermas-activity-game-picker-icon {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--ant-color-fill-tertiary, #f5f5f5);
+    object-fit: cover;
+  }
+
+  .bettermas-activity-game-picker-empty {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
+    font-size: 12px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-activity-game-picker-compact .bettermas-activity-game-picker-count {
+    flex: 0 0 auto;
+  }
+
+  .bettermas-activity-game-picker-toggle.ant-btn {
+    flex: 0 0 auto;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .bettermas-activity-game-picker-collapse.ant-btn {
+    padding-inline: 2px 4px;
+  }
+
+  .bettermas-activity-game-picker-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .bettermas-activity-game-picker-count {
+    color: var(--ant-color-text-tertiary);
+    font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  .bettermas-activity-game-picker-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
+
+  .bettermas-activity-game-picker-actions .ant-btn-link {
+    height: 22px;
+    padding: 0 4px;
+    font-size: 12px;
+  }
+
+  .bettermas-activity-game-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+
+  .bettermas-activity-game-chip {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    box-sizing: border-box;
+    min-width: 0;
+    height: 36px;
+    padding: 4px 8px;
+    border: 1px solid var(--ant-color-border, #d9d9d9);
+    border-radius: 8px;
+    background: var(--ant-color-bg-container, #ffffff);
+    color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.2;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease,
+      box-shadow 0.16s ease;
+  }
+
+  .bettermas-activity-game-chip:hover:not(:disabled) {
+    border-color: var(--ant-color-primary, #1677ff);
+    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
+  }
+
+  .bettermas-activity-game-chip:focus-visible {
+    outline: 2px solid var(--ant-color-primary-border, #91caff);
+    outline-offset: 1px;
+  }
+
+  .bettermas-activity-game-chip.is-selected {
+    border-color: var(--ant-color-primary, #1677ff);
+    background: var(--ant-color-primary-bg, rgba(22, 119, 255, 0.08));
+    box-shadow: inset 0 0 0 1px var(--ant-color-primary, #1677ff);
+    color: var(--ant-color-primary, #1677ff);
+    font-weight: 600;
+  }
+
+  .bettermas-activity-game-chip:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .bettermas-activity-game-chip-icon {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--ant-color-fill-tertiary, #f5f5f5);
+    object-fit: cover;
+  }
+
+  .bettermas-activity-game-chip-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bettermas-activity-game-chip-check {
+    flex: 0 0 14px;
+    width: 14px;
+    color: var(--ant-color-primary, #1677ff);
+    font-size: 11px;
+    line-height: 14px;
+    text-align: center;
+  }
+
+  .bettermas-activity-status-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
   .bettermas-activity-games-select.ant-select {
     width: 100%;
     max-width: 380px;
@@ -1460,7 +1658,7 @@
     line-height: 15px;
   }
 
-/* 活动时间轴：头图横幅时间轴（游戏图标 + 活动名 / 头图活动条 / 时间标签 / 贯穿今天的黄线） */
+/* 活动时间轴：头图横幅时间轴（游戏图标 + 活动名 / 头图活动条 / 时间标签 / 贯穿今天的蓝线） */
   .bettermas-activity-calendar-scroll {
     overflow: hidden;
     border: 0;
@@ -1469,7 +1667,7 @@
   }
 
   .bettermas-activity-calendar {
-    --cal-label-w: 212px;
+    --cal-label-w: 276px;
     --cal-head-h: 52px;
     --cal-row-h: 88px;
     --cal-bar-h: 64px;
@@ -1535,9 +1733,44 @@
 
   .bettermas-cal-label-text {
     display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+  }
+
+  .bettermas-cal-label-hint {
+    flex: 0 0 auto;
+    padding: 3px 7px;
+    border-radius: 999px;
+    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.04));
+    color: var(--ant-color-text-secondary, rgba(0, 0, 0, 0.65));
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-cal-label-hint--blue {
+    background: var(--ant-color-primary-bg, rgba(22, 119, 255, 0.08));
+    color: var(--ant-color-primary, #1677ff);
+  }
+
+  .bettermas-cal-label-hint--orange {
+    background: rgba(212, 107, 8, 0.12);
+    color: #d46b08;
+  }
+
+  .bettermas-cal-label-hint--red {
+    background: rgba(207, 19, 34, 0.1);
+    color: #cf1322;
+  }
+
+  .bettermas-cal-label-hint--muted {
+    background: transparent;
+    color: var(--ant-color-text-tertiary, rgba(0, 0, 0, 0.45));
+    font-weight: 500;
   }
 
   .bettermas-cal-label-name {
@@ -1752,17 +1985,17 @@
     filter: brightness(1.02);
   }
 
-  /* 今天：一条 3px 亮黄竖线贯穿整个时间轴 */
+  /* 今天：一条 3px 主题蓝竖线，顶部与日期表头留出间距，贯穿下方时间轴 */
   .bettermas-cal-now {
     position: absolute;
-    top: 28px;
+    top: calc(var(--cal-head-h) + 10px);
     bottom: 0;
     z-index: 5;
     width: 3px;
     margin-left: -1.5px;
     border-radius: 2px;
-    background: #f3e51e;
-    box-shadow: 0 0 2px rgba(243, 229, 30, 0.45);
+    background: var(--ant-color-primary, #1677ff);
+    box-shadow: 0 0 3px rgba(22, 119, 255, 0.35);
     pointer-events: none;
   }
 
@@ -1846,6 +2079,14 @@
       width: 100%;
     }
 
+    .bettermas-activity-game-grid {
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    }
+
+    .bettermas-activity-status-actions {
+      justify-content: flex-start;
+    }
+
     .bettermas-activity-games-select.ant-select {
       max-width: none;
     }
@@ -1878,7 +2119,7 @@
     }
 
     .bettermas-activity-calendar {
-      --cal-label-w: 164px;
+      --cal-label-w: 198px;
       --cal-head-h: 44px;
       --cal-row-h: 72px;
       --cal-bar-h: 52px;
@@ -1909,6 +2150,11 @@
     .bettermas-cal-label-meta {
       font-size: 10px;
       line-height: 1.4;
+    }
+
+    .bettermas-cal-label-hint {
+      padding: 2px 5px;
+      font-size: 10px;
     }
 
     .bettermas-cal-time-tag {
