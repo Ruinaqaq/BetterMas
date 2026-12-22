@@ -338,8 +338,13 @@ class RuntimeController:
         self,
         settings_provider: Callable[[], RuntimeSettings],
         data_dir: str | os.PathLike[str],
+        *,
+        task_started_callback: Callable[[], None] | None = None,
+        task_ended_callback: Callable[[], None] | None = None,
     ) -> None:
         self._settings_provider = settings_provider
+        self._task_started_callback = task_started_callback
+        self._task_ended_callback = task_ended_callback
         self.data_dir = Path(data_dir)
         self.journal = _Journal(self.data_dir / "runtime_journal.json")
         self._lock = threading.RLock()
@@ -583,6 +588,11 @@ class RuntimeController:
             except Exception as exc:
                 logger.exception("bettermas runtime: 任务期输入法锁定失败")
                 self._add_event("ime", f"任务期输入法锁定失败：{exc}", "warn")
+        if callable(self._task_started_callback):
+            try:
+                self._task_started_callback()
+            except Exception:
+                logger.exception("bettermas runtime: 任务开始回调执行失败")
         return session
 
     def _start_input_lock(self, session: dict[str, Any]) -> None:
@@ -739,6 +749,11 @@ class RuntimeController:
         self._schedule_log_summary_scan()
         # 随通知附送：任务结束后按配置附带未来 7 天活动提醒（总开关与随通知附送都开启时）
         self._schedule_activity_notification()
+        if callable(self._task_ended_callback):
+            try:
+                self._task_ended_callback()
+            except Exception:
+                logger.exception("bettermas runtime: 任务结束回调执行失败")
 
     def _schedule_log_summary_scan(self) -> None:
         """任务结束后自动读取一次各软件日志并汇总材料。"""

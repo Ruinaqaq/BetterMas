@@ -1,4 +1,4 @@
-<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● Windows自动登录\n● 启动分辨率固定\n● 输入法固定\n● 日志汇总\n● 活动日历","en-US":"● Windows Auto Sign-in\n● Startup Resolution Lock\n● Input Method Lock\n● Log Summary\n● Activity Calendar","ja-JP":"● Windows 自動サインイン\n● 起動解像度固定\n● 入力方式固定\n● ログ集計\n● イベントカレンダー"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー"]}} -->
+<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● 活动日历\n● 启动分辨率固定\n● 日志汇总\n● 输入法固定\n● Windows自动登录\n● 游戏社区签到","en-US":"● Activity Calendar\n● Community Check-in\n● Input Method Lock\n● Log Summary\n● Startup Resolution Lock\n● Windows Auto Sign-in","ja-JP":"● イベントカレンダー\n● 起動解像度固定\n● コミュニティチェックイン\n● 入力方式固定\n● ログ集計\n● Windows 自動サインイン"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー"]}} -->
 
 <div align="center">
 
@@ -6,7 +6,7 @@
 
 # 更好的MAS · BetterMas
 
-**AUTO-MAS 插件 · Windows 自动登录 / 启动分辨率固定 / 输入法固定 / 日志汇总 / 活动日历**
+**AUTO-MAS 插件 · 活动日历 / 启动分辨率固定 / 日志汇总 / 输入法固定 / Windows 自动登录 / 游戏社区签到**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1677ff?style=flat-square)](#安装与启用)
 [![Plugin API](https://img.shields.io/badge/AUTO--MAS-plugin%20API%20v6-52c41a?style=flat-square)](#安装与启用)
@@ -29,6 +29,7 @@
 | ⌨️ **输入法固定** | 任务运行期间锁定英语（美国）键盘，结束或异常时还原任务开始前的输入法 |
 | 📋 **日志汇总（收尾汇总）** | 读取 BetterGI、三月七小助手、MAA 等软件日志，按游戏汇总材料与掉落并生成汇总图，可随通知附送 |
 | 📅 **活动日历** | 自动同步各游戏活动的开始 / 结束时间，聚合为一份「时效台账 + 未来 7 天时间线」的日历视图（由「时效预警中心」的活动同步能力拆分而来） |
+| ✅ **游戏社区签到** | 统一配置各游戏社区签到账号与游戏目标，支持米游社 / 森空岛 / 库街区 / 塔吉多 / 云游戏等平台协议、扫码与验证码登录；支持启动时、脚本运行时与手动触发（每周期完成一次，失败最多重试 3 次，登录失效重试达上限转阻塞），并提供文字签到结果通知与带虚假示例图片的测试通知 |
 
 界面支持 **简体中文 / English / 日本語**，设置页为原生 Vue 面板。
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "AutoMas-BetterMas"
 version = "0.4.4"
-description = "更好的MAS：AUTO-MAS 第三方插件，支持 Windows 自动登录、启动分辨率固定、输入法固定、日志汇总与活动日历。"
+description = "更好的MAS：AUTO-MAS 第三方插件，支持活动日历、启动分辨率固定、日志汇总、输入法固定、Windows 自动登录与游戏社区签到。"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12,<3.13"
 license = "MIT"
@@ -15,10 +15,10 @@ keywords = [
   "auto-mas-plugin",
   "auto-mas-id:bettermas",
 ]
-dependencies = ["auto-mas-core>=5.10.0b1,<6"]
+dependencies = ["auto-mas-core>=5.10.0b1,<6", "httpx>=0.25", "pycryptodome>=3.20"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "httpx>=0.25", "pycryptodome>=3.20", "pillow>=10"]
 
 [project.urls]
 Homepage = "https://github.com/Ruinaqaq/BetterMas"

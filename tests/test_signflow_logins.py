@@ -1,0 +1,941 @@
+"""签到登录协议单元测试：森空岛扫码、库街区/塔吉多短信、云游戏复用米游社凭据。
+
+全部使用 httpx.MockTransport，不发起真实网络请求、不触发真实签到或短信。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import importlib
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "bettermas" / "signflow"
+
+
+@pytest.fixture(scope="module")
+def sf():
+    package_name = "_bettermas_signflow_login_testpkg"
+    spec = importlib.util.spec_from_file_location(
+        package_name,
+        SRC_DIR / "__init__.py",
+        submodule_search_locations=[str(SRC_DIR)],
+    )
+    assert spec is not None and spec.loader is not None
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[package_name] = package
+    spec.loader.exec_module(package)
+
+    modules = types.SimpleNamespace()
+    modules.package = package
+    modules.skland = importlib.import_module(f"{package_name}.providers.skland")
+    modules.miyoushe = importlib.import_module(f"{package_name}.providers.miyoushe")
+    modules.common = importlib.import_module(f"{package_name}.providers._common")
+    modules.kuro = importlib.import_module(f"{package_name}.providers.kuro")
+    modules.taygedo = importlib.import_module(f"{package_name}.providers.taygedo")
+    modules.cloud = importlib.import_module(f"{package_name}.providers.cloud_genshin")
+    modules.cloud_sr = importlib.import_module(f"{package_name}.providers.cloud_starrail")
+    modules.accounts = importlib.import_module(f"{package_name}.accounts")
+    modules.providers = importlib.import_module(f"{package_name}.providers")
+    modules.sms = importlib.import_module(f"{package_name}.sms")
+    modules.qr = importlib.import_module(f"{package_name}.qr")
+    modules.credentials = importlib.import_module(f"{package_name}.credentials")
+    modules.state = importlib.import_module(f"{package_name}.state")
+    yield modules
+    for name in [n for n in list(sys.modules) if n.startswith(package_name)]:
+        sys.modules.pop(name, None)
+
+
+# ── 森空岛扫码 ────────────────────────────────────────────────────────────────
+
+
+def test_skland_qr_create_without_did_and_status_parsing(sf):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/gen_scan/login"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "scanId": "scan-123",
+                        "scanUrl": "hypergryph://scan_login?scanId=scan-123",
+                    },
+                },
+            )
+        if request.url.path.endswith("/scan_status"):
+            scan_id = request.url.params.get("scanId")
+            if scan_id == "confirmed":
+                return httpx.Response(
+                    200,
+                    text=json.dumps({"status": "0", "data": {"scanCode": "code-9"}}),
+                    headers={"content-type": "text/plain"},
+                )
+            if scan_id == "scanned":
+                return httpx.Response(
+                    200,
+                    text=json.dumps({"status": "1", "message": "已扫码，待确认"}),
+                    headers={"content-type": "text/plain"},
+                )
+            return httpx.Response(
+                200,
+                text=json.dumps({"status": "1", "message": "未扫码"}),
+                headers={"content-type": "text/plain"},
+            )
+        return httpx.Response(404)
+
+    provider = sf.skland.SklandProvider(transport=httpx.MockTransport(handler))
+
+    created = asyncio.run(provider.create_qr_login())
+    assert created["ticket"] == "scan-123"
+    assert created["qrUrl"].startswith("hypergryph://scan_login")
+    assert created["device"]
+    create_request = seen[0]
+    assert create_request.headers.get("dId") in (None, "")
+    assert create_request.content == b"{}"
+
+    waiting = asyncio.run(provider.query_qr_login("scan-123"))
+    assert waiting["status"] == "Init"
+    assert "未扫码" in waiting["message"]
+
+    scanned = asyncio.run(provider.query_qr_login("scanned"))
+    assert scanned["status"] == "Scanned"
+
+    confirmed = asyncio.run(provider.query_qr_login("confirmed"))
+    assert confirmed == {"status": "Confirmed", "scanCode": "code-9", "message": ""}
+
+
+# ── 库街区短信验证码登录 ──────────────────────────────────────────────────────
+
+
+def test_kuro_sms_send_and_login(sf):
+    seen: list[tuple[str, httpx.Request, dict[str, list[str]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode("utf-8"), keep_blank_values=True)
+        seen.append((request.url.path, request, form))
+        if request.url.path.endswith("/user/getSmsCode"):
+            return httpx.Response(200, json={"code": "200", "msg": "success", "data": None})
+        if request.url.path.endswith("/user/sdkLogin"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "msg": "success",
+                    "data": {"token": "kuro-jwt", "userId": 123456},
+                },
+            )
+        return httpx.Response(404)
+
+    provider = sf.kuro.KuroProvider(transport=httpx.MockTransport(handler))
+    verification = {
+        "lot_number": "lot-1",
+        "pass_token": "pass-1",
+        "gen_time": "1700000000",
+        "captcha_output": "out-1",
+    }
+    # 缺少 captcha_id 时应直接拒绝，不发送请求
+    with pytest.raises(ValueError):
+        asyncio.run(
+            provider.send_login_sms("13800138000", verification, "dev1", "dist1")
+        )
+    assert seen == []
+
+    verification["captcha_id"] = sf.kuro.KURO_CAPTCHA_ID
+    message = asyncio.run(
+        provider.send_login_sms("13800138000", verification, "dev1", "dist1")
+    )
+    assert "发送" in message
+    path, request, form = seen[-1]
+    assert path.endswith("/user/getSmsCode")
+    assert form["mobile"] == ["13800138000"]
+    geetest = json.loads(form["geeTestData"][0])
+    assert geetest["captcha_id"] == sf.kuro.KURO_CAPTCHA_ID
+    assert geetest["lot_number"] == "lot-1"
+    assert geetest["captcha_output"] == "out-1"
+    assert request.headers.get("version") == "2.2.0"
+    assert request.headers.get("devcode") == "dev1"
+    assert request.headers.get("distinct_id") == "dist1"
+
+    token = asyncio.run(
+        provider.login_with_sms("13800138000", "654321", "dev1", "dist1")
+    )
+    credential = json.loads(token)
+    assert credential == {
+        "token": "kuro-jwt",
+        "userId": "123456",
+        "devCode": "dev1",
+        "distinctId": "dist1",
+    }
+    path, request, form = seen[-1]
+    assert path.endswith("/user/sdkLogin")
+    assert form["mobile"] == ["13800138000"]
+    assert form["code"] == ["654321"]
+    assert form["devCode"] == ["dev1"]
+    assert form["gameList"] == [""]
+
+
+# ── 塔吉多短信验证码登录 ──────────────────────────────────────────────────────
+
+
+def test_taygedo_sms_login_flow(sf):
+    seen: list[tuple[str, httpx.Request, dict[str, list[str]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode("utf-8"), keep_blank_values=True)
+        seen.append((request.url.path, request, form))
+        if request.url.path.endswith("/sendPhoneCaptchaWithOutLogin"):
+            return httpx.Response(200, json={"code": 0, "message": "手机短信发送成功"})
+        if request.url.path.endswith("/checkPhoneCaptchaWithOutLogin"):
+            return httpx.Response(200, json={"code": 0, "message": "手机验证码正确"})
+        if request.url.path.endswith("/openApi/sms/new/login"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "message": "登陆成功",
+                    "result": {"token": "laohu-token", "userId": "8888"},
+                },
+            )
+        if request.url.path.endswith("/usercenter/api/login"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "msg": "ok",
+                    "data": {
+                        "accessToken": "acc-token",
+                        "refreshToken": "ref-token",
+                        "uid": "10001",
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    provider = sf.taygedo.TaygedoProvider(transport=httpx.MockTransport(handler))
+    message = asyncio.run(provider.send_login_sms("13800138000", "device-a"))
+    assert "发送" in message
+    path, _, form = seen[-1]
+    assert path.endswith("/sendPhoneCaptchaWithOutLogin")
+    assert form["cellphone"] == ["13800138000"]
+    assert form["deviceId"] == ["device-a"]
+    assert form["sign"][0] == sf.taygedo._laohu_sms_sign(
+        {k: v[0] for k, v in form.items() if k != "sign"}
+    )
+
+    token = asyncio.run(
+        provider.login_with_sms("13800138000", "123456", "device-a")
+    )
+    credential = json.loads(token)
+    assert credential["accessToken"] == "acc-token"
+    assert credential["refreshToken"] == "ref-token"
+    assert credential["uid"] == "10001"
+    assert credential["deviceId"] == "device-a"
+    assert credential["cloudToken"] == "laohu-token"
+    assert credential["cloudUserId"] == "8888"
+
+    login_paths = [item[0].rsplit("/", 1)[-1] for item in seen]
+    assert "checkPhoneCaptchaWithOutLogin" in login_paths
+    assert "login" in login_paths
+    login_form = next(
+        form for path, _, form in seen if path.endswith("/openApi/sms/new/login")
+    )
+    assert login_form["cellphone"][0] == sf.taygedo._aes_base64_encode("13800138000")
+    assert login_form["captcha"][0] == sf.taygedo._aes_base64_encode("123456")
+    user_center_request = next(
+        request for path, request, _ in seen if path.endswith("/usercenter/api/login")
+    )
+    assert user_center_request.headers.get("uid") == "10100300"
+    assert user_center_request.headers.get("appversion") == "1.1.0"
+
+
+# ── 云原神复用米游社凭据 ──────────────────────────────────────────────────────
+
+
+def test_cloud_genshin_reuses_miyoushe_credential(sf):
+    account = sf.accounts.AccountRecord(
+        uid="u1", MiyousheToken="cookie_token=abc; ltuid=42; ltuid_v2=42"
+    )
+    provider = sf.cloud.CloudGenshinProvider()
+    targets = provider.build_targets(account)
+    assert len(targets) == 1
+    assert targets[0].provider == "cloud_genshin"
+    assert provider.build_targets(sf.accounts.AccountRecord(uid="u2")) == []
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "retcode": 0,
+                "data": {"combo_token": "ct-1", "open_id": "open-9"},
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._prepare_credential(client, account.MiyousheToken)
+
+    credential, from_cookie = asyncio.run(run())
+    assert from_cookie is True
+    assert credential.startswith("ai=4;ci=1;oi=open-9;ct=ct-1;si=")
+    assert seen[0].url == sf.cloud.WEB_LOGIN_URL
+    assert "cookie_token=abc" in seen[0].headers.get("cookie", "")
+
+
+# ── 云·星穹铁道复用米游社凭据 ────────────────────────────────────────────────
+
+
+def test_cloud_starrail_reuses_miyoushe_credential(sf):
+    account = sf.accounts.AccountRecord(
+        uid="u1", MiyousheToken="cookie_token=abc; ltuid=42; ltuid_v2=42"
+    )
+    provider = sf.cloud_sr.CloudStarrailProvider()
+    targets = provider.build_targets(account)
+    assert len(targets) == 1
+    assert targets[0].provider == "cloud_starrail"
+    assert targets[0].id == "u1:cloud_starrail"
+    assert provider.game_options == [
+        {
+            "id": "starrail",
+            "name": "崩坏：星穹铁道·云游戏",
+            "key": "cloud_starrail:starrail",
+        }
+    ]
+    assert provider.build_targets(sf.accounts.AccountRecord(uid="u2")) == []
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "retcode": 0,
+                "data": {
+                    "app_id": 8,
+                    "channel_id": 1,
+                    "combo_token": "ct-hsr",
+                    "open_id": "open-8",
+                },
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._prepare_credential(client, account.MiyousheToken)
+
+    credential, from_cookie = asyncio.run(run())
+    assert from_cookie is True
+    expected_sign = hmac.new(
+        b"4650f3a396d34d576c3d65df26415394",
+        b"app_id=8&channel_id=1&combo_token=ct-hsr&open_id=open-8",
+        hashlib.sha256,
+    ).hexdigest()
+    assert credential == (
+        f"ai=8;ci=1;oi=open-8;ct=ct-hsr;si={expected_sign};bi=hkrpg_cn"
+    )
+    assert seen[0].url == sf.cloud_sr.WEB_LOGIN_URL
+    assert seen[0].headers.get("x-rpc-app_id") == "8"
+    assert seen[0].headers.get("x-rpc-game_biz") == "hkrpg_cn"
+    assert seen[0].headers.get("x-rpc-mdk_version") == "2.49.0"
+    assert "cookie_token=abc" in seen[0].headers.get("cookie", "")
+    assert json.loads(seen[0].content) == {"app_id": 8, "channel_id": 1}
+
+
+def test_cloud_starrail_sign_flow_acks_notification_and_reports_gain(sf):
+    account = sf.accounts.AccountRecord(
+        uid="u2", name="开拓者", MiyousheToken="cookie_token=abc; ltuid=42"
+    )
+    seen: list[httpx.Request] = []
+    wallet_calls = [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        path = request.url.path
+        if path.endswith("/combo/granter/login/webLogin"):
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "data": {
+                        "app_id": 8,
+                        "channel_id": 1,
+                        "combo_token": "ct-hsr",
+                        "open_id": "open-8",
+                    },
+                },
+            )
+        if path.endswith("/wallet/wallet/get"):
+            wallet_calls[0] += 1
+            free_time = 100 if wallet_calls[0] == 1 else 160
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "free_time": {"free_time": free_time, "send_freetime": 0},
+                        "coin": {"coin_num": 5},
+                        "play_card": {"short_msg": "未开通"},
+                    },
+                },
+            )
+        if path.endswith("/gamer/api/listNotifications"):
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"list": [{"id": "notif-1", "msg": "{}"}]},
+                },
+            )
+        if path.endswith("/gamer/api/ackNotification"):
+            return httpx.Response(200, json={"retcode": 0, "message": "OK", "data": None})
+        return httpx.Response(404)
+
+    provider = sf.cloud_sr.CloudStarrailProvider(transport=httpx.MockTransport(handler))
+
+    async def noop_sleep(_seconds):
+        return None
+
+    provider._sleep = noop_sleep
+
+    async def run():
+        return await provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_starrail",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+
+    outcome = asyncio.run(run())
+    assert len(outcome.results) == 1
+    result = outcome.results[0]
+    assert result.status == sf.state.RESULT_SUCCESS
+    assert result.key == "cloud_starrail"
+    assert result.name == "崩坏：星穹铁道·云游戏"
+    assert result.reward == "新增 1 小时"
+    assert wallet_calls[0] == 2
+
+    ack_requests = [r for r in seen if r.url.path.endswith("/gamer/api/ackNotification")]
+    assert len(ack_requests) == 1
+    assert json.loads(ack_requests[0].content) == {"id": "notif-1"}
+
+    list_requests = [r for r in seen if r.url.path.endswith("/gamer/api/listNotifications")]
+    assert len(list_requests) == 1
+    assert list_requests[0].url.params.get("status") == "NotificationStatusUnread"
+
+    wallet_requests = [r for r in seen if r.url.path.endswith("/wallet/wallet/get")]
+    assert len(wallet_requests) == 2
+    api_headers = wallet_requests[0].headers
+    assert api_headers.get("x-rpc-cg_game_biz") == "hkrpg_cn"
+    assert api_headers.get("x-rpc-op_biz") == "clgm_hkrpg-cn"
+    assert api_headers.get("x-rpc-app_id") == "8"
+    combo = api_headers.get("x-rpc-combo_token", "")
+    assert combo.startswith("ai=8;ci=1;oi=open-8;ct=ct-hsr;si=")
+    assert combo.endswith(";bi=hkrpg_cn")
+
+
+def test_cloud_starrail_expired_combo_token_maps_to_auth_error(sf):
+    account = sf.accounts.AccountRecord(
+        uid="u3",
+        name="开拓者",
+        MiyousheToken="ai=8;ci=1;oi=open-8;ct=ct-hsr;si=deadbeef;bi=hkrpg_cn",
+    )
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, json={"retcode": -100, "message": "登录已失效，请重新登录", "data": None}
+        )
+
+    provider = sf.cloud_sr.CloudStarrailProvider(transport=httpx.MockTransport(handler))
+
+    async def run():
+        return await provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_starrail",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+
+    with pytest.raises(sf.state.SignError) as excinfo:
+        asyncio.run(run())
+    assert excinfo.value.code == sf.state.ERR_AUTH
+    assert excinfo.value.retryable is False
+    assert all(
+        r.url.path.endswith("/wallet/wallet/get") and "/combo/granter/login/webLogin" not in r.url.path
+        for r in seen
+    )
+
+
+# ── 森空岛短信验证码登录 ──────────────────────────────────────────────────────
+
+
+def test_skland_sms_captcha_retry_and_login(sf, monkeypatch):
+    seen: list[tuple[httpx.Request, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        seen.append((request, body))
+        path = request.url.path
+        if path.endswith("/send_phone_code"):
+            if "captcha" not in body:
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": 1,
+                        "msg": "需要人机验证",
+                        "data": {
+                            "captcha": {
+                                "gt": "gt-skland",
+                                "challenge": "challenge-skland",
+                                "success": 1,
+                                "new_captcha": 1,
+                            }
+                        },
+                    },
+                )
+            return httpx.Response(200, json={"status": 0, "msg": "OK"})
+        if path.endswith("/token_by_phone_code"):
+            return httpx.Response(200, json={"status": 0, "data": {"token": "oauth-sk"}})
+        if path.endswith("/oauth2/v2/grant"):
+            return httpx.Response(
+                200, json={"status": 0, "data": {"code": "grant-code-1"}}
+            )
+        if path.endswith("/generate_cred_by_code"):
+            return httpx.Response(
+                200,
+                json={
+                    "status": 0,
+                    "data": {"token": "cred-token", "cred": "cred-id", "userId": "uid-sk"},
+                },
+            )
+        return httpx.Response(404)
+
+    async def fake_device_id(_client, *, force=False):
+        return "Bdevice-skland"
+
+    monkeypatch.setattr(sf.skland, "_device_id", fake_device_id)
+    provider = sf.skland.SklandProvider(transport=httpx.MockTransport(handler))
+
+    with pytest.raises(sf.common.SmsCaptchaRequired) as excinfo:
+        asyncio.run(provider.send_login_sms("13800138000", "device-1"))
+    challenge = excinfo.value.challenge
+    assert challenge == {
+        "mode": "geetest3",
+        "gt": "gt-skland",
+        "challenge": "challenge-skland",
+        "newCaptcha": True,
+    }
+    assert seen[-1][1] == {"phone": "13800138000", "type": 2}
+
+    verification = {
+        "geetest_challenge": "challenge-skland",
+        "geetest_validate": "validate-1",
+        "geetest_seccode": "seccode-1",
+    }
+    message = asyncio.run(
+        provider.send_login_sms("13800138000", "device-1", verification)
+    )
+    assert "发送" in message
+    assert seen[-1][1]["captcha"] == verification
+
+    token = asyncio.run(
+        provider.login_with_sms("13800138000", "123456", "device-1")
+    )
+    credential = json.loads(token)
+    assert credential == {
+        "oauthToken": "oauth-sk",
+        "token": "cred-token",
+        "cred": "cred-id",
+        "userId": "uid-sk",
+    }
+    token_req, token_body = next(
+        item for item in seen if item[0].url.path.endswith("/token_by_phone_code")
+    )
+    assert token_body == {"phone": "13800138000", "code": "123456"}
+    assert token_req.headers.get("dId") == "device-1"
+    grant_req, _ = next(
+        item for item in seen if item[0].url.path.endswith("/oauth2/v2/grant")
+    )
+    assert grant_req.headers.get("dId") == "Bdevice-skland"
+
+
+# ── 米游社短信验证码登录（x-rpc-aigis 极验 v4） ───────────────────────────────
+
+
+def test_miyoushe_sms_aigis_challenge_and_login(sf):
+    seen: list[tuple[str, httpx.Request, dict]] = []
+    aigis_raw = json.dumps(
+        {
+            "session_id": "aigis-session-1",
+            "data": json.dumps(
+                {
+                    "gt": "gt-mhy",
+                    "risk_type": "slide",
+                    "success": 1,
+                    "new_captcha": 1,
+                    "use_v4": True,
+                }
+            ),
+        },
+        separators=(",", ":"),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        path = request.url.path
+        seen.append((path, request, body))
+        if path.endswith("/verifier/createLoginCaptcha"):
+            if request.headers.get("x-rpc-aigis") != "aigis-session-1;ticket-b64":
+                return httpx.Response(
+                    200,
+                    json={"retcode": -3101, "message": "请求频繁，请稍后再试", "data": None},
+                    headers={"x-rpc-aigis": aigis_raw},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"action_type": "action-1", "countdown": 60},
+                },
+            )
+        if path.endswith("/app/loginByMobileCaptcha"):
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "token": {"token": "stoken-sms", "token_type": 1},
+                        "user_info": {"mid": "mid-1", "aid": "aid-1"},
+                    },
+                },
+            )
+        if path.endswith("/web/createQRLogin"):
+            return httpx.Response(
+                200, json={"retcode": 0, "data": {"ticket": "web-ticket", "url": "x"}}
+            )
+        if path.endswith("/app/scanQRLogin") or path.endswith("/app/confirmQRLogin"):
+            return httpx.Response(200, json={"retcode": 0, "data": None})
+        if path.endswith("/web/queryQRLoginStatus"):
+            return httpx.Response(
+                200,
+                json={"retcode": 0, "data": {"status": "Confirmed"}},
+                headers=[("set-cookie", "cookie_token=cookie-web-1; Path=/; HttpOnly")],
+            )
+        return httpx.Response(404)
+
+    provider = sf.miyoushe.MiyousheProvider(transport=httpx.MockTransport(handler))
+    with pytest.raises(sf.common.SmsCaptchaRequired) as excinfo:
+        asyncio.run(provider.send_login_sms("13800138000", "device-abc"))
+    challenge = excinfo.value.challenge
+    assert challenge["mode"] == "aigis"
+    assert challenge["sessionId"] == "aigis-session-1"
+    assert challenge["gt"] == "gt-mhy"
+    assert challenge["riskType"] == "slide"
+    first_path, first_req, first_body = seen[-1]
+    assert first_path.endswith("/verifier/createLoginCaptcha")
+    assert first_req.headers.get("x-rpc-game_biz") == "hk4e_cn"
+    assert "13800138000" not in json.dumps(first_body)
+    import base64
+
+    assert len(base64.b64decode(first_body["mobile"])) == 128
+
+    sent = asyncio.run(
+        provider.send_login_sms(
+            "13800138000", "device-abc", {"aigis": "aigis-session-1;ticket-b64"}
+        )
+    )
+    assert sent["actionType"] == "action-1"
+    assert sent["aigis"] == "aigis-session-1;ticket-b64"
+    send_req = seen[-1][1]
+    assert send_req.headers.get("x-rpc-aigis") == "aigis-session-1;ticket-b64"
+
+    token = asyncio.run(
+        provider.login_with_sms(
+            "13800138000",
+            "123456",
+            "device-abc",
+            action_type="action-1",
+            aigis="aigis-session-1;ticket-b64",
+        )
+    )
+    assert "stoken_v2=stoken-sms" in token
+    assert "mid=mid-1" in token
+    assert "stuid=aid-1" in token
+    assert "cookie_token=cookie-web-1" in token
+    login_req = next(
+        req for path, req, _ in seen if path.endswith("/app/loginByMobileCaptcha")
+    )
+    login_body = next(
+        body for path, _, body in seen if path.endswith("/app/loginByMobileCaptcha")
+    )
+    assert login_req.headers.get("x-rpc-aigis") == "aigis-session-1;ticket-b64"
+    assert login_body["action_type"] == "action-1"
+    assert login_body["captcha"] == "123456"
+    assert "13800138000" not in json.dumps(login_body)
+
+
+# ── 短信登录会话管理器 ────────────────────────────────────────────────────────
+
+
+class _FakeQrProvider:
+    name = "miyoushe"
+    label = "米游社"
+
+    def __init__(self) -> None:
+        self.polls = 0
+
+    def build_targets(self, account):
+        return []
+
+    async def sign(self, ctx):
+        raise NotImplementedError
+
+    async def create_qr_login(self):
+        return {"ticket": "ticket-1", "qrUrl": "https://example.test/qr", "device": "dev"}
+
+    async def query_qr_login(self, ticket, device):
+        self.polls += 1
+        if self.polls == 1:
+            return {"status": "Init"}
+        return {
+            "status": "Confirmed",
+            "token": "qr-token-secret",
+            "tokenField": "MiyousheToken",
+        }
+
+
+def test_qr_login_manager_returns_credential_reference_not_token(sf):
+    original = sf.providers.get_provider("miyoushe")
+    fake = _FakeQrProvider()
+    sf.providers.register_provider(fake, override=True)
+    try:
+        pending = sf.credentials.PendingTokenStore()
+        manager = sf.qr.QrLoginManager(pending_store=pending)
+        started = asyncio.run(manager.start("miyoushe", uid="new-account"))
+        polled = asyncio.run(manager.poll(started["loginId"]))
+        assert polled["status"] == "Init"
+        confirmed = asyncio.run(manager.poll(started["loginId"]))
+        assert confirmed["status"] == "Confirmed"
+        assert "token" not in confirmed
+        assert "qr-token-secret" not in json.dumps(confirmed, ensure_ascii=False)
+        credential_id = confirmed["credentialId"]
+        assert credential_id and "qr-token-secret" not in credential_id
+        assert confirmed["account"] is None
+        assert pending.pop(credential_id) == ("MiyousheToken", "qr-token-secret")
+        assert pending.pop(credential_id) is None
+
+        # 已存在账号：Token 直接写入账号，只返回公开信息
+        written: list[tuple] = []
+
+        def writer(uid, field, token):
+            written.append((uid, field, token))
+            return {"uid": uid, "name": "已有号", "tokens": {"MiyousheToken": True}}
+
+        manager2 = sf.qr.QrLoginManager(pending_store=pending, token_writer=writer)
+        started2 = asyncio.run(manager2.start("miyoushe", uid="existing"))
+        asyncio.run(manager2.poll(started2["loginId"]))
+        result = asyncio.run(manager2.poll(started2["loginId"]))
+        assert result["status"] == "Confirmed"
+        assert "token" not in result
+        assert result["credentialId"] == ""
+        assert result["account"]["uid"] == "existing"
+        assert written == [("existing", "MiyousheToken", "qr-token-secret")]
+        assert len(pending) == 0
+
+        # 异步 token_writer（service.apply_login_token）同样被等待，结果完整带回
+        written_async: list[tuple] = []
+
+        async def async_writer(uid, field, token):
+            written_async.append((uid, field, token))
+            return {"uid": uid, "name": "已有号", "tokens": {"MiyousheToken": True}}
+
+        fake.polls = 0
+        manager3 = sf.qr.QrLoginManager(
+            pending_store=pending, token_writer=async_writer
+        )
+        started3 = asyncio.run(manager3.start("miyoushe", uid="existing-async"))
+        asyncio.run(manager3.poll(started3["loginId"]))
+        result3 = asyncio.run(manager3.poll(started3["loginId"]))
+        assert result3["status"] == "Confirmed"
+        assert result3["account"]["uid"] == "existing-async"
+        assert result3["credentialId"] == ""
+        assert written_async == [
+            ("existing-async", "MiyousheToken", "qr-token-secret")
+        ]
+    finally:
+        if original is not None:
+            sf.providers.register_provider(original, override=True)
+        else:
+            sf.providers.unregister_provider("miyoushe")
+
+
+class _FakeProvider:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.label = name
+        self.send_calls: list[tuple] = []
+        self.login_calls: list[tuple] = []
+
+    def build_targets(self, account):
+        return []
+
+    async def sign(self, ctx):
+        raise NotImplementedError
+
+    async def send_login_sms(self, *args):
+        self.send_calls.append(args)
+        return "验证码已发送"
+
+    async def login_with_sms(self, *args):
+        self.login_calls.append(args)
+        return "fake-credential"
+
+
+def test_sms_login_manager_sessions_and_cooldown(sf):
+    registry = sf.providers
+    kuro = _FakeProvider("kuro")
+    taygedo = _FakeProvider("taygedo")
+    registry.register_provider(kuro, override=True)
+    registry.register_provider(taygedo, override=True)
+    try:
+        manager = sf.sms.SmsLoginManager(send_interval=60)
+        with pytest.raises(ValueError):
+            manager.start("unknown", "13800138000")
+        with pytest.raises(ValueError):
+            manager.start("kuro", "12345")
+
+        started = manager.start("kuro", "13800138000")
+        assert started["needCaptcha"] is True
+        assert started["captchaId"] == sf.kuro.KURO_CAPTCHA_ID
+        login_id = started["loginId"]
+
+        with pytest.raises(ValueError):
+            asyncio.run(manager.send(login_id, None))
+        assert kuro.send_calls == []
+
+        verification = {
+            "captcha_id": sf.kuro.KURO_CAPTCHA_ID,
+            "lot_number": "l",
+            "pass_token": "p",
+            "gen_time": "1",
+            "captcha_output": "o",
+        }
+        sent = asyncio.run(manager.send(login_id, verification))
+        assert sent["sent"] is True
+        assert len(kuro.send_calls) == 1
+        assert kuro.send_calls[0][0] == "13800138000"
+        assert kuro.send_calls[0][1] == verification
+        with pytest.raises(ValueError):
+            asyncio.run(manager.send(login_id, verification))
+
+        with pytest.raises(ValueError):
+            asyncio.run(manager.login(login_id, "123"))
+        result = asyncio.run(manager.login(login_id, "123456"))
+        assert result["tokenField"] == "KuroToken"
+        assert "token" not in result
+        credential_id = result["credentialId"]
+        assert credential_id and "fake-credential" not in credential_id
+        assert manager._pending.pop(credential_id) == ("KuroToken", "fake-credential")
+        assert manager._pending.pop(credential_id) is None
+        assert kuro.login_calls[-1][1] == "123456"
+        assert len(kuro.login_calls[-1]) == 4
+        with pytest.raises(ValueError):
+            asyncio.run(manager.login(login_id, "123456"))
+
+        tg = manager.start("taygedo", "13900139000")
+        assert tg["needCaptcha"] is False
+        asyncio.run(manager.send(tg["loginId"], None))
+        assert taygedo.send_calls[-1][0] == "13900139000"
+        result = asyncio.run(manager.login(tg["loginId"], "1234"))
+        assert result["tokenField"] == "TaygedoToken"
+        assert len(taygedo.login_calls[-1]) == 3
+        assert manager.cancel("missing") is False
+    finally:
+        registry.unregister_provider("kuro")
+        registry.unregister_provider("taygedo")
+
+
+def test_sms_login_manager_dynamic_captcha_and_metadata(sf):
+    registry = sf.providers
+    captcha_required = sf.common.SmsCaptchaRequired
+
+    class _DynamicProvider(_FakeProvider):
+        async def send_login_sms(self, *args):
+            self.send_calls.append(args)
+            if args[2] is None:
+                raise captcha_required(
+                    "需要完成安全验证",
+                    {"mode": "aigis", "sessionId": "sess-1", "gt": "gt-1", "riskType": "slide"},
+                )
+            return {
+                "message": "验证码已发送",
+                "actionType": "action-9",
+                "aigis": args[2]["aigis"],
+            }
+
+        async def login_with_sms(self, *args, **kwargs):
+            self.login_calls.append((args, kwargs))
+            return "miyoushe-cookie"
+
+    miyoushe = _DynamicProvider("miyoushe")
+    registry.register_provider(miyoushe, override=True)
+    try:
+        manager = sf.sms.SmsLoginManager(send_interval=0)
+        started = manager.start("miyoushe", "13800138000")
+        assert started["needCaptcha"] is False
+        login_id = started["loginId"]
+
+        pending = asyncio.run(manager.send(login_id, None))
+        assert pending["needCaptcha"] is True
+        assert pending["sent"] is False
+        assert pending["captcha"] == {
+            "mode": "aigis",
+            "sessionId": "sess-1",
+            "gt": "gt-1",
+            "riskType": "slide",
+        }
+        with pytest.raises(ValueError):
+            asyncio.run(manager.login(login_id, "123456"))
+
+        sent = asyncio.run(
+            manager.send(login_id, {"aigis": "sess-1;dGlja2V0"})
+        )
+        assert sent["sent"] is True
+        assert sent["needCaptcha"] is False
+        assert len(miyoushe.send_calls) == 2
+
+        result = asyncio.run(manager.login(login_id, "123456"))
+        assert result["tokenField"] == "MiyousheToken"
+        assert "token" not in result
+        assert manager._pending.pop(result["credentialId"]) == (
+            "MiyousheToken",
+            "miyoushe-cookie",
+        )
+        args, kwargs = miyoushe.login_calls[-1]
+        assert args[0] == "13800138000"
+        assert args[1] == "123456"
+        assert kwargs == {"action_type": "action-9", "aigis": "sess-1;dGlja2V0"}
+    finally:
+        registry.unregister_provider("miyoushe")
