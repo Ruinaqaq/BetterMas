@@ -125,6 +125,8 @@ class SignFlowEngine:
         self._lock = asyncio.Lock()
         self._sem = asyncio.Semaphore(MAX_CONCURRENT)
         self._inflight: dict[str, asyncio.Task[None]] = {}
+        # 凭据更新时仍在执行的目标：等旧任务收尾后若因登录失效停下，再重置为新 Token 的 pending。
+        self._reset_after_inflight: set[str] = set()
         self._wake = asyncio.Event()
         self._closed = False
 
@@ -594,6 +596,9 @@ class SignFlowEngine:
             await self._settle_outcome(target.id, run_id, outcome)
         finally:
             self._inflight.pop(target.id, None)
+            if target.id in self._reset_after_inflight:
+                self._reset_after_inflight.discard(target.id)
+                await self._apply_deferred_reset(target.id)
             # 结束后唤醒调度循环，让下次重试 / 等待过期能被及时重新计算
             self._wake.set()
 
@@ -780,6 +785,48 @@ class SignFlowEngine:
 
     # ── 手动重置与面板投影 ──────────────────────────────────────────────────
 
+    @staticmethod
+    def _is_login_failure_record(record: dict[str, Any]) -> bool:
+        state = record.get("state")
+        is_wait_login = (
+            state == STATE_WAITING and record.get("waitKind") == WAIT_LOGIN
+        )
+        is_auth_blocked = (
+            state == STATE_BLOCKED and record.get("errorCode") == ERR_AUTH
+        )
+        return is_wait_login or is_auth_blocked
+
+    @staticmethod
+    def _reset_target_record(record: dict[str, Any]) -> None:
+        record.update(
+            {
+                "state": STATE_PENDING,
+                "attempt": 0,
+                "runId": "",
+                "startedAt": None,
+                "finishedAt": None,
+                "nextRetryAt": None,
+                "waitKind": "",
+                "waitUntil": None,
+                "errorCode": "",
+                "error": "",
+                "results": [],
+            }
+        )
+
+    async def _apply_deferred_reset(self, target_id: str) -> None:
+        """在途旧任务结束后补做凭据更新触发的重置（仅当它以登录失效收尾）。"""
+
+        async with self._lock:
+            record = self._store["targets"].get(target_id)
+            if not isinstance(record, dict) or not self._is_login_failure_record(
+                record
+            ):
+                return
+            self._reset_target_record(record)
+            await self._persist_locked(self._clock())
+        self._wake.set()
+
     async def reset_account_targets(
         self,
         uid: str,
@@ -791,6 +838,8 @@ class SignFlowEngine:
 
         ``providers`` 为 None 时重置该账号全部登录失效目标；传入 Provider 名称集合时
         只重置对应平台，避免只更新森空岛 Token 却把米游社目标也用旧 Token 重试。
+        仍在执行的目标会登记延迟重置：旧任务若以登录失效收尾，结束后自动转为 pending，
+        不会被旧凭据的失败结果覆盖成 waiting/blocked。
         """
 
         clean_uid = str(uid or "").strip()
@@ -802,37 +851,20 @@ class SignFlowEngine:
         reset_ids: list[str] = []
         async with self._lock:
             for target in self.targets():
-                if target.account_uid != clean_uid or target.id in self._inflight:
+                if target.account_uid != clean_uid:
                     continue
                 if providers is not None and target.provider not in providers:
                     continue
+                if target.id in self._inflight:
+                    self._reset_after_inflight.add(target.id)
+                    continue
                 record = self._store["targets"].get(target.id)
-                if not isinstance(record, dict):
+                if not isinstance(record, dict) or not self._is_login_failure_record(
+                    record
+                ):
                     continue
-                state = record.get("state")
-                is_wait_login = (
-                    state == STATE_WAITING and record.get("waitKind") == WAIT_LOGIN
-                )
-                is_auth_blocked = (
-                    state == STATE_BLOCKED and record.get("errorCode") == ERR_AUTH
-                )
-                if not (is_wait_login or is_auth_blocked):
-                    continue
-                record.update(
-                    {
-                        "state": STATE_PENDING,
-                        "attempt": 0,
-                        "runId": "",
-                        "startedAt": None,
-                        "finishedAt": None,
-                        "nextRetryAt": None,
-                        "waitKind": "",
-                        "waitUntil": None,
-                        "errorCode": "",
-                        "error": "",
-                        "results": [],
-                    }
-                )
+                self._reset_target_record(record)
+                self._reset_after_inflight.discard(target.id)
                 reset_ids.append(target.id)
             if reset_ids:
                 await self._persist_locked(now)

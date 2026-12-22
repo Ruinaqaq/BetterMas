@@ -663,6 +663,8 @@ class AccountsStore:
                     value = getattr(incoming, attr)
                     if value and not getattr(current, attr):
                         setattr(current, attr, value)
+                        current.credential_errors.discard(attr)
+                        current._stored_raw.pop(attr, None)
                         merged = True
                 for key, value in incoming.game_switches.items():
                     if key not in current.game_switches:
@@ -671,7 +673,27 @@ class AccountsStore:
                 for name in TOKEN_FIELDS:
                     value = getattr(incoming, name)
                     if value and (replace_tokens or not getattr(current, name)):
-                        setattr(current, name, value)
+                        current.set_token(name, value)
+                        merged = True
+                # 来源中解密失败的字段：当前账号同字段为空时保留其原密文与错误标记，
+                # 避免合并后无法恢复来源里的密文。
+                failed_fields = set(incoming._stored_raw) | set(
+                    incoming.credential_errors
+                )
+                for name in failed_fields:
+                    if getattr(current, name, ""):
+                        continue
+                    raw = incoming._stored_raw.get(name, "")
+                    if raw and name not in current._stored_raw:
+                        current._stored_raw[name] = raw
+                        current.credential_errors.add(name)
+                        merged = True
+                    elif (
+                        not raw
+                        and name in incoming.credential_errors
+                        and name not in current._stored_raw
+                    ):
+                        current.credential_errors.add(name)
                         merged = True
                 if merged:
                     changed += 1

@@ -1900,6 +1900,140 @@ def test_apply_login_token_resets_only_matching_provider(sf, tmp_path):
         sf.providers.base.PROVIDERS.clear()
 
 
+def test_reset_while_inflight_applies_after_auth_failure(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+    started: list[Any] = []
+    release: list[Any] = []
+
+    class SlowAuthProvider:
+        TOKEN_FIELDS = ("MiyousheToken",)
+
+        def __init__(self) -> None:
+            self.name = "slowauth"
+            self.label = "慢速登录失效平台"
+
+        def build_targets(self, account):
+            if not account.enabled or not account.MiyousheToken:
+                return []
+            return [
+                state.Target(
+                    id=f"{account.uid}:{self.name}",
+                    name=account.name,
+                    provider=self.name,
+                    account_uid=account.uid,
+                    account_name=account.name,
+                )
+            ]
+
+        async def sign(self, ctx):
+            started[0].set()
+            await release[0].wait()
+            raise state.SignError("登录已过期", code=state.ERR_AUTH)
+
+    settings = sf.engine.SignFlowSettings(
+        enabled=True, daily_time="08:00", reset_hour=4, max_attempts=1, notify=False
+    )
+    service = sf.service.SignFlowService(
+        tmp_path / "data" / "inflight_reset",
+        codec=FakeCodec(),
+        settings_provider=lambda: settings,
+        host_config_provider=lambda: None,
+        signflow_accounts_file=tmp_path / "missing.json",
+        legacy_config_dir=None,
+    )
+    service.engine._clock = clock
+    service.register_provider(SlowAuthProvider())
+
+    async def scenario():
+        started.append(asyncio.Event())
+        release.append(asyncio.Event())
+        service.save_account(
+            {"uid": "u-inflight", "name": "在途号", "tokens": {"MiyousheToken": "old"}}
+        )
+        assert await service.engine.trigger_all() == ["u-inflight:slowauth"]
+        await started[0].wait()
+
+        # 旧任务仍在执行（拿旧 Token）：此时更新 Token 应登记延迟重置
+        account = await service.apply_login_token(
+            "u-inflight", "MiyousheToken", "new-token"
+        )
+        assert account["tokens"]["MiyousheToken"] is True
+        view = (await service.snapshot())["targets"][0]
+        assert view["state"] == state.STATE_RUNNING
+
+        # 旧任务以登录失效收尾（maxAttempts=1 本应 blocked），延迟重置应把它转回 pending
+        release[0].set()
+        await service.engine.wait_idle()
+        view = (await service.snapshot())["targets"][0]
+        assert view["state"] == state.STATE_PENDING
+        assert view["attempt"] == 0
+        assert view["errorCode"] == ""
+        assert not service.engine._reset_after_inflight
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        sf.providers.clear_providers()
+        sf.providers.base.PROVIDERS.clear()
+
+
+def test_merge_records_keeps_failed_incoming_raw_when_current_missing(sf, tmp_path):
+    accounts = sf.accounts
+    codec = FakeCodec()
+    store = accounts.AccountsStore(tmp_path, codec=codec)
+
+    current = accounts.AccountRecord(uid="merge-1", name="当前账号", enabled=True)
+    current.set_token("SklandToken", "sk-ok")
+    store.upsert(current)
+
+    incoming = accounts.AccountRecord.from_storage(
+        {
+            "uid": "merge-1",
+            "name": "来源账号",
+            "MiyousheToken": "DPAPI:broken",
+            "KuroToken": "enc:kuro-good",
+        },
+        codec,
+    )
+    assert incoming.MiyousheToken == ""
+    assert incoming._stored_raw["MiyousheToken"] == "DPAPI:broken"
+
+    changed = store.merge_records([incoming], preserve_existing=True)
+    assert changed == 1
+    merged = store.get("merge-1")
+    assert merged is not None
+    assert merged.name == "当前账号"
+    assert merged.SklandToken == "sk-ok"
+    assert merged.KuroToken == "kuro-good"
+    assert merged.MiyousheToken == ""
+    assert "MiyousheToken" in merged.credential_errors
+    assert merged._stored_raw["MiyousheToken"] == "DPAPI:broken"
+
+    # 持久化后再读取仍保留可恢复的原密文与错误标记
+    reloaded = accounts.AccountsStore(tmp_path, codec=codec).get("merge-1")
+    assert reloaded is not None
+    assert reloaded.MiyousheToken == ""
+    assert "MiyousheToken" in reloaded.credential_errors
+    raw = json.loads(store.file_path.read_text(encoding="utf-8"))
+    stored = next(row for row in raw["accounts"] if row["uid"] == "merge-1")
+    assert stored["MiyousheToken"] == "DPAPI:broken"
+
+    # 当前账号已有有效 Token 时，来源里的失败密文不能覆盖
+    current_valid = accounts.AccountRecord(uid="merge-2", name="已有凭据")
+    current_valid.set_token("MiyousheToken", "mi-valid")
+    store.upsert(current_valid)
+    incoming_failed = accounts.AccountRecord.from_storage(
+        {"uid": "merge-2", "MiyousheToken": "DPAPI:broken-2"}, codec
+    )
+    store.merge_records([incoming_failed], preserve_existing=True)
+    kept = store.get("merge-2")
+    assert kept.MiyousheToken == "mi-valid"
+    assert "MiyousheToken" not in kept.credential_errors
+    assert "MiyousheToken" not in kept._stored_raw
+
+
 def test_notify_uses_chinese_platform_names(sf):
     modules = types.SimpleNamespace()
     modules.notify = importlib.import_module(f"{sf.package.__name__}.notify")
