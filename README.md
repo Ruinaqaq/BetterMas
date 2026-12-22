@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/Ruinaqaq/BetterMas/main/src/bettermas/auto_mas_icon.png" width="128" height="128" alt="BetterMas 图标">
+<img src="https://raw.githubusercontent.com/Ruinaqaq/BetterMas/main/src/bettermas/auto_mas_icon.png" width="256" height="256" alt="BetterMas 图标">
 
 # 更好的MAS · BetterMas
 
