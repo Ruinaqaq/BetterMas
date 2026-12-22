@@ -763,6 +763,27 @@ def test_qr_login_manager_returns_credential_reference_not_token(sf):
         assert result["account"]["uid"] == "existing"
         assert written == [("existing", "MiyousheToken", "qr-token-secret")]
         assert len(pending) == 0
+
+        # 异步 token_writer（service.apply_login_token）同样被等待，结果完整带回
+        written_async: list[tuple] = []
+
+        async def async_writer(uid, field, token):
+            written_async.append((uid, field, token))
+            return {"uid": uid, "name": "已有号", "tokens": {"MiyousheToken": True}}
+
+        fake.polls = 0
+        manager3 = sf.qr.QrLoginManager(
+            pending_store=pending, token_writer=async_writer
+        )
+        started3 = asyncio.run(manager3.start("miyoushe", uid="existing-async"))
+        asyncio.run(manager3.poll(started3["loginId"]))
+        result3 = asyncio.run(manager3.poll(started3["loginId"]))
+        assert result3["status"] == "Confirmed"
+        assert result3["account"]["uid"] == "existing-async"
+        assert result3["credentialId"] == ""
+        assert written_async == [
+            ("existing-async", "MiyousheToken", "qr-token-secret")
+        ]
     finally:
         if original is not None:
             sf.providers.register_provider(original, override=True)

@@ -872,7 +872,30 @@ def test_accounts_store_roundtrip_and_public_view(sf, tmp_path):
     assert "MiyousheToken" in dirty.credential_errors
     assert "DPAPI:opaque" not in json.dumps(dirty.to_public(), ensure_ascii=False)
     storage = dirty.to_storage(codec)
-    assert storage["MiyousheToken"] == ""
+    # 解密失败的字段在用户重新填写前保留原密文，不能因保存其他字段被擦除
+    assert storage["MiyousheToken"] == "DPAPI:opaque"
+    assert dirty.token_available()["MiyousheToken"] is False
+    dirty.set_token("SklandToken", "sk-new")
+    assert dirty.to_storage(codec)["MiyousheToken"] == "DPAPI:opaque"
+    dirty.set_token("MiyousheToken", "mi-new")
+    assert "MiyousheToken" not in dirty.credential_errors
+    assert dirty.to_storage(codec)["MiyousheToken"] == "enc:mi-new"
+
+    # 宿主持久化后触发任意保存（如切换开关 / 改名）仍保留原密文
+    base = tmp_path / "preserve_raw"
+    raw_store = accounts.AccountsStore(base, codec=codec)
+    keep_dirty = accounts.AccountRecord.from_storage(
+        {"uid": "u3", "name": "保留密文", "MiyousheToken": "DPAPI:opaque-keep"}, codec
+    )
+    raw_store.upsert(keep_dirty)
+    reloaded_dirty = accounts.AccountsStore(base, codec=codec)
+    assert reloaded_dirty.get("u3").credential_errors == {"MiyousheToken"}
+    reloaded_dirty.set_enabled("u3", False)
+    assert reloaded_dirty.update_name_if_exists("u3", "改名") is True
+    persisted = json.loads(raw_store.file_path.read_text(encoding="utf-8"))
+    kept = next(row for row in persisted["accounts"] if row["uid"] == "u3")
+    assert kept["MiyousheToken"] == "DPAPI:opaque-keep"
+    assert kept["name"] == "改名"
 
     # 宿主加密不可用时失败关闭，绝不静默降级为明文
     def _unavailable():
@@ -895,6 +918,23 @@ def test_accounts_store_roundtrip_and_public_view(sf, tmp_path):
     host_codec._decrypt = lambda value: (_ for _ in ()).throw(RuntimeError("boom"))
     with pytest.raises(accounts.CredentialError):
         host_codec.reveal("DPAPI:opaque")
+
+    # macOS 密文前缀同样视为受保护；明文直接返回，即使宿主 decrypt 对明文抛 ValueError
+    assert accounts.is_protected("MACOS-KEYCHAIN-V1:abc") is True
+    assert accounts.is_protected("DPAPI:abc") is True
+    assert accounts.is_protected("plain-token") is False
+
+    def _mac_decrypt(value: str) -> str:
+        if value.startswith("MACOS-KEYCHAIN-V1:"):
+            return "mac-token"
+        raise ValueError("not a macOS secret")
+
+    host_codec._decrypt = _mac_decrypt
+    assert host_codec.reveal("mac-plaintext") == "mac-plaintext"
+    assert host_codec.reveal("MACOS-KEYCHAIN-V1:abc") == "mac-token"
+    host_codec._decrypt = lambda value: (_ for _ in ()).throw(ValueError("bad"))
+    with pytest.raises(accounts.CredentialError):
+        host_codec.reveal("MACOS-KEYCHAIN-V1:abc")
 
     # 损坏账号文件先备份为 .corrupt，再从空库重建
     corrupt_path = tmp_path / accounts.ACCOUNTS_FILE
@@ -1226,7 +1266,14 @@ def test_migrate_host_device_fields_decrypt_before_clamp_and_encrypt_on_disk(
     assert stored["miyoushe_device_id"] != plain_device[:128]
     assert stored["miyoushe_device_fp"] != plain_fp[:256]
     assert stored["miyoushe_device_id"] != cipher_device
-    assert "DPAPI:" not in json.dumps(stored, ensure_ascii=False)
+    assert stored["miyoushe_device_fp"] != cipher_fp
+    assert "DPAPI:" not in stored["miyoushe_device_id"]
+    assert "DPAPI:" not in stored["miyoushe_device_fp"]
+    # Token 解密失败：UI 看到空值并标记，磁盘保留原密文不擦除
+    assert stored["MiyousheToken"] == "DPAPI:token-cipher"
+    assert "DPAPI:" not in json.dumps(
+        store.public_list()[0], ensure_ascii=False
+    )
 
 
 # ── service：装配层 + 假 Provider 全链路 ─────────────────────────────────────
@@ -1677,6 +1724,174 @@ def test_service_token_update_resets_login_blocked_targets(sf, tmp_path):
             {"uid": "u-auth", "name": "失效号-改名"}
         )
         assert changed_name == set()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        sf.providers.clear_providers()
+        sf.providers.base.PROVIDERS.clear()
+
+
+def test_service_pending_tokens_multifield_save_is_atomic(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+    settings = sf.engine.SignFlowSettings(
+        enabled=True, daily_time="08:00", reset_hour=4, max_attempts=2, notify=False
+    )
+    service = sf.service.SignFlowService(
+        tmp_path / "data" / "pending_atomic",
+        codec=FakeCodec(),
+        settings_provider=lambda: settings,
+        host_config_provider=lambda: None,
+        signflow_accounts_file=tmp_path / "missing.json",
+        legacy_config_dir=None,
+    )
+    service.engine._clock = clock
+    service.save_account(
+        {
+            "uid": "u-atomic",
+            "name": "原子保存",
+            "tokens": {"MiyousheToken": "mi-old", "KuroToken": "kuro-old"},
+        }
+    )
+    valid_mi = service.stash_login_token("MiyousheToken", "mi-pending")
+    valid_sk = service.stash_login_token("SklandToken", "sk-pending")
+
+    # 第三个凭据不存在：整次保存失败，不消费前两个凭据，也不半更新账号
+    with pytest.raises(ValueError):
+        service.save_account_ex(
+            {
+                "uid": "u-atomic",
+                "pendingTokens": {
+                    "MiyousheToken": valid_mi,
+                    "SklandToken": valid_sk,
+                    "KuroToken": "missing-id",
+                },
+            }
+        )
+    stored = service._accounts.get("u-atomic")
+    assert stored.MiyousheToken == "mi-old"
+    assert stored.SklandToken == ""
+    assert stored.KuroToken == "kuro-old"
+    assert service.pending_tokens.pop(valid_mi) == ("MiyousheToken", "mi-pending")
+    assert service.pending_tokens.pop(valid_sk) == ("SklandToken", "sk-pending")
+
+    # 字段与凭据不匹配同样整次失败，不消费有效凭据
+    valid_kuro = service.stash_login_token("KuroToken", "kuro-pending")
+    with pytest.raises(ValueError):
+        service.save_account_ex(
+            {
+                "uid": "u-atomic",
+                "pendingTokens": {
+                    "TaygedoToken": valid_kuro,
+                },
+            }
+        )
+    assert service._accounts.get("u-atomic").TaygedoToken == ""
+    assert service.pending_tokens.pop(valid_kuro) == ("KuroToken", "kuro-pending")
+
+
+def test_apply_login_token_resets_only_matching_provider(sf, tmp_path):
+    state = sf.state
+    tz = state.UTC8
+    clock = Clock(_utc(2026, 12, 22, 8, 0, tz=tz))
+
+    class AuthFailProvider:
+        TOKEN_FIELDS = ("MiyousheToken",)
+
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.label = name
+
+        def build_targets(self, account):
+            if not account.enabled or not account.MiyousheToken:
+                return []
+            return [
+                state.Target(
+                    id=f"{account.uid}:{self.name}",
+                    name=account.name,
+                    provider=self.name,
+                    account_uid=account.uid,
+                    account_name=account.name,
+                )
+            ]
+
+        async def sign(self, ctx):
+            raise state.SignError("登录已过期", code=state.ERR_AUTH)
+
+    class SklandAuthFailProvider(AuthFailProvider):
+        TOKEN_FIELDS = ("SklandToken",)
+
+        def build_targets(self, account):
+            if not account.enabled or not account.SklandToken:
+                return []
+            return [
+                state.Target(
+                    id=f"{account.uid}:{self.name}",
+                    name=account.name,
+                    provider=self.name,
+                    account_uid=account.uid,
+                    account_name=account.name,
+                )
+            ]
+
+    settings = sf.engine.SignFlowSettings(
+        enabled=True, daily_time="08:00", reset_hour=4, max_attempts=2, notify=False
+    )
+    service = sf.service.SignFlowService(
+        tmp_path / "data" / "apply_login_token",
+        codec=FakeCodec(),
+        settings_provider=lambda: settings,
+        host_config_provider=lambda: None,
+        signflow_accounts_file=tmp_path / "missing.json",
+        legacy_config_dir=None,
+    )
+    service.engine._clock = clock
+    service.register_provider(AuthFailProvider("miyoushe"))
+    service.register_provider(SklandAuthFailProvider("skland"))
+
+    async def scenario():
+        service.save_account(
+            {
+                "uid": "u-login",
+                "name": "直接登录",
+                "tokens": {
+                    "MiyousheToken": "mi-old",
+                    "SklandToken": "sk-old",
+                },
+            }
+        )
+        for _ in range(2):
+            await service.engine.trigger_all()
+            await service.engine.wait_idle()
+        targets = {t["provider"]: t for t in (await service.snapshot())["targets"]}
+        assert targets["miyoushe"]["state"] == state.STATE_BLOCKED
+        assert targets["skland"]["state"] == state.STATE_BLOCKED
+
+        wake_calls: list[int] = []
+        original_wake = service.engine.wake
+        service.engine.wake = lambda: wake_calls.append(1)
+        try:
+            account = await service.apply_login_token(
+                "u-login", "MiyousheToken", "mi-new"
+            )
+        finally:
+            service.engine.wake = original_wake
+        assert account["tokens"]["MiyousheToken"] is True
+        assert "mi-new" not in json.dumps(account, ensure_ascii=False)
+        stored = service._accounts.get("u-login")
+        assert stored.MiyousheToken == "mi-new"
+        assert stored.SklandToken == "sk-old"
+        assert wake_calls == [1]
+        targets = {t["provider"]: t for t in (await service.snapshot())["targets"]}
+        assert targets["miyoushe"]["state"] == state.STATE_PENDING
+        assert targets["miyoushe"]["attempt"] == 0
+        # 另一平台没有更新 Token，仍保持登录失效阻塞，不拿旧 Token 重试
+        assert targets["skland"]["state"] == state.STATE_BLOCKED
+
+        # 不存在的账号直接返回 None
+        assert await service.apply_login_token("missing", "MiyousheToken", "x") is None
 
     try:
         asyncio.run(scenario())

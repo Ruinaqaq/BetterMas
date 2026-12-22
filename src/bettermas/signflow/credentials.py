@@ -10,6 +10,7 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+from collections.abc import Mapping
 
 
 class PendingTokenStore:
@@ -51,6 +52,36 @@ class PendingTokenStore:
         if item is None:
             return None
         return item[0], item[1]
+
+    def pop_fields(self, field_to_id: Mapping[str, str]) -> dict[str, str]:
+        """原子取出多个字段的暂存 Token：先全部校验，全部通过后才一起消费。"""
+
+        requested: dict[str, str] = {}
+        for field_name, credential_id in field_to_id.items():
+            field = str(field_name or "").strip()
+            key = str(credential_id or "").strip()
+            if field and key:
+                requested[field] = key
+        if not requested:
+            return {}
+        with self._lock:
+            self._cleanup_locked()
+            resolved: dict[str, str] = {}
+            seen_ids: set[str] = set()
+            for field, key in requested.items():
+                item = self._items.get(key)
+                if item is None:
+                    raise ValueError("登录凭据已过期，请重新扫码或获取验证码")
+                item_field, item_token, _expires = item
+                if item_field != field:
+                    raise ValueError("登录凭据与凭据字段不匹配")
+                if key in seen_ids:
+                    raise ValueError("登录凭据被重复使用")
+                seen_ids.add(key)
+                resolved[field] = item_token
+            for key in seen_ids:
+                self._items.pop(key, None)
+            return resolved
 
     def peek(self, credential_id: str) -> tuple[str, str] | None:
         key = str(credential_id or "").strip()

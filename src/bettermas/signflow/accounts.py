@@ -107,13 +107,16 @@ class HostSecretCodec:
         if not value:
             return ""
         text = str(value)
+        encrypted = is_protected(text) or bool(
+            self._looks_like and self._looks_like(text)
+        )
+        if not encrypted:
+            # 旧来源的明文凭据直接返回；macOS 上宿主 decrypt 对无前缀明文会抛错。
+            return text
         try:
             result = self._decrypt(text)
         except Exception as error:  # noqa: BLE001 - 失败关闭，绝不把密文当凭据
             raise CredentialError("凭据解密失败，请重新填写该凭据") from error
-        encrypted = is_protected(text) or bool(
-            self._looks_like and self._looks_like(text)
-        )
         if result == text and encrypted:
             raise CredentialError("凭据解密失败，请重新填写该凭据")
         if is_protected(str(result or "")):
@@ -146,10 +149,14 @@ def default_codec() -> SecretCodec:
 
 
 def is_protected(value: str) -> bool:
-    """判断一个存储值是否已是宿主密文（DPAPI 或 macOS 钥匙串）。"""
+    """判断一个存储值是否已是密文（DPAPI、macOS 钥匙串或测试用 enc:）。"""
 
     text = str(value or "")
-    return text.startswith("DPAPI:") or text.startswith("enc:")
+    return (
+        text.startswith("DPAPI:")
+        or text.startswith("MACOS-KEYCHAIN-V1:")
+        or text.startswith("enc:")
+    )
 
 
 @dataclass(slots=True)
@@ -169,6 +176,8 @@ class AccountRecord:
     TaygedoToken: str = ""
     # 解密失败的字段名（仅内存态，不落盘）：值为空，UI 据此提示重新填写。
     credential_errors: set[str] = field(default_factory=set)
+    # 解密失败字段的原始密文（仅内存态）：未重新填写前原样写回，避免保存其他字段时擦除可恢复密文。
+    _stored_raw: dict[str, str] = field(default_factory=dict, repr=False)
 
     # ── 凭据访问 ──
 
@@ -184,7 +193,11 @@ class AccountRecord:
         canonical = normalize_token_field(field_name)
         if canonical is None:
             raise ValueError(f"未知的凭据字段：{field_name}")
-        setattr(self, canonical, str(value or ""))
+        clean = str(value or "")
+        setattr(self, canonical, clean)
+        if clean:
+            self.credential_errors.discard(canonical)
+            self._stored_raw.pop(canonical, None)
 
     def token_available(self) -> dict[str, bool]:
         return {name: bool(getattr(self, name)) for name in TOKEN_FIELDS}
@@ -199,22 +212,39 @@ class AccountRecord:
     # ── 序列化 ──
 
     def to_storage(self, codec: SecretCodec) -> dict[str, Any]:
-        """落盘格式：Token 与米游社设备字段均经 codec 加密；空值保持空串。"""
+        """落盘格式：Token 与米游社设备字段均经 codec 加密。
+
+        解密失败且用户尚未重新填写的字段，写回原始密文而不是空串，
+        避免切换开关 / 改名 / 其他平台刷新 Token 时永久擦除可恢复密文。
+        """
+
+        def _serialize(name: str, value: str) -> str:
+            text = str(value or "")
+            if text:
+                return codec.protect(text)
+            raw = self._stored_raw.get(name, "")
+            if raw:
+                return raw
+            return ""
 
         data: dict[str, Any] = {
             "uid": self.uid,
             "name": self.name,
             "enabled": bool(self.enabled),
             "last_signed_on": self.last_signed_on,
-            "miyoushe_device_id": codec.protect(self.miyoushe_device_id),
-            "miyoushe_device_fp": codec.protect(self.miyoushe_device_fp),
+            "miyoushe_device_id": _serialize(
+                "miyoushe_device_id", self.miyoushe_device_id
+            ),
+            "miyoushe_device_fp": _serialize(
+                "miyoushe_device_fp", self.miyoushe_device_fp
+            ),
             "coin_blocked_on": self.coin_blocked_on,
             "game_switches": {
                 str(key): bool(value) for key, value in self.game_switches.items()
             },
         }
         for name in TOKEN_FIELDS:
-            data[name] = codec.protect(str(getattr(self, name) or ""))
+            data[name] = _serialize(name, str(getattr(self, name) or ""))
         return data
 
     @classmethod
@@ -290,16 +320,21 @@ def _reveal_stored(
         value = codec.reveal(stored)
     except Exception:  # noqa: BLE001 - 单条凭据异常不影响其他字段
         record.credential_errors.add(field_name)
+        record._stored_raw[field_name] = stored
         logger.warning("bettermas.signflow: 账号 %s 的 %s 解密失败", record.uid, field_name)
         return ""
     if is_protected(stored) and value == stored:
         record.credential_errors.add(field_name)
+        record._stored_raw[field_name] = stored
         logger.warning(
             "bettermas.signflow: 账号 %s 的 %s 解密失败（密文无法还原）",
             record.uid,
             field_name,
         )
         return ""
+    if value:
+        record.credential_errors.discard(field_name)
+        record._stored_raw.pop(field_name, None)
     return str(value or "")
 
 

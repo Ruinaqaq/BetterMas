@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import threading
 import uuid
@@ -33,6 +34,14 @@ from .state import ERR_FATAL, Outcome, SignError, Target
 from .providers.base import PROVIDERS, Provider, ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.service")
+
+# 未声明 TOKEN_FIELDS 的内置 Provider 默认使用的凭据字段。
+DEFAULT_PROVIDER_TOKEN_FIELD: dict[str, str] = {
+    "miyoushe": "MiyousheToken",
+    "skland": "SklandToken",
+    "kuro": "KuroToken",
+    "taygedo": "TaygedoToken",
+}
 
 
 class SignFlowService:
@@ -255,6 +264,59 @@ class SignFlowService:
             raise ValueError(f"未知的凭据字段：{field_name}")
         return self._pending_tokens.put(canonical, str(token or ""))
 
+    async def apply_login_token(
+        self, uid: str, field_name: str, token: str
+    ) -> dict[str, Any] | None:
+        """扫码 / 短信登录回调：写入已有账号，按平台恢复登录失效目标并唤醒调度。"""
+
+        account = await asyncio.to_thread(
+            self.write_login_token, uid, field_name, token
+        )
+        if account is None:
+            return None
+        try:
+            await self.reset_login_blocked_targets(uid, token_fields=[field_name])
+            self.engine.wake()
+        except Exception:  # noqa: BLE001 - 重置失败不否定已写入的新凭据
+            logger.exception(
+                "bettermas.signflow: 账号 %s 更新 %s 后重置登录失效目标失败",
+                uid,
+                field_name,
+            )
+        return account
+
+    def providers_for_token_fields(self, token_fields: Iterable[str]) -> set[str]:
+        """把本次更新的 Token 字段映射到会使用这些字段的 Provider 名称集合。"""
+
+        requested = {
+            canonical
+            for canonical in (normalize_token_field(item) for item in token_fields)
+            if canonical is not None
+        }
+        if not requested:
+            return set()
+        matched: set[str] = set()
+        for provider in providers_mod.iter_providers():
+            provider_name = str(getattr(provider, "name", "") or "").strip()
+            if not provider_name:
+                continue
+            declared = getattr(provider, "TOKEN_FIELDS", None)
+            if declared:
+                declared_fields = {
+                    canonical
+                    for canonical in (
+                        normalize_token_field(item) for item in declared
+                    )
+                    if canonical is not None
+                }
+                if requested & declared_fields:
+                    matched.add(provider_name)
+                continue
+            default_field = DEFAULT_PROVIDER_TOKEN_FIELD.get(provider_name)
+            if default_field in requested:
+                matched.add(provider_name)
+        return matched
+
     # ── 账号库维护（设置页） ────────────────────────────────────────────────
 
     def save_account(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -296,6 +358,9 @@ class SignFlowService:
                 if not name:
                     raise ValueError("账号不存在")
                 record = AccountRecord(uid=uid, name=name)
+            else:
+                # 在副本上修改：全部校验与 Token 换票成功后再写回，失败不污染已有账号。
+                record = copy.deepcopy(record)
         if record is None:
             raise ValueError("账号不存在")
         uid = record.uid
@@ -322,6 +387,8 @@ class SignFlowService:
                 current = getattr(record, attr, "")
                 if not current:
                     setattr(record, attr, str(payload.get(incoming))[:256])
+                    record.credential_errors.discard(attr)
+                    record._stored_raw.pop(attr, None)
         if isinstance(payload.get("gameSwitches"), dict):
             switches = {
                 str(key).strip(): bool(value)
@@ -341,24 +408,21 @@ class SignFlowService:
                 value = str(tokens.get(field_name) or "").strip()
                 if value:
                     record.set_token(field_name, value)
-                    record.credential_errors.discard(field_name)
                     changed_tokens.add(field_name)
+        pending_requests: dict[str, str] = {}
         pending = payload.get("pendingTokens")
         if isinstance(pending, dict):
             for field_name in TOKEN_FIELDS:
                 if field_name in changed_tokens:
                     continue
                 credential_id = str(pending.get(field_name) or "").strip()
-                if not credential_id:
-                    continue
-                item = self._pending_tokens.pop(credential_id)
-                if item is None:
-                    raise ValueError("登录凭据已过期，请重新扫码或获取验证码")
-                item_field, item_token = item
-                if normalize_token_field(item_field) != field_name:
-                    raise ValueError("登录凭据与凭据字段不匹配")
-                record.set_token(field_name, item_token)
-                record.credential_errors.discard(field_name)
+                if credential_id:
+                    pending_requests[field_name] = credential_id
+        if pending_requests:
+            # 先整体校验再一次性消费；任一凭据过期/不匹配则不改账号、不消费其他 credentialId。
+            resolved_tokens = self._pending_tokens.pop_fields(pending_requests)
+            for field_name, token_value in resolved_tokens.items():
+                record.set_token(field_name, token_value)
                 changed_tokens.add(field_name)
 
         self._accounts.upsert(record)
@@ -374,10 +438,22 @@ class SignFlowService:
         await self.engine.cancel_account_targets(clean)
         return await asyncio.to_thread(self.delete_account, clean)
 
-    async def reset_login_blocked_targets(self, uid: str) -> list[str]:
-        """用户更新账号凭据后，让该账号等待登录 / 登录失效阻塞的目标重新可执行。"""
+    async def reset_login_blocked_targets(
+        self, uid: str, *, token_fields: Iterable[str] | None = None
+    ) -> list[str]:
+        """用户更新账号凭据后，让该账号等待登录 / 登录失效阻塞的目标重新可执行。
 
-        return await self.engine.reset_account_targets(str(uid).strip())
+        传入 ``token_fields`` 时只恢复会使用这些 Token 字段的平台目标。
+        """
+
+        provider_names: set[str] | None = None
+        if token_fields is not None:
+            provider_names = self.providers_for_token_fields(token_fields)
+            if not provider_names:
+                return []
+        return await self.engine.reset_account_targets(
+            str(uid).strip(), providers=provider_names
+        )
 
     def account_detail(self, uid: str) -> dict[str, Any]:
         """返回编辑页所需的账号详情：只含凭据是否已配置，绝不返回 Token 明文。"""

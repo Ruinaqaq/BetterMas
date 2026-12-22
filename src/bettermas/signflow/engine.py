@@ -781,18 +781,30 @@ class SignFlowEngine:
     # ── 手动重置与面板投影 ──────────────────────────────────────────────────
 
     async def reset_account_targets(
-        self, uid: str, *, now: datetime | None = None
+        self,
+        uid: str,
+        *,
+        providers: set[str] | None = None,
+        now: datetime | None = None,
     ) -> list[str]:
-        """凭据更新后重置该账号因登录失效而 waiting/blocked 的目标回 pending。"""
+        """凭据更新后重置该账号因登录失效而 waiting/blocked 的目标回 pending。
+
+        ``providers`` 为 None 时重置该账号全部登录失效目标；传入 Provider 名称集合时
+        只重置对应平台，避免只更新森空岛 Token 却把米游社目标也用旧 Token 重试。
+        """
 
         clean_uid = str(uid or "").strip()
         if not clean_uid:
+            return []
+        if providers is not None and not providers:
             return []
         now = now or self._clock()
         reset_ids: list[str] = []
         async with self._lock:
             for target in self.targets():
                 if target.account_uid != clean_uid or target.id in self._inflight:
+                    continue
+                if providers is not None and target.provider not in providers:
                     continue
                 record = self._store["targets"].get(target.id)
                 if not isinstance(record, dict):

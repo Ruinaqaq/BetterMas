@@ -1265,7 +1265,7 @@ class BetterMasPlugin(BasePlugin):
             service = self._get_signflow()
             self._signflow_qr = QrLoginManager(
                 pending_store=service.pending_tokens,
-                token_writer=service.write_login_token,
+                token_writer=service.apply_login_token,
             )
         return self._signflow_qr
 
@@ -1276,7 +1276,7 @@ class BetterMasPlugin(BasePlugin):
             service = self._get_signflow()
             self._signflow_sms = SmsLoginManager(
                 pending_store=service.pending_tokens,
-                token_writer=service.write_login_token,
+                token_writer=service.apply_login_token,
             )
         return self._signflow_sms
 
@@ -1469,7 +1469,9 @@ class BetterMasPlugin(BasePlugin):
                 service.save_account_ex, body
             )
             if changed_tokens and account.get("uid"):
-                await service.reset_login_blocked_targets(str(account["uid"]))
+                await service.reset_login_blocked_targets(
+                    str(account["uid"]), token_fields=changed_tokens
+                )
             service.engine.wake()
             data = await service.snapshot()
         except ValueError as exc:

@@ -7,6 +7,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
+import inspect
 from typing import Any, Callable
 
 from .credentials import PendingTokenStore
@@ -47,7 +48,7 @@ class QrLoginManager:
         *,
         timeout: float = QR_TIMEOUT_SECONDS,
         pending_store: PendingTokenStore | None = None,
-        token_writer: Callable[[str, str, str], dict[str, Any] | None] | None = None,
+        token_writer: Callable[[str, str, str], Any] | None = None,
     ) -> None:
         self._timeout = float(timeout)
         self._pending = pending_store if pending_store is not None else PendingTokenStore()
@@ -154,6 +155,8 @@ class QrLoginManager:
                         account_public = self._token_writer(
                             session.uid, field_value, token_value
                         )
+                        if inspect.isawaitable(account_public):
+                            account_public = await account_public
                     except Exception:  # noqa: BLE001 - 直接写入失败时退回暂存引用
                         logger.exception(
                             "bettermas.signflow.qr: 账号 %s 直接写入扫码凭据失败",

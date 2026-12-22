@@ -91,6 +91,7 @@ def _reveal_tokens(record: AccountRecord, codec: SecretCodec) -> AccountRecord:
         except Exception:  # noqa: BLE001 - 单条解密失败清空字段，等待用户重填
             logger.warning("bettermas.signflow: 迁移账号 %s 的 %s 解密失败", record.uid, name)
             record.credential_errors.add(name)
+            record._stored_raw[name] = value
             setattr(record, name, "")
             continue
         if is_protected(value) and getattr(record, name) == value:
@@ -100,7 +101,11 @@ def _reveal_tokens(record: AccountRecord, codec: SecretCodec) -> AccountRecord:
                 name,
             )
             record.credential_errors.add(name)
+            record._stored_raw[name] = value
             setattr(record, name, "")
+            continue
+        record.credential_errors.discard(name)
+        record._stored_raw.pop(name, None)
     record.miyoushe_device_id = record.miyoushe_device_id[:128]
     record.miyoushe_device_fp = record.miyoushe_device_fp[:256]
     return record

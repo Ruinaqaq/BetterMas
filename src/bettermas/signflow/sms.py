@@ -8,6 +8,7 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
+import inspect
 from typing import Any, Callable
 
 from .credentials import PendingTokenStore
@@ -62,7 +63,7 @@ class SmsLoginManager:
         timeout: float = SMS_TIMEOUT_SECONDS,
         send_interval: float = SMS_SEND_INTERVAL_SECONDS,
         pending_store: PendingTokenStore | None = None,
-        token_writer: Callable[[str, str, str], dict[str, Any] | None] | None = None,
+        token_writer: Callable[[str, str, str], Any] | None = None,
     ) -> None:
         self._timeout = float(timeout)
         self._send_interval = float(send_interval)
@@ -228,6 +229,8 @@ class SmsLoginManager:
                 account_public = self._token_writer(
                     session.uid, token_field, token_value
                 )
+                if inspect.isawaitable(account_public):
+                    account_public = await account_public
             except Exception:  # noqa: BLE001 - 直接写入失败时退回暂存引用
                 logger.exception(
                     "bettermas.signflow.sms: 账号 %s 直接写入登录凭据失败",
