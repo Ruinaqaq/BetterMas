@@ -823,7 +823,8 @@ class BetterMasPlugin(BasePlugin):
     ) -> dict[str, Any]:
         """同步所选游戏的活动并写入 data/bettermas/activity_calendar.json。
 
-        ``manual=False`` 时若距上次同步不足 30 分钟，直接返回缓存结果，不发起网络更新。
+        ``manual=False`` 时若上次同步成功、没有失败游戏且已覆盖当前所选游戏，
+        且距上次同步不足 30 分钟，直接返回缓存结果，不发起网络更新。
         """
         async with self._activity_lock:
             store = activity_calendar.load_store(self._data_dir())
@@ -832,6 +833,7 @@ class BetterMasPlugin(BasePlugin):
                 store,
                 now,
                 cooldown_minutes=activity_calendar.AUTO_SYNC_COOLDOWN_MINUTES,
+                games=games,
             ):
                 sync = store.get("sync") if isinstance(store.get("sync"), dict) else {}
                 selected = set(games)
@@ -842,11 +844,12 @@ class BetterMasPlugin(BasePlugin):
                 )
                 return {
                     "lastAt": str(sync.get("lastAt") or store.get("lastSyncAt") or activity_calendar.iso(now)),
-                    "ok": True,
-                    "available": True,
+                    "ok": bool(sync.get("ok", False)),
+                    "available": bool(sync.get("available", True)),
                     "skipped": True,
                     "cached": True,
-                    "failedGames": [],
+                    "games": list(games),
+                    "failedGames": list(sync.get("failedGames") or []),
                     "message": (
                         f"距上次同步不足 {activity_calendar.AUTO_SYNC_COOLDOWN_MINUTES} 分钟，"
                         "已使用缓存（不重复更新）"
@@ -884,42 +887,47 @@ class BetterMasPlugin(BasePlugin):
             task.cancel()
 
     async def _activity_auto_tick(self) -> None:
-        """AUTO-MAS / 插件启动后自动同步一次；30 分钟缓存内不重复更新。"""
-        _enabled, auto_sync, games, _attach = self._activity_settings()
-        if not auto_sync or not games:
-            return
+        """AUTO-MAS / 插件启动后自动同步一次；首轮巡检即完成本次启动判定。
+
+        启动时未开启自动同步或未选游戏也会标记判定完成，运行期再修改配置不会触发同步。
+        """
         if self._activity_startup_sync_done:
             return
+        _enabled, auto_sync, games, _attach = self._activity_settings()
         store = activity_calendar.load_store(self._data_dir())
         now = datetime.now(activity_calendar.UTC8)
-        if not activity_calendar.should_auto_sync(
+        done, action = activity_calendar.plan_startup_sync(
+            self._activity_startup_sync_done,
             store,
             auto_sync=auto_sync,
             games=games,
             now=now,
             cooldown_minutes=activity_calendar.AUTO_SYNC_COOLDOWN_MINUTES,
-        ):
-            self._activity_startup_sync_done = True
+        )
+        self._activity_startup_sync_done = done
+        if action == "cached":
             logger.info(
-                "bettermas: 活动日历距上次同步不足 %s 分钟，跳过启动自动同步",
+                "bettermas: 活动日历距上次成功同步不足 %s 分钟，跳过启动自动同步",
                 activity_calendar.AUTO_SYNC_COOLDOWN_MINUTES,
             )
             return
-        # 先标记，避免抓取失败时每 20 秒反复重试；下次启动 / 重新启用或手动同步再试
-        self._activity_startup_sync_done = True
+        if action != "sync":
+            return
         outcome = await self._run_activity_sync(games, manual=False)
         logger.info("bettermas: 活动日历启动自动同步：%s", outcome.get("message") or "")
 
     async def _activity_loop(self) -> None:
-        """轮询等待启动条件：自动同步开关打开且已选游戏后执行一次启动同步。"""
+        """只等待首次启动判定完成；之后运行期修改配置或手动操作不靠轮询触发同步。"""
         try:
-            while True:
+            while not self._activity_startup_sync_done:
                 try:
                     await self._activity_auto_tick()
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     logger.exception("bettermas: 活动日历自动同步失败")
+                if self._activity_startup_sync_done:
+                    break
                 await asyncio.sleep(20)
         except asyncio.CancelledError:
             return

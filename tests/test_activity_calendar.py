@@ -193,6 +193,7 @@ def test_sync_activities_merges_updates_removes_and_keeps_failed_game(activity_c
     assert "星穹铁道" in outcome["message"]
     assert "新增 1" in outcome["message"] and "更新 1" in outcome["message"]
     assert outcome["lastAt"] == ac.iso(now)
+    assert outcome["games"] == ["ys", "sr"]
 
 
 def test_sync_activities_all_success_and_empty_games(activity_calendar):
@@ -336,18 +337,168 @@ def test_build_view_without_store_or_selected_games(activity_calendar):
 def test_should_auto_sync(activity_calendar):
     ac = activity_calendar
     now = _now()
-    fresh = {"sync": {"lastAt": ac.iso(now - timedelta(minutes=10))}, "activities": []}
-    stale = {"sync": {"lastAt": ac.iso(now - timedelta(hours=5))}, "activities": []}
+    fresh = {
+        "sync": {
+            "lastAt": ac.iso(now - timedelta(minutes=10)),
+            "ok": True,
+            "failedGames": [],
+            "games": ["ys"],
+        },
+        "activities": [],
+    }
+    stale = {
+        "sync": {
+            "lastAt": ac.iso(now - timedelta(hours=5)),
+            "ok": True,
+            "failedGames": [],
+            "games": ["ys"],
+        },
+        "activities": [],
+    }
+    failed = {
+        "sync": {
+            "lastAt": ac.iso(now - timedelta(minutes=10)),
+            "ok": False,
+            "failedGames": ["星穹铁道：连接超时"],
+            "games": ["ys", "sr"],
+        },
+        "activities": [],
+    }
     # 只看「启动后自动同步」开关与已选游戏，不再受旧 interval_hours 调度影响
     assert ac.should_auto_sync(stale, enabled=False, games="ys", interval_hours=6, now=now) is False
     assert ac.should_auto_sync(stale, auto_sync=False, games="ys", now=now) is False
     assert ac.should_auto_sync(stale, enabled=True, games="", interval_hours=6, now=now) is False
-    # 30 分钟缓存内沿用缓存，超过缓存且开关开启则同步
+    # 30 分钟缓存内沿用成功缓存，超过缓存且开关开启则同步
     assert ac.should_auto_sync(fresh, auto_sync=True, games="ys", now=now) is False
     assert ac.should_auto_sync(fresh, auto_sync=True, games="ys", cooldown_minutes=5, now=now) is True
     assert ac.should_auto_sync(stale, enabled=True, games="ys", interval_hours=6, now=now) is True
     assert ac.should_auto_sync(stale, auto_sync=True, games="ys", interval_hours=48, now=now) is True
     assert ac.should_auto_sync(ac.new_store(), enabled=True, games="ys", interval_hours=6, now=now) is True
+    # 失败同步不能当缓存；先同步 ys 后新增 sr 也不能命中缓存
+    assert ac.is_sync_fresh(failed, now, games="ys") is False
+    assert ac.should_auto_sync(failed, auto_sync=True, games="ys", now=now) is True
+    assert ac.is_sync_fresh(fresh, now, games="ys,sr") is False
+    assert ac.should_auto_sync(fresh, auto_sync=True, games="ys,sr", now=now) is True
+
+
+def test_plan_startup_sync_freezes_initial_choice(activity_calendar):
+    ac = activity_calendar
+    now = _now()
+    store = ac.new_store()
+    # 首次巡检即使关闭自动同步 / 未选游戏也要结束本次启动判定
+    assert ac.plan_startup_sync(
+        False, store, auto_sync=True, games="", now=now
+    ) == (True, "disabled")
+    assert ac.plan_startup_sync(
+        False, store, auto_sync=False, games="ys", now=now
+    ) == (True, "disabled")
+    # 启动后第一次选择游戏：判定已完成，不再自动同步
+    assert ac.plan_startup_sync(
+        True, store, auto_sync=True, games="ys", now=now
+    ) == (True, "already_done")
+    # 启动时已开启且已选游戏、无缓存 → 同步一次
+    assert ac.plan_startup_sync(
+        False, store, auto_sync=True, games="ys", now=now
+    ) == (True, "sync")
+    fresh = {
+        "sync": {
+            "lastAt": ac.iso(now - timedelta(minutes=10)),
+            "ok": True,
+            "failedGames": [],
+            "games": ["ys"],
+        },
+        "activities": [],
+    }
+    assert ac.plan_startup_sync(
+        False, fresh, auto_sync=True, games="ys", now=now
+    ) == (True, "cached")
+
+
+def test_build_view_sync_cached_only_for_successful_selected_games(activity_calendar):
+    ac = activity_calendar
+    now = _now()
+    store = {
+        "sync": {
+            "lastAt": ac.iso(now - timedelta(minutes=10)),
+            "ok": True,
+            "failedGames": [],
+            "games": ["ys"],
+        },
+        "activities": [],
+    }
+    assert ac.build_view(store, enabled=True, auto_sync=True, games="ys", now=now)["syncCached"] is True
+    added = ac.build_view(store, enabled=True, auto_sync=True, games="ys,sr", now=now)
+    assert added["syncCached"] is False
+    failed = {
+        "sync": {
+            "lastAt": ac.iso(now - timedelta(minutes=10)),
+            "ok": False,
+            "failedGames": ["ys：超时"],
+            "games": ["ys"],
+        },
+        "activities": [],
+    }
+    view = ac.build_view(failed, enabled=True, auto_sync=True, games="ys", now=now)
+    assert view["syncCached"] is False
+    assert view["sync"]["ok"] is False
+
+
+def test_ww_taptap_unknown_version_start_is_skipped(activity_calendar):
+    ac = activity_calendar
+    now = _now()
+
+    def page(version: str) -> str:
+        return (
+            '<a class="moment-article__link" href="/moment/1">'
+            '<span itemprop="name">《测试活动》活动预告</span> '
+            f"活动时间：2027年1月10日 11:00 {version}版本更新后</a>"
+        )
+
+    # 未知版本不能再用 now 猜开始时间，直接跳过并记录日志
+    assert ac._parse_ww_taptap_page(page("5.0"), now) == []
+    known = ac._parse_ww_taptap_page(page("4.0"), now)
+    assert len(known) == 1
+    assert known[0]["name"] == "测试活动"
+    assert known[0]["startTime"] == ac.iso(datetime(2026, 12, 22, 11, 0, tzinfo=UTC8))
+    assert known[0]["endTime"] == ac.iso(datetime(2027, 1, 10, 11, 0, tzinfo=UTC8))
+
+
+def test_sync_activities_isolates_cover_cache_errors(activity_calendar, tmp_path, monkeypatch):
+    ac = activity_calendar
+    now = _now()
+
+    async def fake_fetch(source: str):
+        return {
+            "activities": [
+                {
+                    "name": "坏封面",
+                    "startTime": "2026-12-21T04:00:00",
+                    "endTime": "2027-01-10T03:59:59",
+                    "cover": "https://example.com/bad.jpg",
+                },
+                {
+                    "name": "好封面",
+                    "startTime": "2026-12-21T04:00:00",
+                    "endTime": "2027-01-10T03:59:59",
+                    "cover": "https://example.com/good.jpg",
+                },
+            ]
+        }
+
+    async def fake_cache_cover(url: object, cache_dir: object) -> str:
+        if "bad" in str(url):
+            raise RuntimeError("连接中断")
+        return "0123456789abcdef01234567.jpg"
+
+    monkeypatch.setattr(ac, "cache_cover", fake_cache_cover)
+    activities, outcome = asyncio.run(
+        ac.sync_activities(["ys"], [], now, fetch=fake_fetch, cache_dir=tmp_path)
+    )
+    by_name = {row["name"]: row for row in activities}
+    assert outcome["ok"] is True
+    assert len(activities) == 2
+    assert by_name["坏封面"].get("coverCache", "") == ""
+    assert by_name["好封面"]["coverCache"] == "0123456789abcdef01234567.jpg"
 
 
 # ==================== 存储读写 ====================

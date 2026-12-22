@@ -3,7 +3,9 @@
 从 SRA 公开活动接口（starrailassistant.top，与宿主首页 / 游戏日历同源）读取所选游戏的
 活动起止时间，换算成活动台账并生成未来 7 天时间线。接口时间为北京时间、不带时区。
 
-本模块只依赖标准库，不碰宿主与配置；落盘、调度与路由在 plugin.py。
+模块主体只依赖标准库；封面裁边 / 压缩会按需使用 Pillow（AUTO-MAS 环境自带），
+星塔旅人官方活动源优先复用宿主公开的游戏日历模块，不可用时回退 SRA 并记录日志。
+落盘、调度与路由在 plugin.py。
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import base64
 import hashlib
 import html
 import json
+import logging
 import math
 import os
 import re
@@ -30,6 +33,7 @@ from urllib.parse import urljoin
 
 UTC8 = timezone(timedelta(hours=8))
 DAY = timedelta(days=1)
+logger = logging.getLogger("bettermas.activity_calendar")
 
 STORE_FILENAME = "activity_calendar.json"
 STORE_VERSION = 1
@@ -74,6 +78,9 @@ MAX_SYNC_MESSAGE = 300
 #: 活动头图本地缓存目录（相对 data/bettermas）
 COVER_DIR_NAME = "activity_covers"
 MAX_COVER_BYTES = 5 * 1024 * 1024
+#: 同步时的并发上限：同时抓取的活动源数 / 同时下载的活动封面数
+GAME_FETCH_CONCURRENCY = 4
+COVER_DOWNLOAD_CONCURRENCY = 6
 _COVER_NAME_RE = re.compile(r"^[0-9a-f]{24}\.(?:jpg|png|webp|gif)$")
 COVER_MEDIA_TYPES = {
     "jpg": "image/jpeg",
@@ -1270,6 +1277,83 @@ _WW_DATE_RE = re.compile(
 )
 
 
+def _parse_ww_taptap_page(page: str, now: datetime) -> list[dict[str, Any]]:
+    """解析单页鸣潮 TapTap 官方动态；无法确定开始时间的预告直接跳过。"""
+    activities: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    anchors = list(_WW_TAPTAP_ANCHOR.finditer(page))
+    for index, anchor in enumerate(anchors):
+        body = anchor.group(2)
+        title_match = re.search(
+            r'itemprop="name"[^>]*>(.*?)</span>', body, re.S | re.I
+        )
+        if title_match is None:
+            continue
+        title = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
+        if not any(word in title for word in ("活动预告", "活动说明", "即将开启")):
+            continue
+        text = _strip_html_text(body)
+        time_marker = text.find("活动时间")
+        if time_marker < 0:
+            continue
+        name_match = re.search(r"[<＜《「]([^>＞》」]+)[>＞》」]", title)
+        if name_match is None:
+            continue
+        name = name_match.group(1).strip()
+        if not name or name in seen_names:
+            continue
+        window = text[time_marker : time_marker + 180]
+        dates = _WW_DATE_RE.findall(window)
+        parsed_dates: list[datetime] = []
+        for year, month, day, hour, minute in dates:
+            try:
+                parsed_dates.append(
+                    datetime(int(year), int(month), int(day), int(hour), int(minute), tzinfo=UTC8)
+                )
+            except ValueError:
+                continue
+        start_at: datetime | None = None
+        end_at: datetime | None = None
+        if len(parsed_dates) >= 2:
+            start_at, end_at = parsed_dates[0], parsed_dates[1]
+        elif parsed_dates:
+            end_at = parsed_dates[0]
+            version_match = re.search(r"(\d+\.\d+)\s*版本更新后", window)
+            if version_match is not None:
+                start_at = _WW_VERSION_STARTS.get(version_match.group(1))
+            if start_at is None:
+                # 未知版本不再用当前时间猜测，避免静默写错开始时间 / 倒计时。
+                logger.warning(
+                    "bettermas: 鸣潮 TapTap 活动预告无法确定开始时间，已跳过：%s（%s）",
+                    name,
+                    version_match.group(1) if version_match is not None else "未标注版本",
+                )
+                continue
+        if start_at is None or end_at is None or end_at <= start_at:
+            continue
+        tail_end = anchors[index + 1].start() if index + 1 < len(anchors) else len(page)
+        tail = page[anchor.end() : tail_end]
+        cover = ""
+        for src in re.findall(r'<img[^>]+src="(https://img2-tc\.tapimg\.com/[^"]+)"', tail):
+            candidate = html.unescape(src)
+            if candidate.lower().endswith(".gif"):
+                continue
+            cover = activity_cover(candidate)
+            if cover:
+                break
+        seen_names.add(name)
+        activities.append(
+            {
+                "name": name,
+                "kind": "活动",
+                "startTime": iso(start_at),
+                "endTime": iso(end_at),
+                "cover": cover,
+            }
+        )
+    return activities
+
+
 def fetch_ww_taptap_activities_sync() -> dict[str, Any]:
     """从鸣潮官方 TapTap 账号动态读取活动预告：取活动名、活动时间与首张官方配图。"""
     headers = {
@@ -1288,70 +1372,12 @@ def fetch_ww_taptap_activities_sync() -> dict[str, Any]:
                 page = response.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
         except (urllib.error.URLError, OSError, TimeoutError, ValueError):
             continue
-        anchors = list(_WW_TAPTAP_ANCHOR.finditer(page))
-        for index, anchor in enumerate(anchors):
-            body = anchor.group(2)
-            title_match = re.search(
-                r'itemprop="name"[^>]*>(.*?)</span>', body, re.S | re.I
-            )
-            if title_match is None:
+        for item in _parse_ww_taptap_page(page, now):
+            name = item["name"]
+            if name in seen_names:
                 continue
-            title = html.unescape(_NODWIKI_TAG.sub("", title_match.group(1))).strip()
-            if not any(word in title for word in ("活动预告", "活动说明", "即将开启")):
-                continue
-            text = _strip_html_text(body)
-            time_marker = text.find("活动时间")
-            if time_marker < 0:
-                continue
-            name_match = re.search(r"[<＜《「]([^>＞》」]+)[>＞》」]", title)
-            if name_match is None:
-                continue
-            name = name_match.group(1).strip()
-            if not name or name in seen_names:
-                continue
-            window = text[time_marker : time_marker + 180]
-            dates = _WW_DATE_RE.findall(window)
-            parsed_dates: list[datetime] = []
-            for year, month, day, hour, minute in dates:
-                try:
-                    parsed_dates.append(
-                        datetime(int(year), int(month), int(day), int(hour), int(minute), tzinfo=UTC8)
-                    )
-                except ValueError:
-                    continue
-            start_at: datetime | None = None
-            end_at: datetime | None = None
-            if len(parsed_dates) >= 2:
-                start_at, end_at = parsed_dates[0], parsed_dates[1]
-            elif parsed_dates:
-                end_at = parsed_dates[0]
-                version_match = re.search(r"(\d+\.\d+)\s*版本更新后", window)
-                if version_match is not None:
-                    start_at = _WW_VERSION_STARTS.get(version_match.group(1))
-                if start_at is None:
-                    start_at = now.replace(hour=11, minute=0, second=0, microsecond=0)
-            if start_at is None or end_at is None or end_at <= start_at:
-                continue
-            tail_end = anchors[index + 1].start() if index + 1 < len(anchors) else len(page)
-            tail = page[anchor.end() : tail_end]
-            cover = ""
-            for src in re.findall(r'<img[^>]+src="(https://img2-tc\.tapimg\.com/[^"]+)"', tail):
-                candidate = html.unescape(src)
-                if candidate.lower().endswith(".gif"):
-                    continue
-                cover = activity_cover(candidate)
-                if cover:
-                    break
             seen_names.add(name)
-            activities.append(
-                {
-                    "name": name,
-                    "kind": "活动",
-                    "startTime": iso(start_at),
-                    "endTime": iso(end_at),
-                    "cover": cover,
-                }
-            )
+            activities.append(item)
     return {"activities": activities}
 
 
@@ -2651,8 +2677,8 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
     elif code == "xtlr":
         try:
             return await fetch_xtlr_official_activities()
-        except Exception:  # noqa: BLE001 - 回退 SRA
-            pass
+        except Exception as exc:  # noqa: BLE001 - 回退 SRA
+            logger.warning("bettermas: 星塔旅人官方活动源不可用，回退 SRA：%s", exc)
     elif code == "ba":
         try:
             payload = await asyncio.to_thread(fetch_ba_activities_sync)
@@ -3134,6 +3160,7 @@ async def sync_activities(
             "lastAt": iso(now),
             "ok": False,
             "available": True,
+            "games": [],
             "failedGames": [],
             "message": "还没有选择要同步活动的游戏",
             "created": 0,
@@ -3147,17 +3174,29 @@ async def sync_activities(
     done: list[str] = []
     failed: list[str] = []
     fresh: dict[str, dict[str, Any]] = {}
-    for code in selected:
+    fetch_semaphore = asyncio.Semaphore(max(1, GAME_FETCH_CONCURRENCY))
+
+    async def _fetch_one(
+        code: str,
+    ) -> tuple[str, str, list[dict[str, Any]], str]:
         label = game_label(code)
-        try:
-            payload = await fetcher(code)
-        except Exception as error:  # noqa: BLE001 - 单个游戏失败不影响其余游戏
-            reason = str(error) or type(error).__name__
-            failed.append(f"{label}：{reason}")
-            continue
-        entries = parse_sra_payload(payload, source=code, now=now)
-        if not isinstance(payload, Mapping) or not isinstance(payload.get("activities"), list):
-            failed.append(f"{label}：活动数据格式无法识别")
+        async with fetch_semaphore:
+            try:
+                payload = await fetcher(code)
+                if not isinstance(payload, Mapping) or not isinstance(
+                    payload.get("activities"), list
+                ):
+                    return code, label, [], "活动数据格式无法识别"
+                entries = parse_sra_payload(payload, source=code, now=now)
+                return code, label, entries, ""
+            except Exception as error:  # noqa: BLE001 - 单个游戏失败不影响其余游戏
+                reason = str(error) or type(error).__name__
+                return code, label, [], reason
+
+    results = await asyncio.gather(*(_fetch_one(code) for code in selected))
+    for code, label, entries, error in results:
+        if error:
+            failed.append(f"{label}：{error}")
             continue
         done.append(code)
         for entry in entries:
@@ -3297,10 +3336,23 @@ async def sync_activities(
         ]
         cover_urls = sorted({entry["cover"] for entry in url_entries})
         if cover_urls:
+            cover_semaphore = asyncio.Semaphore(max(1, COVER_DOWNLOAD_CONCURRENCY))
+
+            async def _cache_cover_isolated(url: str) -> str:
+                try:
+                    async with cover_semaphore:
+                        return await cache_cover(url, cache_dir)
+                except Exception as exc:  # noqa: BLE001 - 单张封面失败不影响整次同步
+                    logger.warning("bettermas: 缓存活动封面失败（%s）：%s", url, exc)
+                    return ""
+
             cached = await asyncio.gather(
-                *(cache_cover(url, cache_dir) for url in cover_urls)
+                *(_cache_cover_isolated(url) for url in cover_urls)
             )
-            by_url = dict(zip(cover_urls, cached))
+            by_url = {
+                url: value if isinstance(value, str) else ""
+                for url, value in zip(cover_urls, cached)
+            }
             for entry in url_entries:
                 entry["coverCache"] = normalize_cover_cache(
                     by_url.get(entry["cover"], "")
@@ -3341,6 +3393,7 @@ async def sync_activities(
         "lastAt": iso(now),
         "ok": not failed and bool(done),
         "available": True,
+        "games": list(selected),
         "failedGames": [code for code in selected if code not in done_set],
         "message": _sync_message(done, failed, len(activities), created, updated, removed),
         "created": created,
@@ -3366,11 +3419,30 @@ def is_sync_fresh(
     now: datetime,
     *,
     cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
+    games: object = None,
 ) -> bool:
-    """距上次成功记录同步是否仍在缓存窗口（默认 30 分钟）内。"""
+    """距上次成功同步是否仍在缓存窗口（默认 30 分钟）内。
+
+    只有上次同步整体成功、没有失败游戏，并且（传入 ``games`` 时）已成功覆盖
+    当前所选的全部游戏，才视为可复用缓存；失败同步或新增未同步的游戏都必须重新同步。
+    """
     last = _last_sync_time(store)
-    if last is None:
+    if last is None or not isinstance(store, Mapping):
         return False
+    sync = store.get("sync")
+    if not isinstance(sync, Mapping):
+        return False
+    if not bool(sync.get("ok", False)):
+        return False
+    if sync.get("failedGames"):
+        return False
+    if games is not None:
+        requested = parse_games(games)
+        if not requested:
+            return False
+        synced = set(parse_games(sync.get("games")))
+        if not set(requested).issubset(synced):
+            return False
     try:
         minutes = max(0, int(cooldown_minutes))  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -3395,14 +3467,46 @@ def should_auto_sync(
     - 只看独立的「启动后自动同步」开关与已选游戏，不再受总开关 ``enabled`` 约束；
       ``enabled`` 仅作为旧调用方的兼容别名（未传 ``auto_sync`` 时沿用）。
     - ``interval_hours`` 仅为旧配置兼容保留，不再参与调度。
-    - 距上次记录同步不足 ``cooldown_minutes`` 分钟时返回 False（30 分钟缓存），
-      避免任务结束 / 保存设置时反复抓取。
+    - 距上次成功且覆盖当前所选游戏的同步不足 ``cooldown_minutes`` 分钟时返回 False，
+      失败同步或新增游戏不会命中缓存。
     """
     del interval_hours
     active = auto_sync if auto_sync is not None else enabled
     if not active or not parse_games(games):
         return False
-    return not is_sync_fresh(store, now, cooldown_minutes=cooldown_minutes)
+    return not is_sync_fresh(
+        store, now, cooldown_minutes=cooldown_minutes, games=games
+    )
+
+
+def plan_startup_sync(
+    done: bool,
+    store: Mapping[str, Any],
+    *,
+    auto_sync: bool,
+    games: object,
+    now: datetime,
+    cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
+) -> tuple[bool, str]:
+    """首次巡检的启动同步判定，返回 ``(下一次 done, action)``。
+
+    首次调用（``done=False``）无论是否满足条件都会结束本次启动判定，因此启动后
+    用户再修改 ``Games`` / ``AutoSync`` 不会触发自动同步。action 取值：
+    ``already_done`` / ``disabled`` / ``cached`` / ``sync``。
+    """
+    if done:
+        return True, "already_done"
+    if not auto_sync or not parse_games(games):
+        return True, "disabled"
+    if not should_auto_sync(
+        store,
+        auto_sync=auto_sync,
+        games=games,
+        now=now,
+        cooldown_minutes=cooldown_minutes,
+    ):
+        return True, "cached"
+    return True, "sync"
 
 
 # ==================== 台账与未来 7 天时间线 ====================
@@ -3446,7 +3550,9 @@ def build_view(
         cooldown_value = max(0, int(cooldown_minutes))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         cooldown_value = AUTO_SYNC_COOLDOWN_MINUTES
-    sync_cached = is_sync_fresh(raw_store, now, cooldown_minutes=cooldown_value)
+    sync_cached = is_sync_fresh(
+        raw_store, now, cooldown_minutes=cooldown_value, games=selected
+    )
 
     ledger: list[dict[str, Any]] = []
     summary = {"total": len(activities), "ongoing": 0, "ending": 0, "upcoming": 0, "ended": 0}
@@ -3541,6 +3647,7 @@ def build_view(
         "updated": int(sync.get("updated") or 0),
         "removed": int(sync.get("removed") or 0),
         "total": int(sync.get("total") or len(activities)),
+        "games": parse_games(sync.get("games")),
         "failedGames": list(sync.get("failedGames") or []),
         "cached": sync_cached,
     }

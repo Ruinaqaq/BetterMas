@@ -441,6 +441,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      async function flushActivityAutoSave() {
+        cancelActivityAutoSaveTimer()
+        if (!behaviorDirty.activity.value && !behaviorSavePromises.activity) return true
+        return await autoSaveBehavior('activity')
+      }
+
       async function syncActivity(silent = false, manual = true) {
         if (activity.syncing) return
         if (!activity.games.length) {
@@ -449,6 +455,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         activity.syncing = true
         try {
+          // 先把 600ms 防抖中的游戏选择落库，确保后端按最新选择同步，避免同步中途旧配置覆盖视图。
+          const saved = await flushActivityAutoSave()
+          if (!saved) return
           const result = await panel.request('POST', '/activity_calendar/sync', {
             manual: Boolean(manual),
           })
@@ -486,6 +495,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (activity.notifying) return
         activity.notifying = true
         try {
+          // 发送通知前先落库待保存的游戏选择 / 开关，避免按旧配置生成图片通知。
+          const saved = await flushActivityAutoSave()
+          if (!saved) return
           const result = await panel.request('POST', '/activity_calendar/notify', {})
           if (!result?.ok || result.data?.code !== 200) {
             throw new Error(result?.data?.message || t('settings.activity.notifyFailed'))
