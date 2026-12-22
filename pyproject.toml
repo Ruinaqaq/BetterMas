@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "AutoMas-BetterMas"
-version = "0.4.3"
-description = "更好的MAS：AUTO-MAS 第三方插件，支持 Windows 自动登录、启动分辨率固定、输入法固定与日志汇总。"
+version = "0.4.4"
+description = "更好的MAS：AUTO-MAS 第三方插件，支持 Windows 自动登录、启动分辨率固定、输入法固定、日志汇总与活动日历。"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12,<3.13"
 license = "MIT"
@@ -31,4 +31,4 @@ where = ["src"]
 include = ["bettermas", "bettermas.*"]
 
 [tool.setuptools.package-data]
-bettermas = ["ui/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png", "item_icons.json"]
+bettermas = ["ui/*", "ui/assets/*", "ui/assets/activity/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png", "item_icons.json"]
