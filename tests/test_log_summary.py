@@ -589,7 +589,7 @@ def _write_full_material_store(tmp_path: Path, log_summary, count: int = 40) -> 
 def test_summary_notification_image_contains_all_materials_and_no_text_list(
     tmp_path, monkeypatch, log_summary_image
 ):
-    from PIL import Image
+    Image = pytest.importorskip("PIL.Image")
 
     lsi = log_summary_image
     package = lsi.__package__
@@ -619,6 +619,7 @@ def test_summary_notification_image_contains_all_materials_and_no_text_list(
 def test_summary_notification_sends_one_caption_plus_image_payload(
     tmp_path, monkeypatch, log_summary_image
 ):
+    pytest.importorskip("PIL.Image")
     lsi = log_summary_image
     package = lsi.__package__
     item_icons = importlib.import_module(f"{package}.item_icons")
