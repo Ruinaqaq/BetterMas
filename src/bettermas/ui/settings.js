@@ -151,7 +151,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         accepting: '',
         enabled: false,
         autoOnStartup: true,
-        autoOnScriptRun: true,
+        autoOnScriptRun: false,
         miyousheCoin: false,
         notify: true,
         data: null,
@@ -700,7 +700,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const source = data && typeof data === 'object' ? data : {}
         signflow.enabled = Boolean(source.enabled)
         signflow.autoOnStartup = source.autoOnStartup !== undefined ? Boolean(source.autoOnStartup) : true
-        signflow.autoOnScriptRun = source.autoOnScriptRun !== undefined ? Boolean(source.autoOnScriptRun) : true
+        signflow.autoOnScriptRun = source.autoOnScriptRun !== undefined ? Boolean(source.autoOnScriptRun) : false
+        if (signflow.autoOnStartup && signflow.autoOnScriptRun) signflow.autoOnScriptRun = false
         signflow.miyousheCoin = Boolean(source.miyousheCoin)
         signflow.notify = source.notify !== undefined ? Boolean(source.notify) : true
         behaviorBaseline.signflow = signflowSnapshot()
@@ -1482,7 +1483,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const signflowValues = values.SignFlow || {}
         signflow.enabled = Boolean(signflowValues.Enabled)
         signflow.autoOnStartup = signflowValues.AutoOnStartup !== false
-        signflow.autoOnScriptRun = signflowValues.AutoOnScriptRun !== false
+        signflow.autoOnScriptRun = signflowValues.AutoOnScriptRun === true
+        if (signflow.autoOnStartup && signflow.autoOnScriptRun) signflow.autoOnScriptRun = false
         signflow.miyousheCoin = signflowValues.MiyousheCoin === true
         signflow.notify = signflowValues.Notify !== false
         signflow.editor = null
@@ -4693,6 +4695,7 @@ if (visibleRows.length) {
             Boolean(signflow.autoOnStartup),
             value => {
               signflow.autoOnStartup = value
+              if (value) signflow.autoOnScriptRun = false
             },
             behaviorSaving.signflow
           ),
@@ -4702,6 +4705,7 @@ if (visibleRows.length) {
             Boolean(signflow.autoOnScriptRun),
             value => {
               signflow.autoOnScriptRun = value
+              if (value) signflow.autoOnStartup = false
             },
             behaviorSaving.signflow
           ),

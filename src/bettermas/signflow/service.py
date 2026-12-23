@@ -510,6 +510,11 @@ class SignFlowService:
 
         return await self.engine.trigger_all()
 
+    async def trigger_cleanup(self) -> list[str]:
+        """脚本结束后的隐藏收尾：只补签仍可签到的目标，验证/凭证失效目标跳过。"""
+
+        return await self.engine.trigger_cleanup()
+
     async def reset_target(self, target_id: str) -> dict[str, Any]:
         return await self.engine.reset_target(target_id)
 

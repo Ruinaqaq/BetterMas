@@ -16,6 +16,7 @@ import logging
 import re
 import time
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -54,6 +55,7 @@ GRANT_CODE_URL = "https://as.hypergryph.com/user/oauth2/v2/grant"
 CRED_CODE_URL = "https://zonai.skland.com/web/v1/user/auth/generate_cred_by_code"
 REFRESH_URL = "https://zonai.skland.com/web/v1/auth/refresh"
 BINDING_URL = "https://zonai.skland.com/api/v1/game/player/binding"
+PLAYER_INFO_URL = "https://zonai.skland.com/api/v1/game/player/info"
 ARKNIGHTS_SIGN_URL = "https://zonai.skland.com/api/v1/game/attendance"
 ENDFIELD_SIGN_URL = "https://zonai.skland.com/web/v1/game/endfield/attendance"
 SCAN_CREATE_URL = "https://as.hypergryph.com/general/v1/gen_scan/login"
@@ -118,6 +120,29 @@ _device_cache: tuple[str, float] | None = None
 _device_lock: asyncio.Lock | None = None
 _server_clock: tuple[float, float] | None = None
 _SERVER_TTL = 300.0
+_session_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
+_fallback_session_lock: asyncio.Lock | None = None
+
+
+def session_lock() -> asyncio.Lock:
+    """森空岛签到与练度查询共用会话锁，避免并发刷新互相作废签名 Token。"""
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # pragma: no cover - 只会在无事件循环的异常调用路径触发
+        loop = None
+    if loop is None:
+        global _fallback_session_lock
+        if _fallback_session_lock is None:
+            _fallback_session_lock = asyncio.Lock()
+        return _fallback_session_lock
+    lock = _session_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_locks[loop] = lock
+    return lock
 
 
 def _server_now() -> float:
@@ -531,6 +556,10 @@ class SklandProvider:
         ]
 
     async def sign(self, ctx: ProviderContext) -> Outcome:
+        async with session_lock():
+            return await self._sign_locked(ctx)
+
+    async def _sign_locked(self, ctx: ProviderContext) -> Outcome:
         raw = str(ctx.account.SklandToken or "").strip()
         if not raw:
             raise SignError("未配置森空岛 Token", code=ERR_AUTH, retryable=False)

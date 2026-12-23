@@ -39,6 +39,7 @@ from . import activity_calendar, log_summary
 from .catalog import build_catalog
 from .runtime import RuntimeController, RuntimeSettings
 from .signflow import SignError, SignFlowBusyError, SignFlowService, SignFlowSettings
+from .signflow.cleanup import assess_cleanup
 
 logger = logging.getLogger("bettermas")
 
@@ -532,12 +533,26 @@ class SignFlowFields(ConfigGroup):
     )
     AutoOnStartup: bool = Field(
         default=True,
-        description="启动 AUTO-MAS 时自动签到一次（每个周期已签到目标不会重复执行）",
+        description="启动 AUTO-MAS 时自动签到一次（与运行时自动签到互斥，开启后另一项会自动关闭）",
     )
     AutoOnScriptRun: bool = Field(
-        default=True,
-        description="脚本运行时自动签到一次（每个周期已签到目标不会重复执行）",
+        default=False,
+        description="脚本运行时自动签到一次（与启动时自动签到互斥，开启后另一项会自动关闭）",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _exclusive_auto_triggers(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        # 使用最终生效值判断，避免缺省 AutoOnStartup 时与显式开启的运行时自动签到同时为真。
+        startup = bool(data.get("AutoOnStartup", True))
+        script = bool(data.get("AutoOnScriptRun", False))
+        if startup and script:
+            # 旧配置两项同时开启时保留启动时自动签到，避免首次加载即产生两次触发。
+            return {**data, "AutoOnScriptRun": False}
+        return data
+
     MaxAttempts: int = Field(
         default=3,
         ge=1,
@@ -590,6 +605,10 @@ class BetterMasPlugin(BasePlugin):
     """AUTO-MAS 工具页 + 设置页插件：状态面板、账户设置、密码校验与独立设置工具。"""
 
     config_class = BetterMasConfig
+    provides_services = {
+        "signflow.skland.roles": "skland_roles",
+        "signflow.skland.progression": "skland_progression",
+    }
 
     def __init__(self, config: Any = None, record: Any = None) -> None:
         super().__init__(config=config, record=record)
@@ -598,11 +617,14 @@ class BetterMasPlugin(BasePlugin):
         self._activity_lock = asyncio.Lock()
         self._activity_startup_sync_done = False
         self._signflow: SignFlowService | None = None
+        self._arknights_service: Any = None
         self._signflow_task: asyncio.Task[None] | None = None
         self._signflow_qr: Any = None
         self._signflow_sms: Any = None
         self._signflow_trigger_lock: asyncio.Lock | None = None
         self._signflow_bg_tasks: set[asyncio.Task[Any]] = set()
+        self._runtime_signflow_pending = False
+        self._signflow_cleanup_task: asyncio.Task[Any] | None = None
 
     # ── 生命周期：任务期护航 + 活动日历自动同步 ───────────────────────────
 
@@ -639,6 +661,8 @@ class BetterMasPlugin(BasePlugin):
                 task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        self._runtime_signflow_pending = False
+        self._signflow_cleanup_task = None
         await self._stop_signflow_loop()
         self._stop_activity_loop()
         if self._runtime is not None:
@@ -653,13 +677,107 @@ class BetterMasPlugin(BasePlugin):
                 self._runtime_settings,
                 self._data_dir(),
                 task_started_callback=self._on_runtime_task_started,
+                task_ended_callback=self._on_runtime_task_ended,
+                before_power_callback=self._wait_for_signflow_cleanup,
             )
         return self._runtime
 
     def _on_runtime_task_started(self) -> None:
-        """脚本开始运行时触发一次签到（每个周期已完成的目标由引擎自动跳过）。"""
+        """脚本开始运行时触发一次签到（仅开启运行时自动签到才记录收尾）。"""
 
+        try:
+            settings = self._signflow_settings()
+        except Exception:
+            logger.debug("bettermas: 读取 signflow 运行时设置失败", exc_info=True)
+            self._runtime_signflow_pending = False
+            return
+        if not settings.enabled or not settings.auto_on_script_run:
+            self._runtime_signflow_pending = False
+            return
+        self._runtime_signflow_pending = True
         self._schedule_signflow_trigger("script")
+
+    def _schedule_runtime_signflow_cleanup(self) -> asyncio.Task[Any] | None:
+        """按需启动运行结束收尾；任务结束回调与电源动作前可重入一次。"""
+
+        if not self._runtime_signflow_pending:
+            return self._signflow_cleanup_task
+        self._runtime_signflow_pending = False
+        try:
+            settings = self._signflow_settings()
+        except Exception:
+            logger.debug("bettermas: 读取 signflow 收尾设置失败", exc_info=True)
+            return None
+        if not settings.enabled or not settings.auto_on_script_run:
+            return None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        self._signflow_cleanup_task = self._spawn_signflow_bg(
+            self._run_signflow_runtime_cleanup(), "bettermas-signflow-cleanup"
+        )
+        return self._signflow_cleanup_task
+
+    def _on_runtime_task_ended(self) -> None:
+        """任务结束时安排隐藏的签到收尾；保持同步回调，后台执行。"""
+
+        self._schedule_runtime_signflow_cleanup()
+
+    async def _wait_for_signflow_cleanup(self) -> None:
+        """脚本完成后执行电源操作前，启动并等待收尾补签与通知完成。
+
+        宿主 ``TaskBase.run`` 外层会话在 ``final_task`` 之后才结束，因此
+        ``Power.set_signal`` 调用时任务结束回调尚未触发；这里先启动同一收尾任务，
+        避免 0 秒关机 / 重启抢在补签之前执行。
+        """
+
+        self._schedule_runtime_signflow_cleanup()
+        task = self._signflow_cleanup_task
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if task.cancelled() and (current is None or current.cancelling() == 0):
+                # 插件停用/重载会取消后台收尾；这不是宿主电源流程的取消，不阻断开机等动作。
+                logger.warning("bettermas: signflow 收尾任务已取消，继续执行电源操作")
+                return
+            raise
+        except Exception:
+            logger.exception("bettermas: 等待 signflow 运行结束收尾失败")
+
+    async def _run_signflow_runtime_cleanup(self) -> None:
+        """隐藏常开：判断运行时签到是否正常，异常时只补签仍可签到的目标。"""
+
+        if self._signflow_trigger_lock is None:
+            self._signflow_trigger_lock = asyncio.Lock()
+        async with self._signflow_trigger_lock:
+            service = self._get_signflow()
+            await service.engine.wait_idle()
+            snapshot = await service.snapshot()
+            abnormal, retryable, problems = assess_cleanup(snapshot)
+            if not abnormal:
+                return
+            triggered: list[str] = []
+            if retryable:
+                try:
+                    triggered = await service.trigger_cleanup()
+                except Exception:
+                    logger.exception("bettermas: signflow 运行结束收尾补签触发失败")
+                if triggered:
+                    logger.info(
+                        "bettermas: signflow 运行结束收尾已补签 %s 个目标",
+                        len(triggered),
+                    )
+                    service.engine.wake()
+                # 即使本次没抢到目标，也等可能由后台巡检启动的重试结束，避免通知拿到 running 空结果。
+                await service.engine.wait_idle()
+                snapshot = await service.snapshot()
+            report_ids = sorted(set(retryable) | set(problems) | set(triggered))
+            if report_ids:
+                await self._notify_signflow_round(report_ids)
 
     def _runtime_settings(self) -> RuntimeSettings:
         """把宿主 PluginConfig 投影成运行期护航使用的纯数据设置。"""
@@ -1087,14 +1205,18 @@ class BetterMasPlugin(BasePlugin):
         """把插件配置投影成 signflow 运行期设置。"""
 
         cfg = getattr(getattr(self, "config", None), "SignFlow", None)
+        auto_startup = bool(getattr(cfg, "AutoOnStartup", True))
+        auto_script = bool(getattr(cfg, "AutoOnScriptRun", False))
+        if auto_startup and auto_script:
+            auto_script = False
         return SignFlowSettings(
             enabled=bool(getattr(cfg, "Enabled", False)),
             reset_hour=4,
             # 固定 3 次，不读取旧配置里的数值
             max_attempts=3,
             notify=bool(getattr(cfg, "Notify", True)),
-            auto_on_startup=bool(getattr(cfg, "AutoOnStartup", True)),
-            auto_on_script_run=bool(getattr(cfg, "AutoOnScriptRun", True)),
+            auto_on_startup=auto_startup,
+            auto_on_script_run=auto_script,
             miyoushe_coin=bool(getattr(cfg, "MiyousheCoin", False)),
         )
 
@@ -1122,11 +1244,44 @@ class BetterMasPlugin(BasePlugin):
                 signflow_accounts_file=data_root / "signflow" / "accounts.json",
                 legacy_config_dir=config_root,
             )
+            self._arknights_service = None
             try:
                 self._signflow.register_builtin_providers()
             except Exception:
                 logger.exception("bettermas: 注册内置签到平台协议失败")
         return self._signflow
+
+    def _get_arknights(self) -> Any:
+        """MAA 专项调用森空岛养成接口时使用的服务（复用签到账号库与锁）。"""
+
+        service = self._get_signflow()
+        if self._arknights_service is None:
+            from .signflow.arknights import ArknightsService
+
+            self._arknights_service = ArknightsService(service)
+        return self._arknights_service
+
+    async def skland_roles(self) -> list[dict[str, str]]:
+        """供 MAA 专项列出已绑定明日方舟角色：账号组标识、游戏 UID 与昵称。"""
+
+        return await self._get_arknights().roles()
+
+    async def skland_progression(
+        self,
+        account_uid: str,
+        game_uid: str,
+        *,
+        force: bool = False,
+        fallback_to_cached: bool = False,
+    ) -> tuple[dict[str, object], int] | None:
+        """供 MAA 专项查询指定角色干员练度及采集时间。"""
+
+        return await self._get_arknights().progression(
+            account_uid,
+            game_uid,
+            force=force,
+            fallback_to_cached=fallback_to_cached,
+        )
 
     def _start_signflow_loop(self) -> None:
         if self._signflow_task is not None and not self._signflow_task.done():
@@ -1153,6 +1308,7 @@ class BetterMasPlugin(BasePlugin):
                 logger.exception("bettermas: 停止 signflow 调度循环异常")
         service = self._signflow
         self._signflow = None
+        self._arknights_service = None
         if service is not None:
             try:
                 await service.stop()

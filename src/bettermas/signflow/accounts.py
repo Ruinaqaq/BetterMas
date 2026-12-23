@@ -627,6 +627,32 @@ class AccountsStore:
             self.save()
             return True
 
+    def update_token_if_unchanged(
+        self, uid: str, field_name: str, expected: str, value: str
+    ) -> str:
+        """仅当凭据仍等于 ``expected`` 时写回轮换后的值。
+
+        返回 ``missing`` / ``conflict`` / ``unchanged`` / ``saved``；比较与落盘都在
+        账号库锁内完成，避免森空岛养成查询刷新 Token 时覆盖用户刚改过的凭据。
+        """
+
+        canonical = normalize_token_field(field_name)
+        if canonical is None:
+            raise ValueError(f"未知的凭据字段：{field_name}")
+        with self._lock:
+            record = self._accounts.get(str(uid))
+            if record is None:
+                return "missing"
+            current = record.token(canonical)
+            if current != str(expected or ""):
+                return "conflict"
+            clean = str(value or "")
+            if current == clean:
+                return "unchanged"
+            record.set_token(canonical, clean)
+            self.save()
+            return "saved"
+
     def update_name_if_exists(self, uid: str, name: str) -> bool:
         clean = str(name or "").strip()[:_NAME_MAX]
         if not clean:

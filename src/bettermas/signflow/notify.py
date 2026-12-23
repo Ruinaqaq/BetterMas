@@ -53,6 +53,32 @@ def _collect_rows(
         ).strip()
         results = target.get("results") or []
         if not isinstance(results, list) or not results:
+            state = str(target.get("state") or "").strip().lower()
+            error_code = str(target.get("errorCode") or "").strip().lower()
+            wait_kind = str(target.get("waitKind") or "").strip().lower()
+            error = str(target.get("error") or "").strip()
+            if state not in ("waiting", "blocked", "failed"):
+                continue
+            if error_code == "auth" or wait_kind == "login":
+                status = "failed"
+                reason = error or "登录凭据已失效，请重新登录后再试"
+            elif error_code == "captcha" or wait_kind == "captcha":
+                status = "risk"
+                reason = error or "需要人机验证 / 风控，请稍后重试或手动重置"
+            else:
+                status = "failed"
+                reason = error or "签到未成功"
+            label = provider_label or "签到"
+            rows.append(
+                {
+                    "account": account_name,
+                    "platform": provider_label,
+                    "name": label,
+                    "status": status,
+                    "statusText": _STATUS_TEXT.get(status, status),
+                    "detail": reason,
+                }
+            )
             continue
         for result in results:
             if not isinstance(result, Mapping):

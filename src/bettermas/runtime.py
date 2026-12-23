@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import json
 import logging
 import os
@@ -93,6 +94,9 @@ _HOOK_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("app.task.script_expander", "ScriptExpander", "_run_task", "task"),
     ("app.task.general.AutoProxy", "AutoProxyTask", "main_task", "account"),
     ("app.task.user_expander", "UserExpander", "main_task", "account"),
+    # 任务完成后脚本可能调用 Power.set_signal 设置自动关机 / 重启等；
+    # 在设置信号前等待签到收尾，避免倒计时（甚至 0 秒）抢在补签之前执行。
+    ("app.core.power", "_PowerManager", "set_signal", "power"),
 )
 
 
@@ -341,10 +345,12 @@ class RuntimeController:
         *,
         task_started_callback: Callable[[], None] | None = None,
         task_ended_callback: Callable[[], None] | None = None,
+        before_power_callback: Callable[[], Any] | None = None,
     ) -> None:
         self._settings_provider = settings_provider
         self._task_started_callback = task_started_callback
         self._task_ended_callback = task_ended_callback
+        self._before_power_callback = before_power_callback
         self.data_dir = Path(data_dir)
         self.journal = _Journal(self.data_dir / "runtime_journal.json")
         self._lock = threading.RLock()
@@ -459,6 +465,8 @@ class RuntimeController:
                     wrapper = controller._make_run_task_wrapper(original)
                 elif kind == "account":
                     wrapper = controller._make_main_task_wrapper(original)
+                elif kind == "power":
+                    wrapper = controller._make_power_signal_wrapper(original)
                 else:
                     wrapper = controller._make_task_run_wrapper(original)
                 wrapper.__bettermas_original__ = original  # type: ignore[attr-defined]
@@ -560,6 +568,34 @@ class RuntimeController:
             return await original(task_obj, *args, **kwargs)
 
         return _bettermas_task_run
+
+    def _make_power_signal_wrapper(self, original: Callable[..., Any]) -> Callable[..., Any]:
+        controller = self
+
+        async def _bettermas_power_set_signal(
+            power_self: Any, *args: Any, **kwargs: Any
+        ) -> Any:
+            await controller._wait_before_power_action()
+            return await original(power_self, *args, **kwargs)
+
+        return _bettermas_power_set_signal
+
+    async def _wait_before_power_action(self) -> None:
+        """任务完成后的电源操作前等待插件收尾（失败不阻塞宿主电源动作）。"""
+
+        if not self._active:
+            return
+        callback = self._before_power_callback
+        if not callable(callback):
+            return
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                await result
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("bettermas runtime: 电源操作前收尾等待失败")
 
     # ── 任务级：输入法锁定 / 归还 ────────────────────────────────────────
 

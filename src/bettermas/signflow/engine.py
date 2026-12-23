@@ -48,6 +48,7 @@ from .state import (
     STATES,
     SUCCESS_STATUSES,
     WAIT_CAPTCHA,
+    WAIT_KINDS,
     WAIT_LOGIN,
     GameResult,
     Outcome,
@@ -92,14 +93,16 @@ class SignFlowSettings:
     miyoushe_coin: bool = False
 
     def normalized(self) -> "SignFlowSettings":
+        auto_startup = bool(self.auto_on_startup)
+        auto_script = bool(self.auto_on_script_run) and not auto_startup
         return SignFlowSettings(
             enabled=bool(self.enabled),
             daily_time=normalize_hhmm(self.daily_time),
             reset_hour=clamp_reset_hour(self.reset_hour),
             max_attempts=clamp_attempts(self.max_attempts),
             notify=bool(self.notify),
-            auto_on_startup=bool(self.auto_on_startup),
-            auto_on_script_run=bool(self.auto_on_script_run),
+            auto_on_startup=auto_startup,
+            auto_on_script_run=auto_script,
             miyoushe_coin=bool(self.miyoushe_coin),
         )
 
@@ -403,6 +406,56 @@ class SignFlowEngine:
                 if target.id in self._inflight:
                     continue
                 if not self._triggerable(record, settings):
+                    continue
+                run_id = self._begin_run_locked(record, now)
+                self._store["targets"][target.id] = record
+                started.append((target, run_id))
+                dirty = True
+            if dirty:
+                await self._persist_locked(now)
+        for target, run_id in started:
+            self._launch(target, run_id)
+        return [target.id for target, _ in started]
+
+    async def trigger_cleanup(self, now: datetime | None = None) -> list[str]:
+        """运行结束时收尾补签：只重跑仍可签到的目标，不碰验证/凭证过期目标。
+
+        可重跑：本周期未到时刻的 pending（仅内置无时间目标）与可重试的 failed；
+        跳过且留给通知说明：waiting(login/captcha)、blocked、已 done。
+        即使 failed 已用尽自动尝试次数，只要不是登录/风控问题，收尾仍补跑一次。
+        """
+
+        settings = self.settings()
+        if not settings.enabled:
+            return []
+        now = now or self._clock()
+        started: list[tuple[Target, str]] = []
+        async with self._lock:
+            dirty = False
+            for target in self.targets():
+                record, changed = self._ensure_record_locked(target, now, settings)
+                dirty = dirty or changed
+                if target.id in self._inflight:
+                    continue
+                state = record.get("state")
+                code = str(record.get("errorCode") or "")
+                wait_kind = str(record.get("waitKind") or "")
+                if state == STATE_PENDING:
+                    if str(target.time or "").strip():
+                        try:
+                            due = due_at(
+                                str(record["period"]),
+                                target.time or settings.daily_time,
+                                settings.reset_hour,
+                            )
+                        except (ValueError, KeyError):
+                            due = now
+                        if due > now:
+                            continue
+                elif state == STATE_FAILED:
+                    if code in (ERR_AUTH, ERR_CAPTCHA) or wait_kind in WAIT_KINDS:
+                        continue
+                else:
                     continue
                 run_id = self._begin_run_locked(record, now)
                 self._store["targets"][target.id] = record
