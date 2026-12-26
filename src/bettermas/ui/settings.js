@@ -1,6 +1,6 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue, antd, ui, icons } = globalThis.__AUTO_MAS_HOST__
-  const { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition, TransitionGroup, watch } =
+  const { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition, TransitionGroup, watch } =
         vue
 
 
@@ -85,6 +85,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
       })
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
+      // 乐观开关：按卡片记录正在提交的开关字段；失败时回滚到点击前上下文并给出行内提示。
+      const behaviorToggleUi = reactive({
+        resolution: { pending: false, field: '', error: '', errorField: '' },
+        ime: { pending: false, field: '', error: '', errorField: '' },
+        log: { pending: false, field: '', error: '', errorField: '' },
+        activity: { pending: false, field: '', error: '', errorField: '' },
+        signflow: { pending: false, field: '', error: '', errorField: '' },
+      })
+      const behaviorWatchSuppressed = { resolution: false, ime: false, log: false, activity: false, signflow: false }
+      // 签到账号开关：按账号 uid 单独维护乐观 pending / 失败回滚提示。
+      const signflowAccountOptimistic = reactive({})
+      const EMPTY_ACCOUNT_OPTIMISTIC = { pending: false, error: '' }
+      const accountOptimisticOf = uid => signflowAccountOptimistic[String(uid || '')] || EMPTY_ACCOUNT_OPTIMISTIC
       // 各功能卡片每次进入设置页都默认收起（无论是否启用）。
       const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
       // 各功能卡片各自的已保存快照，用于判断是否存在未保存修改。
@@ -142,6 +155,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         kuro: 'settings.signflow.token.kuro',
         taygedo: 'settings.signflow.token.taygedo',
       }
+      // 短信验证码 OTP 方格数量（单格 maxlength=1，填满自动提交）。
+      const SIGNFLOW_SMS_CODE_LENGTH = 6
+      const SIGNFLOW_SMS_CODE_EMPTY_CELLS = ['', '', '', '', '', '']
       const SIGNFLOW_STATE_KEYS = ['pending', 'running', 'waiting', 'done', 'failed', 'blocked']
       const SIGNFLOW_RESULT_KEYS = ['success', 'already', 'skipped', 'failed', 'risk']
       const signflow = reactive({
@@ -158,7 +174,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         editor: null,
         editorSaving: false,
         editorError: '',
-        loginModes: { skland: 'qr', miyoushe: 'qr' },
         qr: {
           open: false,
           platform: '',
@@ -183,6 +198,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           captchaNewCaptcha: true,
           phone: '',
           code: '',
+          codeCells: ['', '', '', '', '', ''],
           sent: false,
           sending: false,
           loggingIn: false,
@@ -213,6 +229,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         scanning: false,
         clearing: false,
         notifying: false,
+        softDeleted: false,
         data: null,
       })
       const catalog = reactive({ presets: [], scripts: [], running: [] })
@@ -232,6 +249,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const nextRuleKey = () => ++ruleKeySeed
       // 校验通过 / 未通过统一短时停留。
       const VERIFY_TOAST_MS = 2600
+
+      // ── 撤销提示条（Snackbar with Undo）状态 ─────────────────────────────
+      // 删除类操作先在前端隐藏并打标记，倒计时结束（或用户真正离页）后才提交真实删除。
+      const UNDO_SNACKBAR_MS = 6000
+      const undoSnackbar = reactive({
+        visible: false,
+        kind: '',
+        targetId: '',
+        message: '',
+        hovered: false,
+        focused: false,
+        paused: false,
+        remainingMs: UNDO_SNACKBAR_MS,
+        seq: 0,
+      })
+      // 正在等待撤销 / 真实删除请求中的签到账号 uid；poll 刷新数据时也继续隐藏，避免闪回。
+      const hiddenSignflowAccountUids = reactive({})
+      let undoSnackbarTimer = null
+      let undoSnackbarDeadline = 0
+      let pendingUndoEntry = null
       const VERIFY_REASON_STATES = new Set([
         'invalidPassword',
         'accountDisabled',
@@ -260,6 +297,231 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         domain: '',
         enabled: true,
       })
+
+      // ── 内联校验状态（Inline Validation）──────────────────────────────────
+      // 约定：失焦时才首次校验（touched）；一旦报错，后续输入实时校验。
+      // 规则返回 '' 表示合法，返回 null 表示「中性」（可选且为空，不展示状态），其余字符串为具体错误文案。
+      const inlineValidation = reactive({
+        userName: { touched: false, edited: false, typing: false, serverMessage: '' },
+        domain: { touched: false, edited: false, typing: false },
+        password: { touched: false, edited: false, typing: false, serverMessage: '' },
+        signflowName: { touched: false, edited: false, typing: false },
+        smsPhone: { touched: false, edited: false, typing: false },
+      })
+      const inlineFieldRefs = {
+        userName: null,
+        domain: null,
+        password: null,
+        signflowName: null,
+        smsPhone: null,
+      }
+
+      function inlineResult(touched, message, fieldState = null) {
+        if (message === null) return { state: 'default', message: '' }
+        if (!touched) return { state: 'default', message: '' }
+        if (!message) return { state: 'valid', message: '' }
+        // 用户正在输入时先不打断：错误文案等失焦或点击保存时再展示。
+        if (fieldState && fieldState.typing) return { state: 'default', message: '' }
+        return { state: 'invalid', message }
+      }
+
+      function resetInlineFieldState(key) {
+        const fieldState = inlineValidation[key]
+        if (!fieldState) return
+        fieldState.touched = false
+        fieldState.edited = false
+        fieldState.typing = false
+        if (Object.prototype.hasOwnProperty.call(fieldState, 'serverMessage')) {
+          fieldState.serverMessage = ''
+        }
+      }
+
+      // 与后端 apply_helper._normalize_account 保持一致：拆分 DOMAIN\user；域为空时后端回退本机计算机名。
+      function normalizeLoginAccount(userName, domain) {
+        let user = String(userName || '').trim()
+        let dom = String(domain || '').trim()
+        const slash = user.indexOf('\\')
+        if (slash > 0 && slash < user.length - 1) {
+          if (!dom) dom = user.slice(0, slash).trim()
+          user = user.slice(slash + 1).trim()
+        }
+        return { user, domain: dom }
+      }
+
+      function loginAccountMatchesBaseline() {
+        const current = normalizeLoginAccount(form.userName, form.domain)
+        const saved = normalizeLoginAccount(baseline.userName, baseline.domain)
+        return (
+          current.user.toLowerCase() === saved.user.toLowerCase() &&
+          current.domain.toLowerCase() === saved.domain.toLowerCase()
+        )
+      }
+
+      function validateInlineUserName(value) {
+        if (!form.enabled) return null
+        const user = String(value || '').trim()
+        if (!user) return t('settings.inline.userRequired')
+        if (/\s/.test(user)) return t('settings.inline.userSpace')
+        if (user.includes('/')) return t('settings.inline.userSlash')
+        const slash = user.indexOf('\\')
+        if (slash !== -1) {
+          const slashes = user.split('\\').length - 1
+          const prefix = user.slice(0, slash).trim()
+          const suffix = user.slice(slash + 1).trim()
+          if (slashes > 1 || slash === 0 || slash === user.length - 1 || !prefix || !suffix) {
+            return t('settings.inline.userFormat')
+          }
+        }
+        return ''
+      }
+
+      function validateInlineDomain(value) {
+        if (!form.enabled) return null
+        const domain = String(value || '').trim()
+        if (!domain) return null
+        if (/\s/.test(domain)) return t('settings.inline.domainSpace')
+        if (/[\\/]/.test(domain)) return t('settings.inline.domainSlash')
+        if (domain.toLowerCase() === 'workgroup') return t('settings.inline.domainWorkgroup')
+        return ''
+      }
+
+      function validateInlinePassword(value) {
+        if (!form.enabled) return null
+        const password = String(value || '')
+        if (password.length > 0) return ''
+        if (!loginAccountMatchesBaseline()) return t('settings.passwordRequired')
+        if (!status.value?.secretSaved) return t('settings.inline.passwordMissing')
+        return null
+      }
+
+      function validateInlineSignflowName(value) {
+        const name = String(value || '').trim()
+        if (!name) return t('settings.inline.signflowNameRequired')
+        if (name.length > 80) return t('settings.inline.signflowNameTooLong', { count: name.length })
+        const editor = signflow.editor
+        const currentUid = editor && editor.mode === 'edit' ? String(editor.uid || '') : ''
+        const accounts = Array.isArray(signflow.data?.accounts) ? signflow.data.accounts : []
+        const duplicate = accounts.some(
+          account =>
+            !isSignflowAccountPendingDelete(account) &&
+            String(account?.uid || '') !== currentUid &&
+            String(account?.name || '').trim() === name
+        )
+        if (duplicate) return t('settings.inline.signflowNameDuplicate', { name })
+        return ''
+      }
+
+      function validateInlineSmsPhone(value) {
+        const phone = String(value || '').trim()
+        if (!phone) return t('settings.inline.smsPhoneRequired')
+        if (phone.length !== 11) return t('settings.inline.smsPhoneLength', { count: phone.length })
+        if (!phone.startsWith('1')) return t('settings.inline.smsPhoneFirst')
+        if (!/^1[3-9]/.test(phone)) return t('settings.inline.smsPhonePrefix')
+        return ''
+      }
+
+      const inlineUserName = computed(() => {
+        const result = inlineResult(
+          inlineValidation.userName.touched,
+          validateInlineUserName(form.userName),
+          inlineValidation.userName
+        )
+        if (result.state !== 'invalid' && inlineValidation.userName.serverMessage) {
+          return { state: 'invalid', message: inlineValidation.userName.serverMessage }
+        }
+        return result
+      })
+      const inlineDomain = computed(() =>
+        inlineResult(
+          inlineValidation.domain.touched,
+          validateInlineDomain(form.domain),
+          inlineValidation.domain
+        )
+      )
+      const inlinePassword = computed(() => {
+        const result = inlineResult(
+          inlineValidation.password.touched,
+          validateInlinePassword(form.password),
+          inlineValidation.password
+        )
+        if (result.state !== 'invalid' && inlineValidation.password.serverMessage) {
+          return { state: 'invalid', message: inlineValidation.password.serverMessage }
+        }
+        return result
+      })
+      const inlineSignflowName = computed(() =>
+        inlineResult(
+          inlineValidation.signflowName.touched,
+          validateInlineSignflowName(signflow.editor?.name || ''),
+          inlineValidation.signflowName
+        )
+      )
+      const inlineSmsPhone = computed(() =>
+        inlineResult(
+          inlineValidation.smsPhone.touched,
+          validateInlineSmsPhone(signflow.sms.phone),
+          inlineValidation.smsPhone
+        )
+      )
+
+      function resetInlineLoginValidation() {
+        resetInlineFieldState('userName')
+        resetInlineFieldState('domain')
+        resetInlineFieldState('password')
+      }
+
+      function inlineControlClass(state = 'default') {
+        return [
+          'bettermas-field-control',
+          'bettermas-inline-control',
+          `bettermas-inline-control--${state}`,
+        ]
+      }
+
+      function inlineCheckIcon() {
+        return h('span', { class: 'bettermas-inline-check', 'aria-hidden': 'true' }, [
+          h(icons.CheckCircleFilled),
+        ])
+      }
+
+      function inlineMessageNode(key, message) {
+        if (!message) return null
+        return h(
+          'div',
+          {
+            class: 'bettermas-inline-message',
+            id: `bettermas-inline-${key}-message`,
+            role: 'alert',
+          },
+          message
+        )
+      }
+
+      function focusInlineField(key) {
+        const target = inlineFieldRefs[key]
+        if (!target) return
+        try {
+          if (typeof target.focus === 'function') {
+            target.focus()
+            return
+          }
+        } catch (error) {
+          // 继续尝试 DOM 回退
+        }
+        try {
+          const node = target.$el || target
+          const input =
+            node && typeof node.focus === 'function'
+              ? node
+              : node && typeof node.querySelector === 'function'
+                ? node.querySelector('input')
+                : null
+          if (input && typeof input.focus === 'function') input.focus()
+        } catch (error) {
+          // 聚焦失败不影响校验提示
+        }
+      }
+
       // 设置页标题区：隐藏宿主默认的「bettermas · 版本」副标题，把版本号做成标题右下角角标。
       let headerHeading = null
       let headerSubtitle = null
@@ -384,6 +646,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         baseline.userName = form.userName
         baseline.domain = form.domain
         baseline.enabled = form.enabled
+        resetInlineLoginValidation()
         leaveAlert.value = false
       }
 
@@ -421,6 +684,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })
         })
         return rows
+      }
+
+      function ruleSignature(row) {
+        return JSON.stringify([
+          String(row?.script || '').trim(),
+          String(row?.process || '').trim(),
+          Number(row?.width) || 0,
+          Number(row?.height) || 0,
+          row?.mode || 'window',
+        ])
       }
 
       function serializeRules(rows) {
@@ -485,6 +758,47 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      // 活动日历总览需要覆盖当前所选的全部游戏：保存后/加载后发现上次同步未覆盖新选中的游戏时，
+      // 自动补同步一次，避免选择完游戏后总览只显示上一次同步过的游戏。
+      let activityCoverageTimer = null
+      let activityCoverageSyncKey = ''
+      function cancelActivityCoverageSync() {
+        if (activityCoverageTimer) {
+          window.clearTimeout(activityCoverageTimer)
+          activityCoverageTimer = null
+        }
+      }
+      function activitySelectedGamesKey() {
+        return [...new Set(activity.games.map(value => String(value || '')).filter(Boolean))]
+          .sort()
+          .join(',')
+      }
+      function activityNeedsCoverageSync() {
+        const selected = [...new Set(activity.games.map(value => String(value || '')).filter(Boolean))]
+        if (!selected.length) return false
+        const syncInfo = activity.sync && typeof activity.sync === 'object' ? activity.sync : {}
+        const covered = new Set(
+          (Array.isArray(syncInfo.games) ? syncInfo.games : []).map(value => String(value || ''))
+        )
+        return selected.some(code => !covered.has(code))
+      }
+      function scheduleActivityCoverageSync() {
+        cancelActivityCoverageSync()
+        if (!activityNeedsCoverageSync()) return
+        const key = activitySelectedGamesKey()
+        if (!key || activityCoverageSyncKey === key) return
+        activityCoverageSyncKey = key
+        activityCoverageTimer = window.setTimeout(() => {
+          activityCoverageTimer = null
+          if (activity.loading || activity.syncing) {
+            activityCoverageSyncKey = ''
+            return
+          }
+          if (!activityNeedsCoverageSync()) return
+          void syncActivity(true, false)
+        }, 250)
+      }
+
       function applyActivityView(data) {
         const source = data && typeof data === 'object' ? data : {}
         activity.gameOptions = Array.isArray(source.gameOptions) ? source.gameOptions : []
@@ -544,6 +858,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         } finally {
           activity.loading = false
+          if (activity.loaded) scheduleActivityCoverageSync()
         }
       }
 
@@ -929,6 +1244,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       async function startSignflowQr(platform) {
         const target = String(platform || '')
         if (!SIGNFLOW_QR_PLATFORMS[target]) return
+        captureModalTrigger('qr')
         stopSignflowQrTimer()
         signflow.qr.open = true
         signflow.qr.platform = target
@@ -937,6 +1253,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.qr.qrUrl = ''
         signflow.qr.status = 'Loading'
         signflow.qr.message = ''
+        // 点击“重新生成二维码”后原按钮会被加载态移除，焦点落到 body 时 Esc 无法触发弹窗键盘关闭；把焦点收回弹窗容器。
+        nextTick(() => {
+          if (!signflow.qr.open || signflow.qr.platform !== target) return
+          const wrap = document.querySelector('.bettermas-sf-qr-modal')
+          if (!wrap) return
+          const active = document.activeElement
+          if (active && active !== document.body && wrap.contains(active)) return
+          try {
+            wrap.focus({ preventScroll: true })
+          } catch (error) {
+            // 忽略无法聚焦的情况
+          }
+        })
         try {
           const uid = signflow.editor?.mode === 'edit' ? String(signflow.editor.uid || '') : ''
           const result = await panel.request('POST', '/signflow/login/qr/start', { platform: target, uid })
@@ -958,6 +1287,63 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       let smsCaptchaFrame = null
+      const smsCodeInputs = []
+      // 模态框关闭后的焦点归还：记录打开弹窗前的触发元素，关闭动画结束后再聚焦。
+      let signflowEditorTrigger = null
+      let signflowQrTrigger = null
+      let signflowSmsTrigger = null
+      let signflowSmsCaptchaTrigger = null
+
+      function restoreElementFocus(target) {
+        if (!target || !target.isConnected) return
+        const focusTarget = () => {
+          if (!target.isConnected) return
+          if (typeof target.disabled === 'boolean' && target.disabled) return
+          if (typeof target.getClientRects === 'function' && target.getClientRects().length === 0) return
+          try {
+            target.focus({ preventScroll: true })
+          } catch (error) {
+            // 忽略无法聚焦的触发元素
+          }
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => requestAnimationFrame(focusTarget))
+        } else {
+          setTimeout(focusTarget, 0)
+        }
+      }
+
+      function captureModalTrigger(kind, source = document.activeElement) {
+        const el = source && source.nodeType === 1 ? source : null
+        if (!el || el === document.body) return
+        const scopeClass = {
+          editor: 'bettermas-sf-editor-modal',
+          qr: 'bettermas-sf-qr-modal',
+          sms: 'bettermas-sf-sms-modal',
+          captcha: 'bettermas-sf-captcha-modal',
+        }[kind]
+        if (scopeClass && el.closest(`.${scopeClass}`)) return
+        if (kind === 'editor') signflowEditorTrigger = el
+        else if (kind === 'qr') signflowQrTrigger = el
+        else if (kind === 'sms') signflowSmsTrigger = el
+        else if (kind === 'captcha') signflowSmsCaptchaTrigger = el
+      }
+
+      function restoreModalFocus(kind) {
+        const trigger =
+          kind === 'editor'
+            ? signflowEditorTrigger
+            : kind === 'qr'
+              ? signflowQrTrigger
+              : kind === 'sms'
+                ? signflowSmsTrigger
+                : signflowSmsCaptchaTrigger
+        if (kind === 'editor') signflowEditorTrigger = null
+        else if (kind === 'qr') signflowQrTrigger = null
+        else if (kind === 'sms') signflowSmsTrigger = null
+        else if (kind === 'captcha') signflowSmsCaptchaTrigger = null
+        restoreElementFocus(trigger)
+      }
 
       function stopSignflowSmsCooldown() {
         if (signflow.sms.cooldownTimer) {
@@ -982,6 +1368,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.sms.captchaNewCaptcha = true
         signflow.sms.phone = ''
         signflow.sms.code = ''
+        signflow.sms.codeCells = ['', '', '', '', '', '']
         signflow.sms.sent = false
         signflow.sms.sending = false
         signflow.sms.loggingIn = false
@@ -992,6 +1379,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.sms.captchaNonce = ''
         signflow.sms.captchaReady = false
         signflow.sms.captchaError = ''
+        inlineValidation.smsPhone.touched = false
+        inlineValidation.smsPhone.edited = false
+        inlineValidation.smsPhone.typing = false
+        inlineFieldRefs.smsPhone = null
       }
 
       async function closeSignflowSms(cancel = true) {
@@ -1010,10 +1401,39 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function openSignflowSms(platform) {
         const target = String(platform || '')
         if (!SIGNFLOW_SMS_PLATFORMS[target]) return
+        captureModalTrigger('sms')
         resetSignflowSms()
         signflow.sms.open = true
         signflow.sms.platform = target
         signflow.sms.label = t(SIGNFLOW_SMS_PLATFORMS[target])
+      }
+
+      // 登录弹窗内直接切换「扫码登录 ↔ 验证码登录」，无需退出弹窗再点另一入口。
+      function switchSignflowQrToSms() {
+        const platform = signflow.qr.platform
+        const item = SIGNFLOW_TOKEN_FIELDS.find(
+          entry => entry.qrPlatform === platform && entry.smsPlatform
+        )
+        if (!item) return
+        const trigger = signflowQrTrigger
+        signflowQrTrigger = null
+        if (trigger) signflowSmsTrigger = trigger
+        void closeSignflowQr(true)
+        openSignflowSms(item.smsPlatform)
+      }
+
+      function switchSignflowSmsToQr() {
+        const platform = signflow.sms.platform
+        const item = SIGNFLOW_TOKEN_FIELDS.find(
+          entry => entry.smsPlatform === platform && entry.qrPlatform
+        )
+        if (!item) return
+        if (signflow.sms.sending || signflow.sms.loggingIn) return
+        const trigger = signflowSmsTrigger
+        signflowSmsTrigger = null
+        void closeSignflowSms(true)
+        void startSignflowQr(item.qrPlatform)
+        if (trigger) signflowQrTrigger = trigger
       }
 
       function startSignflowSmsCooldown(seconds = 60) {
@@ -1032,6 +1452,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function openSignflowSmsCaptcha(config = null) {
+        captureModalTrigger('captcha')
         const source =
           config && typeof config === 'object' && !('nativeEvent' in config) ? config : null
         if (source) {
@@ -1116,7 +1537,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (signflow.sms.loginId) return true
         const phone = String(signflow.sms.phone || '').trim()
         if (!/^1[3-9]\d{9}$/.test(phone)) {
-          showSignflowSmsMessage(t('settings.signflow.smsPhoneInvalid'))
+          inlineValidation.smsPhone.touched = true
+          inlineValidation.smsPhone.typing = false
+          focusInlineField('smsPhone')
           return false
         }
         const platform = signflow.sms.platform
@@ -1174,6 +1597,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           signflow.sms.sent = true
           startSignflowSmsCooldown(Number(payload.cooldown) || 60)
           showSignflowSmsMessage(String(payload.message || t('settings.signflow.smsSent')), 'ok')
+          focusSignflowSmsCodeBox(0)
         } catch (exception) {
           showSignflowSmsMessage(exception?.message || exception || t('settings.signflow.smsFailed'))
         } finally {
@@ -1193,7 +1617,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return
         }
         const codeValue = String(signflow.sms.code || '').trim()
-        if (!/^\d{4,8}$/.test(codeValue)) {
+        if (!smsCodeCellsComplete() || !/^\d{4,8}$/.test(codeValue)) {
           showSignflowSmsMessage(t('settings.signflow.smsCodeInvalid'))
           return
         }
@@ -1231,9 +1655,152 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      function syncSignflowSmsCode() {
+        signflow.sms.code = signflow.sms.codeCells.join('')
+      }
+
+      function smsCodeCellsComplete() {
+        return (
+          signflow.sms.codeCells.length === SIGNFLOW_SMS_CODE_LENGTH &&
+          signflow.sms.codeCells.every(cell => /^\d$/.test(cell))
+        )
+      }
+
+      function focusSignflowSmsCodeBox(index) {
+        const target = Math.max(0, Math.min(SIGNFLOW_SMS_CODE_LENGTH - 1, Number(index) || 0))
+        void nextTick(() => {
+          const input = smsCodeInputs[target]
+          if (!input || input.disabled) return
+          input.focus({ preventScroll: true })
+          try {
+            input.select()
+          } catch (error) {
+            // 选中失败不影响输入
+          }
+        })
+      }
+
+      function maybeAutoSubmitSignflowSms() {
+        if (!smsCodeCellsComplete()) return
+        if (!signflow.sms.sent || signflow.sms.sending || signflow.sms.loggingIn) return
+        void submitSignflowSmsLogin()
+      }
+
+      function writeSignflowSmsCodeDigits(startIndex, digits, wholeCode = false) {
+        if (signflow.sms.codeCells.length !== SIGNFLOW_SMS_CODE_LENGTH) {
+          signflow.sms.codeCells = [...SIGNFLOW_SMS_CODE_EMPTY_CELLS]
+        }
+        const cells = signflow.sms.codeCells
+        const from = wholeCode && digits.length >= SIGNFLOW_SMS_CODE_LENGTH ? 0 : startIndex
+        let cursor = Math.max(0, Math.min(SIGNFLOW_SMS_CODE_LENGTH - 1, from))
+        for (const digit of digits) {
+          if (cursor >= SIGNFLOW_SMS_CODE_LENGTH) break
+          cells[cursor] = digit
+          cursor += 1
+        }
+        syncSignflowSmsCode()
+        if (smsCodeCellsComplete()) {
+          focusSignflowSmsCodeBox(SIGNFLOW_SMS_CODE_LENGTH - 1)
+          maybeAutoSubmitSignflowSms()
+          return
+        }
+        const nextEmpty = cells.findIndex((cell, cellIndex) => cellIndex >= cursor && !cell)
+        focusSignflowSmsCodeBox(nextEmpty >= 0 ? nextEmpty : cursor)
+      }
+
+      function focusSignflowSmsCodeNext(index) {
+        if (smsCodeCellsComplete()) {
+          focusSignflowSmsCodeBox(SIGNFLOW_SMS_CODE_LENGTH - 1)
+          maybeAutoSubmitSignflowSms()
+          return
+        }
+        const nextEmpty = signflow.sms.codeCells.findIndex(
+          (cell, cellIndex) => cellIndex > index && !cell
+        )
+        focusSignflowSmsCodeBox(nextEmpty >= 0 ? nextEmpty : index + 1)
+      }
+
+      function handleSignflowSmsCodeInput(event, index) {
+        const raw = String(event?.target?.value || '').replace(/\D/g, '')
+        if (!raw) {
+          signflow.sms.codeCells[index] = ''
+          syncSignflowSmsCode()
+          return
+        }
+        if (raw.length > 1) {
+          if (event?.target) event.target.value = ''
+          writeSignflowSmsCodeDigits(index, raw, raw.length >= SIGNFLOW_SMS_CODE_LENGTH)
+          return
+        }
+        signflow.sms.codeCells[index] = raw
+        syncSignflowSmsCode()
+        focusSignflowSmsCodeNext(index)
+      }
+
+      function handleSignflowSmsCodeKeydown(event, index) {
+        const key = event.key
+        if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+        const cells = signflow.sms.codeCells
+        if (key === 'Backspace') {
+          event.preventDefault()
+          if (cells[index]) cells[index] = ''
+          else if (index > 0) cells[index - 1] = ''
+          syncSignflowSmsCode()
+          focusSignflowSmsCodeBox(Math.max(0, index - 1))
+          return
+        }
+        if (key === 'Delete') {
+          event.preventDefault()
+          cells[index] = ''
+          syncSignflowSmsCode()
+          return
+        }
+        if (key === 'ArrowLeft') {
+          event.preventDefault()
+          focusSignflowSmsCodeBox(index - 1)
+          return
+        }
+        if (key === 'ArrowRight') {
+          event.preventDefault()
+          focusSignflowSmsCodeBox(index + 1)
+          return
+        }
+        if (key === 'Home') {
+          event.preventDefault()
+          focusSignflowSmsCodeBox(0)
+          return
+        }
+        if (key === 'End') {
+          event.preventDefault()
+          focusSignflowSmsCodeBox(SIGNFLOW_SMS_CODE_LENGTH - 1)
+          return
+        }
+        if (key === 'Enter') {
+          event.preventDefault()
+          if (smsCodeCellsComplete()) void submitSignflowSmsLogin()
+          return
+        }
+        if (/^\d$/.test(key)) {
+          event.preventDefault()
+          cells[index] = key
+          syncSignflowSmsCode()
+          focusSignflowSmsCodeNext(index)
+          return
+        }
+        if (key.length === 1) event.preventDefault()
+      }
+
+      function handleSignflowSmsCodePaste(event, index) {
+        event.preventDefault()
+        const clipboard =
+          event.clipboardData || (typeof window !== 'undefined' ? window.clipboardData : null)
+        const digits = String(clipboard?.getData('text') || '').replace(/\D/g, '')
+        if (!digits) return
+        writeSignflowSmsCodeDigits(index, digits, digits.length >= SIGNFLOW_SMS_CODE_LENGTH)
+      }
+
       async function openSignflowEditor(account = null) {
-        signflow.loginModes.skland = 'qr'
-        signflow.loginModes.miyoushe = 'qr'
+        captureModalTrigger('editor')
         const tokens = {}
         const existingTokens = {}
         const pendingTokens = {}
@@ -1277,6 +1844,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           gameSwitches[key] = savedSwitches[key] === true
         })
         signflow.editorError = ''
+        resetInlineFieldState('signflowName')
         signflow.editor = account
           ? {
               mode: 'edit',
@@ -1304,14 +1872,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (signflow.sms.open) void closeSignflowSms(true)
         signflow.editor = null
         signflow.editorError = ''
+        resetInlineFieldState('signflowName')
+        inlineFieldRefs.signflowName = null
       }
 
       async function saveSignflowAccount() {
         const editor = signflow.editor
         if (!editor || signflow.editorSaving) return
         const name = String(editor.name || '').trim()
-        if (!name) {
-          signflow.editorError = t('settings.signflow.nameRequired')
+        inlineValidation.signflowName.touched = true
+        inlineValidation.signflowName.typing = false
+        if (inlineSignflowName.value.state === 'invalid') {
+          focusInlineField('signflowName')
           return
         }
         const tokens = {}
@@ -1356,23 +1928,40 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function handleSignflowCoinToggle(checked) {
         if (!checked) {
-          signflow.miyousheCoin = false
+          runOptimisticBehaviorToggle('signflow', 'miyousheCoin', () => {
+            signflow.miyousheCoin = false
+          })
           return
         }
-        if (signflow.miyousheCoin) return
+        if (signflow.miyousheCoin || behaviorSwitchBusy('signflow')) return
         if (antd.Modal && typeof antd.Modal.confirm === 'function') {
+          const triggerEl =
+            document.activeElement && document.activeElement.nodeType === 1
+              ? document.activeElement
+              : null
           antd.Modal.confirm({
             centered: true,
+            width: 440,
+            closable: true,
+            keyboard: true,
+            maskClosable: false,
+            wrapClassName:
+              'bettermas-modal bettermas-sf-confirm-modal bettermas-sf-confirm-modal--danger',
             title: t('settings.signflow.miyousheCoinRiskTitle'),
             content: t('settings.signflow.miyousheCoinRiskContent'),
             okText: t('settings.signflow.miyousheCoinConfirm'),
             cancelText: t('settings.signflow.miyousheCoinCancel'),
             okType: 'danger',
             onOk: () => {
-              signflow.miyousheCoin = true
+              runOptimisticBehaviorToggle('signflow', 'miyousheCoin', () => {
+                signflow.miyousheCoin = true
+              })
             },
             onCancel: () => {
               signflow.miyousheCoin = false
+            },
+            afterClose: () => {
+              restoreElementFocus(triggerEl)
             },
           })
         }
@@ -1380,23 +1969,40 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       async function toggleSignflowAccount(account, enabled) {
         if (signflow.accepting || !account?.uid) return
-        signflow.accepting = `account:${account.uid}`
+        const uid = String(account.uid)
+        const ui =
+          signflowAccountOptimistic[uid] ||
+          (signflowAccountOptimistic[uid] = { pending: false, error: '' })
+        if (ui.pending) return
+        const previous = account.enabled !== false
+        const next = Boolean(enabled)
+        if (previous === next) return
+        // 可逆的纯函数式更新：先切到 next，失败时用 previous 还原同一个字段。
+        const applyEnabled = value => {
+          const current =
+            (Array.isArray(signflow.accounts) ? signflow.accounts : []).find(
+              item => String(item?.uid || '') === uid
+            ) || account
+          current.enabled = Boolean(value)
+        }
+        ui.error = ''
+        ui.pending = true
+        applyEnabled(next)
+        signflow.accepting = `account:${uid}`
         try {
           const result = await panel.request('POST', '/signflow/accounts/save', {
-            uid: String(account.uid),
-            enabled: Boolean(enabled),
+            uid,
+            enabled: next,
           })
           if (!result?.ok || result.data?.code !== 200) {
             throw new Error(result?.data?.message || t('settings.signflow.accountSaveFailed'))
           }
           if (result.data?.data) applySignflowView(result.data.data)
-        } catch (exception) {
-          showVerifyToast(
-            'fail',
-            String(exception?.message || exception || t('settings.signflow.accountSaveFailed'))
-          )
-          await loadSignflow(true, true)
+        } catch {
+          applyEnabled(previous)
+          ui.error = t('settings.optimistic.failedRolledBack')
         } finally {
+          ui.pending = false
           signflow.accepting = ''
         }
       }
@@ -1425,30 +2031,203 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      async function deleteSignflowAccount(account) {
+      function isSignflowAccountPendingDelete(account) {
+        const uid = String(account?.uid || '')
+        if (uid && hiddenSignflowAccountUids[uid]) return true
+        return Boolean(account?._softDeleted)
+      }
+
+      function findResolutionRuleIndex(entry, rules = behavior.resolution.rules) {
+        if (!entry) return -1
+        const index = rules.findIndex(row => String(row?._key) === String(entry.id))
+        if (index >= 0) return index
+        return rules.findIndex(row => ruleSignature(row) === entry.signature)
+      }
+
+      function startUndoSnackbar(entry) {
+        if (pendingUndoEntry) void commitPendingUndo('superseded')
+        pendingUndoEntry = entry
+        undoSnackbar.seq += 1
+        undoSnackbar.visible = true
+        undoSnackbar.kind = entry.kind || ''
+        undoSnackbar.targetId = entry.id || ''
+        undoSnackbar.message = entry.message || ''
+        undoSnackbar.hovered = false
+        undoSnackbar.focused = false
+        undoSnackbar.paused = false
+        undoSnackbar.remainingMs = UNDO_SNACKBAR_MS
+        undoSnackbarDeadline = Date.now() + UNDO_SNACKBAR_MS
+        if (undoSnackbarTimer) clearTimeout(undoSnackbarTimer)
+        undoSnackbarTimer = window.setTimeout(() => {
+          undoSnackbarTimer = null
+          void commitPendingUndo('timeout')
+        }, UNDO_SNACKBAR_MS)
+      }
+
+      function syncUndoSnackbarPause() {
+        if (!undoSnackbar.visible || !pendingUndoEntry) return
+        const shouldPause = Boolean(undoSnackbar.hovered || undoSnackbar.focused)
+        if (shouldPause === undoSnackbar.paused) return
+        if (shouldPause) {
+          undoSnackbar.remainingMs = Math.max(0, undoSnackbarDeadline - Date.now())
+          if (undoSnackbarTimer) {
+            clearTimeout(undoSnackbarTimer)
+            undoSnackbarTimer = null
+          }
+          undoSnackbar.paused = true
+          return
+        }
+        undoSnackbar.paused = false
+        undoSnackbarDeadline = Date.now() + undoSnackbar.remainingMs
+        undoSnackbarTimer = window.setTimeout(() => {
+          undoSnackbarTimer = null
+          void commitPendingUndo('timeout')
+        }, undoSnackbar.remainingMs)
+      }
+
+      function resetUndoSnackbar() {
+        if (undoSnackbarTimer) {
+          clearTimeout(undoSnackbarTimer)
+          undoSnackbarTimer = null
+        }
+        pendingUndoEntry = null
+        undoSnackbar.visible = false
+        undoSnackbar.kind = ''
+        undoSnackbar.targetId = ''
+        undoSnackbar.message = ''
+        undoSnackbar.hovered = false
+        undoSnackbar.focused = false
+        undoSnackbar.paused = false
+        undoSnackbar.remainingMs = UNDO_SNACKBAR_MS
+      }
+
+      async function commitPendingUndo(reason = 'timeout') {
+        const entry = pendingUndoEntry
+        if (!entry) {
+          if (undoSnackbar.visible) resetUndoSnackbar()
+          return true
+        }
+        resetUndoSnackbar()
+        try {
+          return await entry.commit(reason)
+        } catch {
+          return false
+        }
+      }
+
+      function undoPendingDelete() {
+        const entry = pendingUndoEntry
+        if (!entry) return
+        resetUndoSnackbar()
+        try {
+          entry.undo?.()
+        } catch {
+          // 撤销只恢复前端标记，不触发任何后端请求。
+        }
+      }
+
+      async function flushPendingUndoDelete(reason = 'leave') {
+        if (!pendingUndoEntry) return true
+        return await commitPendingUndo(reason)
+      }
+
+      function requestDeleteSignflowAccount(account) {
         if (signflow.accepting || !account?.uid) return
-        signflow.accepting = `account:${account.uid}`
+        const uid = String(account.uid)
+        if (pendingUndoEntry?.kind === 'account' && pendingUndoEntry.id === uid) return
+        const displayName = String(account.name || uid)
+        account._softDeleted = true
+        hiddenSignflowAccountUids[uid] = true
+        startUndoSnackbar({
+          kind: 'account',
+          id: uid,
+          message: t('settings.undo.deletedAccount', { name: displayName }),
+          commit: async () => {
+            return await commitDeleteSignflowAccount(account)
+          },
+          undo: () => {
+            delete hiddenSignflowAccountUids[uid]
+            const latest = Array.isArray(signflow.data?.accounts) ? signflow.data.accounts : []
+            latest.forEach(item => {
+              if (String(item?.uid || '') === uid) delete item._softDeleted
+            })
+          },
+        })
+      }
+
+      async function commitDeleteSignflowAccount(account) {
+        const uid = String(account?.uid || '')
+        if (!uid) return true
+        const acceptingKey = `account:${uid}`
+        signflow.accepting = acceptingKey
         try {
           const result = await panel.request('POST', '/signflow/accounts/delete', {
-            uid: String(account.uid),
+            uid,
           })
           if (!result?.ok || result.data?.code !== 200) {
             throw new Error(result?.data?.message || t('settings.signflow.accountDeleteFailed'))
           }
           if (result.data?.data) applySignflowView(result.data.data)
-          if (signflow.editor?.mode === 'edit' && signflow.editor.uid === String(account.uid)) {
+          else await loadSignflow(true, true)
+          if (signflow.editor?.mode === 'edit' && signflow.editor.uid === uid) {
             signflow.editor = null
           }
           showVerifyToast('ok', String(result.data?.message || t('settings.signflow.deletedAccount')))
+          return true
         } catch (exception) {
           showVerifyToast(
             'fail',
             String(exception?.message || exception || t('settings.signflow.accountDeleteFailed'))
           )
           await loadSignflow(true, true)
+          return false
         } finally {
-          signflow.accepting = ''
+          delete hiddenSignflowAccountUids[uid]
+          if (signflow.accepting === acceptingKey) signflow.accepting = ''
         }
+      }
+
+      function requestDeleteResolutionRule(row) {
+        if (!row) return
+        const id = String(row._key || '')
+        if (pendingUndoEntry?.kind === 'resolution' && pendingUndoEntry.id === id) return
+        const entry = {
+          kind: 'resolution',
+          id,
+          signature: ruleSignature(row),
+          message: t('settings.undo.deletedResolutionRule'),
+          commit: async () => {
+            const index = findResolutionRuleIndex(entry)
+            if (index >= 0) behavior.resolution.rules.splice(index, 1)
+            return await autoSaveBehavior('resolution')
+          },
+          undo: () => {
+            behavior.resolution.rules.forEach(candidate => {
+              if (
+                String(candidate?._key || '') === entry.id ||
+                ruleSignature(candidate) === entry.signature
+              ) {
+                delete candidate._softDeleted
+              }
+            })
+          },
+        }
+        row._softDeleted = true
+        startUndoSnackbar(entry)
+      }
+
+      function requestClearLogSummary() {
+        if (logSummary.clearing || pendingUndoEntry?.kind === 'log') return
+        logSummary.softDeleted = true
+        startUndoSnackbar({
+          kind: 'log',
+          id: 'log-summary',
+          message: t('settings.undo.clearedLogSummary'),
+          commit: () => commitClearLogSummary(),
+          undo: () => {
+            logSummary.softDeleted = false
+          },
+        })
       }
 
       function formatSignflowDuration(totalSeconds) {
@@ -1501,6 +2280,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behaviorAutoError.ime = ''
         behaviorAutoError.log = ''
         behaviorAutoError.signflow = ''
+        Object.keys(behaviorToggleUi).forEach(key => {
+          const ui = behaviorToggleUi[key]
+          ui.pending = false
+          ui.field = ''
+          ui.error = ''
+          ui.errorField = ''
+          behaviorWatchSuppressed[key] = false
+        })
         Object.keys(behaviorAutoSaveTimers).forEach(key => {
           if (behaviorAutoSaveTimers[key]) {
             clearTimeout(behaviorAutoSaveTimers[key])
@@ -1600,9 +2387,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      async function clearLogSummary() {
-        if (logSummary.clearing) return
+      async function commitClearLogSummary() {
+        if (logSummary.clearing) return false
         logSummary.clearing = true
+        logSummary.softDeleted = true
         try {
           const result = await panel.request('POST', '/log_summary/clear', {})
           if (!result?.ok || result.data?.code !== 200) {
@@ -1611,13 +2399,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           logSummary.data = result.data.data || null
           logSummary.loaded = true
           showVerifyToast('ok', t('settings.log.cleared'))
+          return true
         } catch (exception) {
           showVerifyToast(
             'fail',
             String(exception?.message || exception || t('settings.log.clearFailed'))
           )
+          return false
         } finally {
           logSummary.clearing = false
+          logSummary.softDeleted = false
         }
       }
 
@@ -1846,6 +2637,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       async function refreshSettings() {
         if (loading.value || saving.value) return
+        if (behaviorNeedsFlush()) {
+          const saved = await flushBehaviorAutoSave()
+          if (!saved) {
+            showUnsavedWarning(true)
+            return
+          }
+        }
         const ok = await load()
         if (ok) showVerifyToast('ok', t('settings.refreshed'))
         else showVerifyToast('fail', error.value || t('settings.loadFailed'))
@@ -1854,8 +2652,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       async function save() {
         if (saving.value) return
         const enabled = form.enabled
-        if (enabled && !form.userName.trim()) {
-          showVerifyToast('fail', t('settings.userRequired'))
+        // 统一走内联校验：点击保存时才整体校验，并聚焦第一个不合法的字段，不再弹全局错误。
+        ;['userName', 'domain', 'password'].forEach(key => {
+          inlineValidation[key].touched = true
+          inlineValidation[key].typing = false
+        })
+        const firstInvalid = [
+          ['userName', inlineUserName.value],
+          ['domain', inlineDomain.value],
+          ['password', inlinePassword.value],
+        ].find(([, result]) => result.state === 'invalid')
+        if (firstInvalid) {
+          focusInlineField(firstInvalid[0])
           return
         }
         saving.value = true
@@ -1873,13 +2681,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               reason === 'passwordRequired'
                 ? t('settings.passwordRequired')
                 : result.data?.message || t('settings.saveFailed')
-            throw new Error(message)
+            const failure = new Error(message)
+            failure.reason = reason
+            throw failure
           }
           applyStatus(result.data.data)
           form.enabled = enabled
           showVerifyToast('ok', result.data.message || t('settings.saved'))
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.saveFailed'))
+          if (exception?.reason === 'passwordRequired') {
+            // 后端判定换号需重输密码时，同步落到密码字段的内联错误上。
+            inlineValidation.password.touched = true
+            inlineValidation.password.typing = false
+            inlineValidation.password.serverMessage = t('settings.passwordRequired')
+            focusInlineField('password')
+          }
           showVerifyToast('fail', error.value)
         } finally {
           saving.value = false
@@ -2014,16 +2831,24 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function handleBehaviorSnapshotChange(key) {
-        if (behaviorAutoSaveTimers[key]) {
-          clearTimeout(behaviorAutoSaveTimers[key])
-          behaviorAutoSaveTimers[key] = null
-        }
+        if (behaviorWatchSuppressed[key] || behaviorToggleUi[key]?.pending) return
+        clearBehaviorAutoSaveTimer(key)
         behaviorAutoError[key] = ''
-        if (!behaviorDirty[key].value) return
-        behaviorAutoSaveTimers[key] = setTimeout(() => {
-          behaviorAutoSaveTimers[key] = null
-          void autoSaveBehavior(key)
-        }, BEHAVIOR_AUTO_SAVE_DELAY)
+        // 用户编辑期间不自动落库：等卡片收起、点出卡片或离开页面时再统一保存，避免连续操作时反复写入。
+      }
+
+      function commitBehaviorAutoSave(key) {
+        if (!key || !behaviorDirty[key]?.value) return
+        clearBehaviorAutoSaveTimer(key)
+        behaviorAutoError[key] = ''
+        void autoSaveBehavior(key)
+      }
+
+      function commitBehaviorCardsExcept(activeKey = '') {
+        Object.keys(behaviorDirty).forEach(key => {
+          if (key === activeKey) return
+          if (behaviorDirty[key].value) commitBehaviorAutoSave(key)
+        })
       }
 
       async function autoSaveBehavior(key) {
@@ -2078,71 +2903,299 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return results.every(Boolean)
       }
 
-      // 展开 / 收起时的平滑高度动画
-      const EXPAND_ANIM_MS = 260
-      function onExpandEnter(el, done) {
-        el.style.height = '0px'
-        el.style.opacity = '0'
+      // 开关乐观更新：纯函数式翻转 + 可逆快照；请求结束前同一卡片开关禁用，避免连点竞态。
+      function clearBehaviorAutoSaveTimer(key) {
+        if (behaviorAutoSaveTimers[key]) {
+          clearTimeout(behaviorAutoSaveTimers[key])
+          behaviorAutoSaveTimers[key] = null
+        }
+      }
+
+      function behaviorSwitchBusy(key, disabled = false) {
+        return Boolean(disabled) || behaviorSaving[key] || Boolean(behaviorToggleUi[key]?.pending) || Boolean(behaviorSavePromises[key])
+      }
+
+      function behaviorSwitchPending(key, field) {
+        const ui = behaviorToggleUi[key]
+        return Boolean(ui?.pending && ui.field === field)
+      }
+
+      function behaviorSwitchError(key, field) {
+        const ui = behaviorToggleUi[key]
+        return ui?.error && ui.errorField === field ? ui.error : ''
+      }
+
+      function captureBehaviorSwitches(key) {
+        if (key === 'resolution') {
+          return { enabled: behavior.resolution.enabled, restore: behavior.resolution.restore }
+        }
+        if (key === 'ime') {
+          return {
+            enabled: behavior.ime.enabled,
+            lock: behavior.ime.lock,
+            restore: behavior.ime.restore,
+          }
+        }
+        if (key === 'log') {
+          return {
+            enabled: behavior.log.enabled,
+            autoAfterTask: behavior.log.autoAfterTask,
+            attachToNotification: behavior.log.attachToNotification,
+          }
+        }
+        if (key === 'activity') {
+          return {
+            enabled: activity.enabled,
+            autoSync: activity.autoSync,
+            attachToNotification: activity.attachToNotification,
+          }
+        }
+        return {
+          enabled: signflow.enabled,
+          autoOnStartup: signflow.autoOnStartup,
+          autoOnScriptRun: signflow.autoOnScriptRun,
+          miyousheCoin: signflow.miyousheCoin,
+          notify: signflow.notify,
+        }
+      }
+
+      function restoreBehaviorSwitches(key, snapshot) {
+        if (!snapshot) return
+        if (key === 'resolution') {
+          behavior.resolution.enabled = snapshot.enabled
+          behavior.resolution.restore = snapshot.restore
+          return
+        }
+        if (key === 'ime') {
+          behavior.ime.enabled = snapshot.enabled
+          behavior.ime.lock = snapshot.lock
+          behavior.ime.restore = snapshot.restore
+          return
+        }
+        if (key === 'log') {
+          behavior.log.enabled = snapshot.enabled
+          behavior.log.autoAfterTask = snapshot.autoAfterTask
+          behavior.log.attachToNotification = snapshot.attachToNotification
+          return
+        }
+        if (key === 'activity') {
+          activity.enabled = snapshot.enabled
+          activity.autoSync = snapshot.autoSync
+          activity.attachToNotification = snapshot.attachToNotification
+          return
+        }
+        signflow.enabled = snapshot.enabled
+        signflow.autoOnStartup = snapshot.autoOnStartup
+        signflow.autoOnScriptRun = snapshot.autoOnScriptRun
+        signflow.miyousheCoin = snapshot.miyousheCoin
+        signflow.notify = snapshot.notify
+      }
+
+      function runOptimisticBehaviorToggle(key, field, applyChange) {
+        const ui = behaviorToggleUi[key]
+        if (!ui || behaviorSwitchBusy(key) || behaviorWatchSuppressed[key]) return false
+        const previous = captureBehaviorSwitches(key)
+        ui.error = ''
+        ui.errorField = ''
+        ui.field = field
+        ui.pending = true
+        // 先把界面切到新状态（AntD Switch 自带 0.2s 滑动），同时立刻提交配置。
+        applyChange()
+        void (async () => {
+          const ok = await autoSaveBehavior(key)
+          if (ok) {
+            clearBehaviorAutoSaveTimer(key)
+            ui.pending = false
+            if (ui.field === field) ui.field = ''
+            return
+          }
+          // 失败：关掉本卡片后续重试，回滚到点击前状态，让开关平滑滑回原位。
+          clearBehaviorAutoSaveTimer(key)
+          behaviorWatchSuppressed[key] = true
+          restoreBehaviorSwitches(key, previous)
+          ui.pending = false
+          if (ui.field === field) ui.field = ''
+          ui.error = t('settings.optimistic.failedRolledBack')
+          ui.errorField = field
+          await nextTick()
+          behaviorWatchSuppressed[key] = false
+        })()
+        return true
+      }
+
+      const optimisticBehaviorHandler = (key, field, apply) => value => {
+        runOptimisticBehaviorToggle(key, field, () => apply(Boolean(value)))
+      }
+
+      // 展开 / 收起时的平滑高度动画：时长直接读取 CSS Motion Tokens，
+      // 用 transitionend + 兜底计时器收尾，避免固定超时提前清空 height 造成跳变。
+      const collapseMotionState = new WeakMap()
+      function readMotionMs(token, fallback) {
+        try {
+          const raw = getComputedStyle(document.documentElement).getPropertyValue(token).trim()
+          if (!raw) return fallback
+          const num = parseFloat(raw)
+          if (!Number.isFinite(num)) return fallback
+          return /ms$/i.test(raw) ? num : num * 1000
+        } catch (err) {
+          return fallback
+        }
+      }
+      function readHeightTransitionMs(el) {
+        try {
+          const style = getComputedStyle(el)
+          const props = String(style.transitionProperty || '')
+            .split(',')
+            .map(item => item.trim())
+          const durs = String(style.transitionDuration || '')
+            .split(',')
+            .map(item => item.trim())
+          const index = props.indexOf('height')
+          const raw = durs[index >= 0 ? index : 0]
+          if (raw) {
+            const num = parseFloat(raw)
+            if (Number.isFinite(num) && num >= 0) return /ms$/i.test(raw) ? num : num * 1000
+          }
+        } catch (err) {
+          // 读取失败时使用 Motion Token 默认时长
+        }
+        return readMotionMs('--dur-component', 280)
+      }
+      function cancelCollapseMotion(el) {
+        const prev = collapseMotionState.get(el)
+        if (!prev) return
+        if (prev.timer) window.clearTimeout(prev.timer)
+        if (prev.onTransitionEnd) el.removeEventListener('transitionend', prev.onTransitionEnd)
+        collapseMotionState.delete(el)
+        el.style.willChange = ''
+      }
+      function clearCollapseMotionStyles(el) {
+        el.style.height = ''
+        el.style.opacity = ''
+        el.style.transform = ''
+        el.style.willChange = ''
+        delete el.dataset.motion
+      }
+      function runCollapseMotion(el, config) {
+        cancelCollapseMotion(el)
+        const {
+          kind,
+          fromHeight,
+          toHeight,
+          fromOpacity,
+          toOpacity,
+          fromTransform,
+          toTransform,
+          done,
+        } = config
+        el.dataset.motion = kind
+        el.style.height = `${Math.max(0, Math.round(fromHeight))}px`
+        el.style.opacity = String(fromOpacity)
+        if (fromTransform !== undefined) el.style.transform = fromTransform
+        // 先让起始帧落稳，再在下一帧切到目标值，浏览器才会把它作为一次连续过渡播放。
         void el.offsetHeight
-        el.style.height = `${el.scrollHeight}px`
-        el.style.opacity = '1'
-        window.setTimeout(done, EXPAND_ANIM_MS + 20)
+        const durationMs = readHeightTransitionMs(el)
+        let finished = false
+        const finish = () => {
+          if (finished) return
+          finished = true
+          const state = collapseMotionState.get(el)
+          if (state) {
+            if (state.timer) window.clearTimeout(state.timer)
+            if (state.onTransitionEnd) el.removeEventListener('transitionend', state.onTransitionEnd)
+            collapseMotionState.delete(el)
+          }
+          el.style.willChange = ''
+          if (kind === 'enter') {
+            // 展开结束：清掉内联高度，回到 auto 布局；当前高度与 auto 一致，不会跳变。
+            clearCollapseMotionStyles(el)
+            done()
+            return
+          }
+          // 收起结束：保留 0 高度 / 透明状态直到 Vue 真正移除节点，避免清样式时闪一下内容。
+          delete el.dataset.motion
+          done()
+        }
+        const onTransitionEnd = event => {
+          if (event.target !== el || event.propertyName !== 'height') return
+          finish()
+        }
+        el.addEventListener('transitionend', onTransitionEnd)
+        const timer = window.setTimeout(finish, Math.max(180, durationMs + 120))
+        collapseMotionState.set(el, { timer, onTransitionEnd })
+        el.style.willChange =
+          fromTransform !== undefined || toTransform !== undefined
+            ? 'height, opacity, transform'
+            : 'height, opacity'
+        window.requestAnimationFrame(() => {
+          if (finished) return
+          el.style.height = `${Math.max(0, Math.round(toHeight))}px`
+          el.style.opacity = String(toOpacity)
+          if (toTransform !== undefined) el.style.transform = toTransform
+          if (durationMs <= 0) window.requestAnimationFrame(finish)
+        })
+      }
+      function onExpandEnter(el, done) {
+        const targetHeight = el.scrollHeight
+        runCollapseMotion(el, {
+          kind: 'enter',
+          fromHeight: 0,
+          toHeight: targetHeight,
+          fromOpacity: 0,
+          toOpacity: 1,
+          done,
+        })
       }
       function onExpandAfterEnter(el) {
-        el.style.height = ''
-        el.style.opacity = ''
+        clearCollapseMotionStyles(el)
       }
       function onExpandLeave(el, done) {
-        el.style.height = `${el.scrollHeight}px`
-        el.style.opacity = '1'
-        void el.offsetHeight
-        el.style.height = '0px'
-        el.style.opacity = '0'
-        window.setTimeout(done, EXPAND_ANIM_MS + 20)
+        const startHeight = el.scrollHeight
+        runCollapseMotion(el, {
+          kind: 'leave',
+          fromHeight: startHeight,
+          toHeight: 0,
+          fromOpacity: 1,
+          toOpacity: 0,
+          done,
+        })
       }
       function onExpandAfterLeave(el) {
-        el.style.height = ''
-        el.style.opacity = ''
+        clearCollapseMotionStyles(el)
       }
 
       // 规则行新增 / 删除时平滑展开收起，避免新规则生硬地突然出现。
-      // 使用明确的像素高度做过渡，并在下一帧再启动，避开新行挂载 4 个 Select 的首帧卡顿。
-      const RULE_ANIM_MS = 220
       function onRuleEnter(el, done) {
-        el.style.height = '0px'
-        el.style.opacity = '0'
-        el.style.transform = 'translateY(-4px)'
         const targetHeight = el.scrollHeight
-        void el.offsetHeight
-        window.requestAnimationFrame(() => {
-          el.style.height = `${targetHeight}px`
-          el.style.opacity = '1'
-          el.style.transform = 'translateY(0)'
-          window.setTimeout(done, RULE_ANIM_MS + 20)
+        runCollapseMotion(el, {
+          kind: 'enter',
+          fromHeight: 0,
+          toHeight: targetHeight,
+          fromOpacity: 0,
+          toOpacity: 1,
+          fromTransform: 'translateY(-4px)',
+          toTransform: 'translateY(0)',
+          done,
         })
       }
       function onRuleAfterEnter(el) {
-        el.style.height = ''
-        el.style.opacity = ''
-        el.style.transform = ''
+        clearCollapseMotionStyles(el)
       }
       function onRuleLeave(el, done) {
         const startHeight = el.scrollHeight
-        el.style.height = `${startHeight}px`
-        el.style.opacity = '1'
-        el.style.transform = 'translateY(0)'
-        void el.offsetHeight
-        window.requestAnimationFrame(() => {
-          el.style.height = '0px'
-          el.style.opacity = '0'
-          el.style.transform = 'translateY(-4px)'
-          window.setTimeout(done, RULE_ANIM_MS + 20)
+        runCollapseMotion(el, {
+          kind: 'leave',
+          fromHeight: startHeight,
+          toHeight: 0,
+          fromOpacity: 1,
+          toOpacity: 0,
+          fromTransform: 'translateY(0)',
+          toTransform: 'translateY(-4px)',
+          done,
         })
       }
       function onRuleAfterLeave(el) {
-        el.style.height = ''
-        el.style.opacity = ''
-        el.style.transform = ''
+        clearCollapseMotionStyles(el)
       }
 
       function showUnsavedWarning(autoOnly = false) {
@@ -2170,13 +3223,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const content = t(
           autoOnly && !dirty.value ? 'settings.unsavedLeaveAuto' : 'settings.unsavedLeave'
         )
+        const triggerEl =
+          document.activeElement && document.activeElement.nodeType === 1
+            ? document.activeElement
+            : null
         const options = {
           title: t('settings.unsavedLeaveTitle'),
           content,
           okText: t('settings.unsavedLeaveOk'),
           centered: true,
+          width: 440,
+          closable: true,
+          keyboard: true,
+          maskClosable: true,
+          wrapClassName:
+            'bettermas-modal bettermas-sf-confirm-modal bettermas-sf-confirm-modal--warning',
           onOk: clearAlert,
-          afterClose: clearAlert,
+          afterClose: () => {
+            clearAlert()
+            restoreElementFocus(triggerEl)
+          },
         }
         if (antd.Modal && typeof antd.Modal.warning === 'function') {
           antd.Modal.warning(options)
@@ -2202,13 +3268,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       // 兜底拦截非点击触发的离页（快捷键、程序化路由跳转等）：
       // 能自动保存的先保存成功再放行，失败或自动登录卡片有手动草稿时留在本页。
       async function handleBeforeLeave() {
-        if (!anyDirty.value && !behaviorNeedsFlush()) return true
+        const hasPendingUndo = Boolean(pendingUndoEntry)
+        if (!anyDirty.value && !behaviorNeedsFlush() && !hasPendingUndo) return true
         if (dirty.value) {
           if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
           showUnsavedWarning(false)
           return false
         }
-        if (!behaviorNeedsFlush()) return true
+        if (hasPendingUndo) await flushPendingUndoDelete('leave')
+        if (!behaviorNeedsFlush()) return !pendingUndoEntry
         const ok = await flushBehaviorAutoSave()
         if (ok && !anyDirty.value) return true
         showUnsavedWarning(true)
@@ -2223,11 +3291,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         event.returnValue = ''
       }
 
-      // 未保存修改时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
+      // 文档真正卸载时，把撤销提示条里尚未到期的删除立即提交（请求在页面销毁前发出）。
+      function onWindowPageHide() {
+        if (pendingUndoEntry) void flushPendingUndoDelete('pagehide')
+      }
+
+      // 未保存修改 / 待撤销删除存在时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
       // 下面三张卡片会先立即自动保存，保存成功后自动继续跳转；规则不完整或失败才提示。
       function onDocumentClick(event) {
         if (autoNavBypass) return
-        if (!anyDirty.value) return
+        if (!anyDirty.value && !pendingUndoEntry) return
         const target = event.target
         if (!(target instanceof Element)) return
         const nav = target.closest(
@@ -2247,11 +3320,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         void (async () => {
           let ok = false
           try {
+            if (pendingUndoEntry) await flushPendingUndoDelete('leave')
             ok = await flushBehaviorAutoSave()
           } finally {
             autoNavBusy = false
           }
-          if (ok && !anyDirty.value) {
+          if (ok && !pendingUndoEntry && !anyDirty.value) {
             autoNavBypass = true
             try {
               if (nav.isConnected && typeof nav.click === 'function') nav.click()
@@ -2274,6 +3348,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       // 点击卡片头部任意空白区域（整个卡片气泡）即可展开 / 收起；开关、问号气泡、按钮等交互元素不触发。
+      function setBehaviorExpanded(key, next) {
+        if (!Object.prototype.hasOwnProperty.call(behaviorExpanded, key)) return
+        const previous = behaviorExpanded[key]
+        behaviorExpanded[key] = Boolean(next)
+        if (previous && !behaviorExpanded[key]) commitBehaviorAutoSave(key)
+      }
+
       function onPageClick(event) {
         const target = event.target
         if (!(target instanceof Element)) return
@@ -2290,10 +3371,30 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         const behaviorKey = card.getAttribute('data-bettermas-behavior')
         if (behaviorKey && Object.prototype.hasOwnProperty.call(behaviorExpanded, behaviorKey)) {
-          behaviorExpanded[behaviorKey] = !behaviorExpanded[behaviorKey]
+          setBehaviorExpanded(behaviorKey, !behaviorExpanded[behaviorKey])
           return
         }
         expanded.value = !expanded.value
+      }
+
+      // 点出正在编辑的卡片（且不是点下拉菜单 / 气泡 / 弹窗）时，把草稿统一保存一次。
+      function onDocumentPointerDown(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        if (
+          target.closest(
+            '.ant-select-dropdown, .ant-dropdown, .ant-popover, .ant-picker-dropdown, .ant-cascader-dropdown, .ant-modal-root, .ant-tooltip, .ant-message, .ant-notification'
+          )
+        ) {
+          return
+        }
+        if (!target.closest('.bettermas-settings-page')) {
+          commitBehaviorCardsExcept('')
+          return
+        }
+        const card = target.closest('.bettermas-behavior-card')
+        const activeKey = card ? card.getAttribute('data-bettermas-behavior') || '' : ''
+        commitBehaviorCardsExcept(activeKey)
       }
 
       watch(
@@ -2317,6 +3418,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       watch(logSnapshot, () => handleBehaviorSnapshotChange('log'))
       watch(activitySnapshot, () => handleBehaviorSnapshotChange('activity'))
       watch(signflowSnapshot, () => handleBehaviorSnapshotChange('signflow'))
+      // 活动日历的游戏选择器收起时视为选完，统一保存一次（选择过程中不写入）。
+      watch(
+        () => activityView.gamesExpanded,
+        (expanded, previous) => {
+          if (previous && !expanded) commitBehaviorAutoSave('activity')
+        }
+      )
 
       // 签到卡片展开时每 8 秒静默刷新一次账本快照，便于观察后台执行进度。
       let signflowPollTimer = null
@@ -2347,10 +3455,352 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (helpOpenKey.value) helpOpenKey.value = ''
       }
 
+      // 全局平滑滚动：拦截滚轮事件，用 rAF + 指数缓出把各滚动容器（页面、弹窗、内部列表）平滑滚到目标位置。
+      // 只接管滚轮；触控板事件会自然累加，滚动条拖动、点击、触摸和键盘保持原生行为。
+      let disposeSmoothWheelScroll = null
+      function installSmoothWheelScroll() {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+
+        const states = new WeakMap()
+        const active = new Set()
+        let rafId = 0
+        let lastFrame = 0
+
+        const readScrollTau = () => {
+          try {
+            const raw = getComputedStyle(document.documentElement).getPropertyValue('--dur-large')
+            const ms = parseFloat(raw)
+            // --dur-large（480ms）对应指数缓出的时间常数约 90ms：100px 滚动约 420ms 停稳。
+            if (Number.isFinite(ms) && ms > 0) return Math.max(55, Math.min(140, ms / 5.2))
+          } catch (err) {
+            // ignore
+          }
+          return 90
+        }
+        const tau = readScrollTau()
+
+        const getState = el => {
+          let state = states.get(el)
+          if (!state) {
+            state = {
+              el,
+              currentY: el.scrollTop,
+              targetY: el.scrollTop,
+              lastWritten: el.scrollTop,
+              active: false,
+            }
+            states.set(el, state)
+          }
+          return state
+        }
+
+        const FLOATING_MENU_SELECTOR =
+          '.ant-select-dropdown, .ant-dropdown, .ant-picker-dropdown, .ant-cascader-dropdown, .ant-mentions-dropdown'
+        const isVirtualListHolder = el =>
+          Boolean(el && el.classList && el.classList.contains('rc-virtual-list-holder'))
+
+        const canScrollY = (el, delta, options = {}) => {
+          if (!el || !el.isConnected) return false
+          const max = el.scrollHeight - el.clientHeight
+          if (max <= 1) return false
+          const isVirtual = options.allowVirtual && isVirtualListHolder(el)
+          if (!isVirtual) {
+            const overflowY = getComputedStyle(el).overflowY
+            if (!/(auto|scroll|overlay)/.test(overflowY)) return false
+          }
+          if (delta < 0 && el.scrollTop <= 0.5) return false
+          if (delta > 0 && el.scrollTop >= max - 0.5) return false
+          return true
+        }
+
+        const findScroller = (start, delta) => {
+          let el = start && start.nodeType === 1 ? start : start && start.parentElement
+          while (el && el !== document.documentElement && el !== document.body) {
+            if (canScrollY(el, delta)) return el
+            el = el.parentElement
+          }
+          const doc = document.scrollingElement || document.documentElement
+          if (doc && canScrollY(doc, delta)) return doc
+          return null
+        }
+
+        // 下拉菜单（含 rc-virtual-list 的 overflow:hidden 虚拟列表）优先于页面滚动。
+        const findMenuScrollContext = (start, delta) => {
+          const node = start && start.nodeType === 1 ? start : start && start.parentElement
+          if (!node || typeof node.closest !== 'function') return null
+          const menu = node.closest(FLOATING_MENU_SELECTOR)
+          if (!menu) return null
+          let el = node
+          while (el && el !== menu.parentElement) {
+            if (canScrollY(el, delta, { allowVirtual: true })) return { menu, scroller: el }
+            el = el.parentElement
+          }
+          const virtualHolder = menu.querySelector('.rc-virtual-list-holder')
+          if (canScrollY(virtualHolder, delta, { allowVirtual: true })) {
+            return { menu, scroller: virtualHolder }
+          }
+          return { menu, scroller: null }
+        }
+
+        const stopState = state => {
+          state.active = false
+          active.delete(state)
+        }
+
+        const syncStateToActual = state => {
+          const el = state.el
+          state.currentY = el.scrollTop
+          state.targetY = el.scrollTop
+          state.lastWritten = el.scrollTop
+        }
+
+        const cancelAll = () => {
+          for (const state of [...active]) {
+            syncStateToActual(state)
+            stopState(state)
+          }
+          if (rafId) {
+            cancelAnimationFrame(rafId)
+            rafId = 0
+          }
+          lastFrame = 0
+        }
+
+        const tick = now => {
+          rafId = 0
+          const ts = typeof now === 'number' ? now : performance.now()
+          const dt = lastFrame ? Math.min(32, Math.max(4, ts - lastFrame)) : 16.67
+          lastFrame = ts
+          for (const state of [...active]) {
+            const el = state.el
+            if (!el || !el.isConnected) {
+              stopState(state)
+              continue
+            }
+            // 滚动条拖动或外部程序化滚动修改了位置：立即让出控制权，避免和原生滚动打架。
+            if (Math.abs(el.scrollTop - state.lastWritten) > 1.5) {
+              syncStateToActual(state)
+              stopState(state)
+              continue
+            }
+            const diff = state.targetY - state.currentY
+            if (Math.abs(diff) <= 0.35) {
+              if (Math.abs(el.scrollTop - state.targetY) > 0.05) el.scrollTop = state.targetY
+              state.currentY = el.scrollTop
+              state.targetY = el.scrollTop
+              state.lastWritten = el.scrollTop
+              stopState(state)
+              continue
+            }
+            const factor = 1 - Math.exp(-dt / tau)
+            state.currentY += diff * factor
+            el.scrollTop = state.currentY
+            state.lastWritten = el.scrollTop
+          }
+          if (active.size > 0) {
+            rafId = requestAnimationFrame(tick)
+          } else {
+            lastFrame = 0
+          }
+        }
+
+        const onWheel = event => {
+          if (event.defaultPrevented || event.ctrlKey || event.metaKey) return
+          if (event.shiftKey) return
+          const rawDeltaY = event.deltaY
+          if (!Number.isFinite(rawDeltaY) || Math.abs(rawDeltaY) < 0.01) return
+          if (Math.abs(event.deltaX) > Math.abs(rawDeltaY)) return
+          const menuContext = findMenuScrollContext(event.target, rawDeltaY)
+          const scroller = menuContext ? menuContext.scroller : findScroller(event.target, rawDeltaY)
+          if (!scroller) {
+            if (menuContext) {
+              // 指针在展开的菜单里：滚到边界或菜单本身无需滚动时，也不把滚动传给页面。
+              event.preventDefault()
+              event.stopPropagation()
+            }
+            return
+          }
+          const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? Math.max(scroller.clientHeight, 1) : 1
+          const delta = rawDeltaY * scale
+          if (!delta) return
+          event.preventDefault()
+          if (menuContext) event.stopPropagation()
+
+          const state = getState(scroller)
+          if (!state.active || Math.abs(scroller.scrollTop - state.lastWritten) > 1.5) {
+            syncStateToActual(state)
+          }
+          const max = scroller.scrollHeight - scroller.clientHeight
+          const nextTarget = Math.max(0, Math.min(max, state.targetY + delta))
+          if (Math.abs(nextTarget - state.targetY) < 0.01 && state.active) return
+          state.targetY = nextTarget
+          state.active = true
+          active.add(state)
+          if (!rafId) {
+            lastFrame = 0
+            rafId = requestAnimationFrame(tick)
+          }
+        }
+
+        const onPointerDown = () => {
+          if (active.size > 0) cancelAll()
+        }
+        const onKeyDown = event => {
+          if (active.size === 0) return
+          if (event.ctrlKey || event.metaKey || event.altKey) return
+          cancelAll()
+        }
+        const onTouchStart = () => {
+          if (active.size > 0) cancelAll()
+        }
+        window.addEventListener('wheel', onWheel, { passive: false, capture: true })
+        window.addEventListener('pointerdown', onPointerDown, true)
+        window.addEventListener('keydown', onKeyDown, true)
+        window.addEventListener('touchstart', onTouchStart, { passive: true, capture: true })
+
+        return () => {
+          cancelAll()
+          window.removeEventListener('wheel', onWheel, true)
+          window.removeEventListener('pointerdown', onPointerDown, true)
+          window.removeEventListener('keydown', onKeyDown, true)
+          window.removeEventListener('touchstart', onTouchStart, true)
+        }
+      }
+
+      // 滚动显现：所有功能卡片首次进入视口时淡入并轻微上移，全局卡片统一使用设计令牌缓动。
+      let disposeScrollReveal = null
+      function installScrollReveal() {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+        if (typeof IntersectionObserver !== 'function') return () => {}
+        if (typeof Element === 'undefined' || typeof Element.prototype.animate !== 'function') return () => {}
+        // 不跟随系统「关闭动画效果」跳过：部分 Windows 机器默认关闭系统动画，但仍需要在设置页看到滚动效果。
+        // onMounted 时插件根节点可能还没挂进 document，改为监听 document 上的卡片插入。
+        const revealRoot = document.documentElement || document.body
+        if (!revealRoot) return () => {}
+
+        const CARD_SELECTOR = '.bettermas-behavior-card'
+        const observed = new WeakSet()
+        const animated = new WeakSet()
+        let easeEnter = 'cubic-bezier(0.22, 1, 0.36, 1)'
+        let durLarge = 480
+        try {
+          const rootStyle = getComputedStyle(document.documentElement)
+          const tokenEase = rootStyle.getPropertyValue('--ease-enter').trim()
+          if (tokenEase) easeEnter = tokenEase
+          const tokenDur = parseFloat(rootStyle.getPropertyValue('--dur-large'))
+          if (Number.isFinite(tokenDur) && tokenDur > 0) durLarge = tokenDur
+        } catch (err) {
+          // 令牌不可用时退回内置默认值
+        }
+
+        const revealCard = (el, delay = 0) => {
+          if (animated.has(el)) return
+          animated.add(el)
+          observed.delete(el)
+          const clearInline = () => {
+            el.style.opacity = ''
+            el.style.transform = ''
+            el.style.willChange = ''
+          }
+          try {
+            const animation = el.animate(
+              [
+                { opacity: 0, transform: 'translateY(18px)' },
+                { opacity: 1, transform: 'translateY(0)' },
+              ],
+              { duration: durLarge, delay, easing: easeEnter, fill: 'both' }
+            )
+            const settle = () => {
+              try {
+                animation.cancel()
+              } catch (err) {
+                // ignore
+              }
+              clearInline()
+            }
+            animation.finished.then(settle).catch(settle)
+          } catch (err) {
+            clearInline()
+          }
+        }
+
+        const observer = new IntersectionObserver(
+          entries => {
+            const incoming = entries
+              .filter(entry => entry.isIntersecting)
+              .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)
+            incoming.forEach((entry, index) => {
+              const el = entry.target
+              if (observed.has(el)) revealCard(el, Math.min(index, 4) * 60)
+            })
+          },
+          { root: null, rootMargin: '0px 0px 0px 0px', threshold: 0.01 }
+        )
+
+        const observeCards = () => {
+          document.querySelectorAll(CARD_SELECTOR).forEach(card => {
+            if (animated.has(card) || observed.has(card)) return
+            observed.add(card)
+            // 提前隐藏卡片，等进入视口再揭示；不依赖 Vue 管理的 class，避免重渲染时被覆盖。
+            card.style.opacity = '0'
+            card.style.transform = 'translateY(18px)'
+            card.style.willChange = 'opacity, transform'
+            observer.observe(card)
+          })
+        }
+
+        observeCards()
+
+        let scanScheduled = false
+        const nodeHasCard = node =>
+          Boolean(
+            node &&
+              node.nodeType === 1 &&
+              (node.matches?.(CARD_SELECTOR) || node.querySelector?.(CARD_SELECTOR))
+          )
+        const mutationsContainCard = mutations => {
+          for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+              if (nodeHasCard(node)) return true
+            }
+          }
+          return false
+        }
+        const scheduleScan = mutations => {
+          if (scanScheduled) return
+          if (Array.isArray(mutations) && !mutationsContainCard(mutations)) return
+          scanScheduled = true
+          window.requestAnimationFrame(() => {
+            scanScheduled = false
+            observeCards()
+          })
+        }
+        const mutationObserver =
+          typeof MutationObserver === 'function' ? new MutationObserver(scheduleScan) : null
+        if (mutationObserver) mutationObserver.observe(revealRoot, { childList: true, subtree: true })
+        const firstFrameTimer = window.setTimeout(observeCards, 80)
+
+        const disposeScrollRevealLocal = () => {
+          observer.disconnect()
+          if (mutationObserver) mutationObserver.disconnect()
+          window.clearTimeout(firstFrameTimer)
+          document.querySelectorAll('.bettermas-behavior-card').forEach(card => {
+            card.style.opacity = ''
+            card.style.transform = ''
+            card.style.willChange = ''
+          })
+        }
+        return disposeScrollRevealLocal
+      }
+
       onMounted(() => {
+        disposeSmoothWheelScroll = installSmoothWheelScroll()
+        disposeScrollReveal = installScrollReveal()
         document.addEventListener('click', onDocumentClick, true)
+        document.addEventListener('pointerdown', onDocumentPointerDown, true)
         document.addEventListener('scroll', onDocumentScroll, true)
         window.addEventListener('beforeunload', onWindowBeforeUnload)
+        window.addEventListener('pagehide', onWindowPageHide)
         window.addEventListener('message', onSignflowCaptchaMessage)
         if (typeof panel.registerBeforeLeave === 'function') {
           unregisterBeforeLeave = panel.registerBeforeLeave(handleBeforeLeave)
@@ -2366,11 +3816,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         startSignflowPolling()
       })
       onBeforeUnmount(() => {
+        if (disposeSmoothWheelScroll) {
+          disposeSmoothWheelScroll()
+          disposeSmoothWheelScroll = null
+        }
+        if (disposeScrollReveal) {
+          disposeScrollReveal()
+          disposeScrollReveal = null
+        }
         stopSignflowPolling()
+        cancelActivityCoverageSync()
         cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
+        document.removeEventListener('pointerdown', onDocumentPointerDown, true)
         document.removeEventListener('scroll', onDocumentScroll, true)
         window.removeEventListener('beforeunload', onWindowBeforeUnload)
+        window.removeEventListener('pagehide', onWindowPageHide)
         window.removeEventListener('message', onSignflowCaptchaMessage)
         if (typeof unregisterBeforeLeave === 'function') {
           unregisterBeforeLeave()
@@ -2379,6 +3840,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (shakeTimer) clearTimeout(shakeTimer)
         if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
         if (verifyToastTimer) clearTimeout(verifyToastTimer)
+        // 组件卸载（含路由跳转 / 程序化离开）前，把撤销提示条里尚未到期的删除立即提交。
+        if (pendingUndoEntry) void flushPendingUndoDelete('unmount')
+        if (undoSnackbarTimer) {
+          clearTimeout(undoSnackbarTimer)
+          undoSnackbarTimer = null
+        }
         // 组件卸载（含程序化跳转）前，把仍处于 600ms 防抖中的修改立即排队保存。
         if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
         Object.keys(behaviorAutoSaveTimers).forEach(key => {
@@ -2388,6 +3855,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         })
       })
+
+      // 下拉菜单挂到插件专用弹层宿主：菜单跟随设置页一起滚动，不会在页面上“钉”住。
+      const resolvePopupContainer = triggerNode => {
+        const root =
+          triggerNode && typeof triggerNode.closest === 'function'
+            ? triggerNode.closest('.mas-plugin-root')
+            : null
+        const host = root && typeof root.querySelector === 'function' ? root.querySelector('[data-mas-popup-host]') : null
+        return host || document.body
+      }
 
       const help = (titleKey, contentKey) =>
         h(
@@ -2466,6 +3943,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 { default: () => t('settings.unsaved') }
               )
             : null,
+          optimisticSpinnerSlot(false),
           h(antd.Switch, {
             checked: form.enabled,
             disabled: saving.value || loading.value,
@@ -2477,7 +3955,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h(antd.Button, {
             size: 'small',
             class: 'bettermas-expand-button',
-            icon: h(expanded.value ? icons.DownOutlined : icons.RightOutlined),
+            icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
             title: t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-expanded': expanded.value,
@@ -2487,20 +3965,68 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }),
         ])
 
-      const switchRow = (titleKey, helpContentKey, checked, onChange, disabled = false) =>
-        h('div', { class: 'bettermas-switch-row' }, [
-          h('div', { class: 'bettermas-switch-text' }, [
-            h('span', { class: 'bettermas-switch-title' }, [
-              h('span', {}, t(titleKey)),
-              helpContentKey ? inlineHelp(titleKey, helpContentKey) : null,
+      const optimisticSpinnerSlot = pending =>
+        h(
+          'span',
+          {
+            class: ['bettermas-optimistic-spinner-slot', { 'is-visible': Boolean(pending) }],
+            'aria-hidden': 'true',
+          },
+          [h('span', { class: 'bettermas-optimistic-spinner-ring' })]
+        )
+
+      const optimismErrorNode = (message, extraClass = '') =>
+        message
+          ? h(
+              'span',
+              {
+                class: ['bettermas-optimistic-error', extraClass],
+                role: 'status',
+                'aria-live': 'polite',
+              },
+              message
+            )
+          : null
+
+      const switchRow = (
+        titleKey,
+        helpContentKey,
+        checked,
+        onChange,
+        disabled = false,
+        optimistic = {}
+      ) => {
+        const pending = Boolean(optimistic?.pending)
+        const error = String(optimistic?.error || '')
+        return h(
+          'div',
+          {
+            class: [
+              'bettermas-switch-row',
+              {
+                'is-optimistic-pending': pending,
+                'is-optimistic-error': Boolean(error),
+              },
+            ],
+          },
+          [
+            h('div', { class: 'bettermas-switch-text' }, [
+              h('span', { class: 'bettermas-switch-title' }, [
+                h('span', {}, t(titleKey)),
+                helpContentKey ? inlineHelp(titleKey, helpContentKey) : null,
+              ]),
+              optimismErrorNode(error, 'bettermas-optimistic-error--row'),
             ]),
-          ]),
-          h(antd.Switch, {
-            checked,
-            disabled,
-            onChange,
-          }),
-        ])
+            optimisticSpinnerSlot(pending),
+            h(antd.Switch, {
+              checked,
+              disabled: Boolean(disabled || pending),
+              'aria-busy': pending ? 'true' : undefined,
+              onChange,
+            }),
+          ]
+        )
+      }
 
       const runtimeNote = () => {
         if (runtimeConflict.value) {
@@ -2591,56 +4117,191 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return options
       }
 
+      const RES_GAME_ICON_FILES = {
+        '明日方舟：终末地': 'game-end.webp',
+        '明日方舟': 'game-ak.webp',
+        '崩坏：星穹铁道': 'game-sr.webp',
+        '重返未来：1999': 'game-r1999.webp',
+        '崩坏学园2': 'game-bh2.webp',
+        '崩坏3': 'game-bh3.webp',
+        '战双帕弥什': 'game-pgr.webp',
+        '碧蓝航线': 'game-azurlane.webp',
+        '无限暖暖': 'game-nikki.webp',
+        '星塔旅人': 'game-xtlr.webp',
+        '蔚蓝档案': 'game-ba.webp',
+        '绝区零': 'game-zzz.webp',
+        '原神': 'game-ys.webp',
+        '异环': 'game-nte.webp',
+        '鸣潮': 'game-ww.webp',
+        '幻塔': 'game-tof.webp',
+        '逆水寒': 'game-nxx.webp',
+      }
+
+      const RES_SCRIPT_ICON_FILES = {
+        BetterGIConfig: 'script-bettergi.png',
+        GeneralConfig: 'script-general.png',
+        MAAConfig: 'script-maa.png',
+        MaaEndConfig: 'script-maaend.png',
+        OkNteConfig: 'script-oknte.png',
+        BAAHConfig: 'script-baah.png',
+        ZzzOdConfig: 'script-zzzod.png',
+        WhimboxConfig: 'script-whimbox.png',
+        OkwwConfig: 'script-okww.png',
+        HSRConfig: 'script-hsr.png',
+        SRCConfig: 'script-src.png',
+        M9AConfig: 'script-m9a.png',
+        MSSConfig: 'script-mss.png',
+        MaaFWConfig: 'script-maafw.png',
+      }
+
+      const resIconUrl = file => (file ? pluginStaticAssetUrl(file) : '')
+      const resGameIconUrlFor = game => {
+        const key = String(game || '').trim()
+        if (!key) return ''
+        if (RES_GAME_ICON_FILES[key]) return resIconUrl(RES_GAME_ICON_FILES[key])
+        const hit = Object.keys(RES_GAME_ICON_FILES).find(
+          name => key.includes(name) || name.includes(key)
+        )
+        return hit ? resIconUrl(RES_GAME_ICON_FILES[hit]) : ''
+      }
+      const resScriptIconUrl = (scriptType, scriptName = '') => {
+        const preset = scriptName ? presetForScript(scriptName) : null
+        const type = String(preset?.scriptType || scriptType || '')
+        if (RES_SCRIPT_ICON_FILES[type]) return resIconUrl(RES_SCRIPT_ICON_FILES[type])
+        return ''
+      }
+      const resProcessIconUrl = (process, presetHint = null) => {
+        const preset = presetHint || presetForProcess(process)
+        if (preset) {
+          const gameUrl = resGameIconUrlFor(preset.game)
+          if (gameUrl) return gameUrl
+          return resScriptIconUrl(preset.scriptType, preset.script)
+        }
+        const configured = catalog.scripts.find(
+          item => item.process && normalize(item.process) === normalize(process)
+        )
+        if (configured) {
+          const configuredPreset = presetForScript(configured.name)
+          const gameUrl = resGameIconUrlFor(configuredPreset?.game || configured.game)
+          if (gameUrl) return gameUrl
+          return resScriptIconUrl(configured.scriptType, configured.name)
+        }
+        return ''
+      }
+      const resOptionIconNode = (iconUrl, kind = 'script') => {
+        if (iconUrl) {
+          return h('img', {
+            class: 'bettermas-res-option-icon',
+            src: iconUrl,
+            alt: '',
+            loading: 'lazy',
+            draggable: false,
+          })
+        }
+        const fallbackIcon =
+          kind === 'process'
+            ? icons.DesktopOutlined || icons.ContainerOutlined || '▣'
+            : icons.CodeOutlined || icons.FileTextOutlined || '‹›'
+        return h(
+          'span',
+          {
+            class: 'bettermas-res-option-icon bettermas-res-option-icon--fallback',
+            'aria-hidden': 'true',
+          },
+          h(fallbackIcon)
+        )
+      }
+      const resOptionLabel = (text, iconUrl, kind = 'script') =>
+        h('span', { class: 'bettermas-res-option', title: text }, [
+          resOptionIconNode(iconUrl, kind),
+          h('span', { class: 'bettermas-res-option-text' }, text),
+        ])
+
       const scriptOptions = row => {
         const result = []
         const seen = new Set()
-        const add = (value, label) => {
+        const add = (value, label, iconUrl, kind = 'script') => {
           const key = normalize(value)
           if (!key || seen.has(key)) return
           seen.add(key)
-          result.push({ value, label })
+          result.push({ value, label: resOptionLabel(label, iconUrl, kind), title: label })
         }
-        add('*', `* · ${t('settings.resolution.anyScript')}`)
+        add('*', `* · ${t('settings.resolution.anyScript')}`, '', 'script')
         catalog.scripts.forEach(item =>
           add(
             item.name,
             `${item.name}${t('settings.resolution.configured')}${
               item.game ? ` · ${item.game}` : ''
-            }`
+            }`,
+            resScriptIconUrl(item.scriptType, item.name),
+            'script'
           )
         )
         catalog.presets.forEach(item =>
-          add(item.script, `${item.script} · ${item.game}`)
+          add(
+            item.script,
+            `${item.script} · ${item.game}`,
+            resScriptIconUrl(item.scriptType, item.script),
+            'script'
+          )
         )
-        if (row?.script) add(row.script, `${row.script}${t('settings.resolution.custom')}`)
+        if (row?.script) {
+          add(
+            row.script,
+            `${row.script}${t('settings.resolution.custom')}`,
+            resScriptIconUrl('', row.script),
+            'script'
+          )
+        }
         return result
       }
 
       const processOptions = row => {
         const result = []
         const seen = new Set()
-        const add = (value, label) => {
+        const add = (value, label, iconUrl, kind = 'process') => {
           const key = normalize(value)
           if (!key || seen.has(key)) return
           seen.add(key)
-          result.push({ value, label })
+          result.push({ value, label: resOptionLabel(label, iconUrl, kind), title: label })
         }
         catalog.running.forEach(process =>
-          add(process, `${process}${t('settings.resolution.running')}`)
+          add(
+            process,
+            `${process}${t('settings.resolution.running')}`,
+            resProcessIconUrl(process),
+            'process'
+          )
         )
         const preset = presetForRow(row)
-        ;(preset?.processes || []).forEach(process => add(process, process))
+        ;(preset?.processes || []).forEach(process =>
+          add(process, process, resProcessIconUrl(process, preset), 'process')
+        )
         catalog.presets.forEach(item => {
+          const gameUrl = resGameIconUrlFor(item.game)
+          const iconUrl = gameUrl || resScriptIconUrl(item.scriptType, item.script)
           ;(item.processes || []).forEach(process =>
-            add(process, `${process} · ${item.game}`)
+            add(process, `${process} · ${item.game}`, iconUrl, 'process')
           )
         })
         catalog.scripts.forEach(item => {
           if (item.process) {
-            add(item.process, `${item.process}${t('settings.resolution.fromScript')}`)
+            add(
+              item.process,
+              `${item.process}${t('settings.resolution.fromScript')}`,
+              resProcessIconUrl(item.process),
+              'process'
+            )
           }
         })
-        if (row?.process) add(row.process, `${row.process}${t('settings.resolution.custom')}`)
+        if (row?.process) {
+          add(
+            row.process,
+            `${row.process}${t('settings.resolution.custom')}`,
+            resProcessIconUrl(row.process),
+            'process'
+          )
+        }
         return result
       }
 
@@ -2713,8 +4374,207 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         { value: 'fullscreen', label: t('settings.resolution.mode.fullscreen') },
       ]
 
+      const addResolutionRule = () => {
+        behavior.resolution.rules.push({
+          _key: nextRuleKey(),
+          script: '',
+          process: '',
+          width: 1920,
+          height: 1080,
+          mode: 'window',
+        })
+      }
+
+      // ── 空状态组件：68px 品牌浅渐几何插画 + 标题 + 说明 + 明确下一步 ──
+      const emptyIllustrationShapes = kind => {
+        const line = {
+          stroke: '#52648a',
+          'stroke-width': 2.2,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        }
+        const softLine = {
+          stroke: '#93a2bd',
+          'stroke-width': 2,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        }
+        const fill = { fill: 'rgba(255, 255, 255, 0.62)' }
+        const badge = (cx, cy) => [
+          h('circle', { cx, cy, r: 7, fill: '#52648a' }),
+          h('path', {
+            d: `M${cx} ${cy - 3.5}v7M${cx - 3.5} ${cy}h7`,
+            stroke: '#ffffff',
+            'stroke-width': 2,
+            'stroke-linecap': 'round',
+          }),
+        ]
+        if (kind === 'rules') {
+          return [
+            h('rect', { x: 9, y: 14, width: 32, height: 22, rx: 5, ...fill, ...line }),
+            h('path', { d: 'M19 42h12M25 36v6', ...line }),
+            h('path', { d: 'M17 22h16M17 27h9', ...softLine }),
+            ...badge(40, 37),
+          ]
+        }
+        if (kind === 'materials') {
+          return [
+            h('path', { d: 'M10 22l18-8 18 8-18 8-18-8Z', ...fill, ...line }),
+            h('path', { d: 'M10 22v13l18 8V30', ...fill, ...line }),
+            h('path', { d: 'M46 22v13l-18 8', ...line }),
+            h('path', { d: 'M20 18l18 8', ...softLine }),
+            ...badge(42, 40),
+          ]
+        }
+        if (kind === 'sources') {
+          return [
+            h('path', {
+              d: 'M9 18a4 4 0 0 1 4-4h8l4 5h18a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4V18Z',
+              ...fill,
+              ...line,
+            }),
+            h('path', { d: 'M18 29h13M18 35h8', ...softLine }),
+            ...badge(40, 38),
+          ]
+        }
+        if (kind === 'account') {
+          return [
+            h('circle', { cx: 27, cy: 20, r: 8, ...fill, ...line }),
+            h('path', { d: 'M12 44c1.5-7.5 7.2-11 15-11s13.5 3.5 15 11', ...line }),
+            ...badge(41, 39),
+          ]
+        }
+        if (kind === 'filter') {
+          return [
+            h('path', {
+              d: 'M10 16h34L31 31v10l-8 4V31L10 16Z',
+              ...fill,
+              ...line,
+            }),
+            h('circle', { cx: 40, cy: 38, r: 6.5, fill: '#52648a' }),
+            h('path', {
+              d: 'M37.5 35.5l5 5M42.5 35.5l-5 5',
+              stroke: '#ffffff',
+              'stroke-width': 1.8,
+              'stroke-linecap': 'round',
+            }),
+          ]
+        }
+        // calendar / 默认：活动日历网格 + 待办圆点
+        return [
+          h('rect', { x: 10, y: 14, width: 36, height: 30, rx: 6, ...fill, ...line }),
+          h('path', { d: 'M10 23h36M20 10v8M36 10v8', ...line }),
+          h('circle', { cx: 19, cy: 31, r: 2.2, fill: '#52648a' }),
+          h('circle', { cx: 28, cy: 31, r: 2.2, fill: '#93a2bd' }),
+          h('circle', { cx: 37, cy: 31, r: 2.2, fill: '#93a2bd' }),
+          h('circle', { cx: 19, cy: 38, r: 2.2, fill: '#93a2bd' }),
+          ...badge(40, 39),
+        ]
+      }
+
+      const renderEmptyIllustration = kind =>
+        h(
+          'div',
+          {
+            class: ['bettermas-empty-illustration', `bettermas-empty-illustration--${kind}`],
+            'aria-hidden': 'true',
+          },
+          [
+            h(
+              'svg',
+              {
+                viewBox: '0 0 56 56',
+                fill: 'none',
+                focusable: 'false',
+                'aria-hidden': 'true',
+              },
+              emptyIllustrationShapes(kind)
+            ),
+          ]
+        )
+
+      const renderEmptyState = options => {
+        const {
+          kind = 'calendar',
+          title = '',
+          description = '',
+          actionLabel = '',
+          actionIcon = null,
+          actionLoading = false,
+          actionDisabled = false,
+          onAction = null,
+          secondaryLabel = '',
+          secondaryIcon = null,
+          secondaryDisabled = false,
+          onSecondary = null,
+          compact = false,
+          className = '',
+        } = options || {}
+        const primaryAction =
+          actionLabel && typeof onAction === 'function'
+            ? h(
+                antd.Button,
+                {
+                  type: 'primary',
+                  class: 'bettermas-empty-action',
+                  icon: actionIcon,
+                  loading: actionLoading,
+                  disabled: actionDisabled,
+                  onClick: onAction,
+                },
+                { default: () => actionLabel }
+              )
+            : null
+        const secondaryAction =
+          secondaryLabel && typeof onSecondary === 'function'
+            ? h(
+                antd.Button,
+                {
+                  type: 'text',
+                  class: 'bettermas-empty-secondary',
+                  icon: secondaryIcon,
+                  disabled: secondaryDisabled,
+                  onClick: onSecondary,
+                },
+                { default: () => secondaryLabel }
+              )
+            : null
+        return h(
+          'div',
+          {
+            class: [
+              'bettermas-empty-state',
+              compact ? 'bettermas-empty-state--compact' : '',
+              className,
+            ]
+              .filter(Boolean)
+              .join(' '),
+          },
+          [
+            renderEmptyIllustration(kind),
+            h('div', { class: 'bettermas-empty-title' }, title),
+            description ? h('p', { class: 'bettermas-empty-desc' }, description) : null,
+            primaryAction || secondaryAction
+              ? h(
+                  'div',
+                  { class: 'bettermas-empty-actions' },
+                  [primaryAction, secondaryAction].filter(Boolean)
+                )
+              : null,
+          ]
+        )
+      }
+
       const renderResolutionBody = () => {
-        const rows = behavior.resolution.rules.map((row, index) =>
+        const pendingResolution =
+          undoSnackbar.visible && undoSnackbar.kind === 'resolution' ? pendingUndoEntry : null
+        let hiddenRuleIndex = -1
+        if (pendingResolution) hiddenRuleIndex = findResolutionRuleIndex(pendingResolution)
+        const visibleRules =
+          hiddenRuleIndex >= 0
+            ? behavior.resolution.rules.filter((_, index) => index !== hiddenRuleIndex)
+            : behavior.resolution.rules.slice()
+        const rows = visibleRules.map((row, index) =>
           h('div', { class: 'bettermas-rule-item', key: row._key ?? `rule-${index}` }, [
             h('div', { class: 'bettermas-rule-row' }, [
             h(antd.Select, {
@@ -2724,6 +4584,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               placeholder: t('settings.resolution.scriptPlaceholder'),
               showSearch: false,
               spellcheck: false,
+              getPopupContainer: resolvePopupContainer,
               onChange: value => {
                 row.script = value || ''
                 if (value) applyScriptPreset(row, value)
@@ -2736,6 +4597,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               placeholder: t('settings.resolution.processPlaceholder'),
               showSearch: false,
               spellcheck: false,
+              getPopupContainer: resolvePopupContainer,
               onChange: value => {
                 row.process = value || ''
                 if (value) applyProcessPreset(row)
@@ -2745,6 +4607,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               value: `${row.width}x${row.height}`,
               class: 'bettermas-rule-resolution',
               options: resolutionOptions(row),
+              getPopupContainer: resolvePopupContainer,
               onChange: value => {
                 const [width, height] = String(value).split('x').map(Number)
                 row.width = width || 0
@@ -2755,41 +4618,37 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               value: row.mode,
               class: 'bettermas-rule-mode',
               options: modeOptions(),
+              getPopupContainer: resolvePopupContainer,
               onChange: value => {
                 row.mode = value
               },
             }),
-            h(
-              antd.Popconfirm,
-              {
-                title: t('settings.resolution.deleteConfirm'),
-                okText: t('settings.resolution.deleteOk'),
-                cancelText: t('settings.resolution.deleteCancel'),
-                okType: 'danger',
-                placement: 'topRight',
-                onConfirm: () => {
-                  behavior.resolution.rules.splice(index, 1)
-                },
-              },
-              {
-                default: () =>
-                  h(antd.Button, {
-                    type: 'text',
-                    danger: true,
-                    class: 'bettermas-rule-remove',
-                    icon: h(icons.DeleteOutlined),
-                    title: t('settings.resolution.remove'),
-                    'aria-label': t('settings.resolution.remove'),
-                  }),
-              }
-            ),
+            h(antd.Button, {
+              type: 'text',
+              danger: true,
+              class: 'bettermas-rule-remove',
+              icon: h(icons.DeleteOutlined),
+              title: t('settings.resolution.remove'),
+              'aria-label': t('settings.resolution.remove'),
+              onClick: () => requestDeleteResolutionRule(row),
+            }),
           ])
         ])
         )
 
-        const empty = behavior.resolution.rules.length
+        const empty = visibleRules.length
           ? null
-          : h('div', { class: 'bettermas-rule-empty' }, t('settings.resolution.empty'))
+          : renderEmptyState({
+              kind: 'rules',
+              title: t('settings.emptyState.resolutionTitle'),
+              description: t('settings.emptyState.resolutionDesc'),
+              actionLabel: t('settings.emptyState.resolutionAction'),
+              actionIcon: h(icons.PlusOutlined),
+              onAction: addResolutionRule,
+              secondaryLabel: t('settings.resolution.importConfigured'),
+              secondaryIcon: h(icons.ReloadOutlined),
+              onSecondary: importConfiguredScripts,
+            })
 
         const ruleErrors = Array.isArray(runtime.value?.config?.ruleErrors)
           ? runtime.value.config.ruleErrors.map(item => String(item || '')).filter(Boolean)
@@ -2829,7 +4688,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 default: () => [
                   h(icons.UnorderedListOutlined, { class: 'bettermas-account-tag-icon' }),
                   h('span', {}, t('settings.behavior.rulesCount', {
-                    count: behavior.resolution.rules.length,
+                    count: visibleRules.length,
                   })),
                 ],
               }
@@ -2860,8 +4719,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             'settings.resolution.restore',
             'settings.resolution.restoreDesc',
             behavior.resolution.restore,
-            value => {
+            optimisticBehaviorHandler('resolution', 'restore', value => {
               behavior.resolution.restore = value
+            }),
+            behaviorSwitchBusy('resolution'),
+            {
+              pending: behaviorSwitchPending('resolution', 'restore'),
+              error: behaviorSwitchError('resolution', 'restore'),
             }
           ),
         ])
@@ -2870,20 +4734,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           statusBanner,
           settingsPanel,
           h('div', { class: 'bettermas-form-panel bettermas-rule-panel' }, [
-            h('div', { class: 'bettermas-rule-head' }, [
-              h('span', {}, t('settings.resolution.script')),
-              h('span', {}, t('settings.resolution.process')),
-              h(
-                'span',
-                { class: 'bettermas-rule-head-cell' },
-                [
-                  h('span', {}, t('settings.resolution.size')),
-                  inlineHelp('settings.resolution.size', 'settings.resolution.recommendedHint'),
-                ]
-              ),
-              h('span', {}, t('settings.resolution.modeLabel')),
-              h('span', {}),
-            ]),
+            visibleRules.length
+              ? h('div', { class: 'bettermas-rule-head' }, [
+                  h('span', {}, t('settings.resolution.script')),
+                  h('span', {}, t('settings.resolution.process')),
+                  h(
+                    'span',
+                    { class: 'bettermas-rule-head-cell' },
+                    [
+                      h('span', {}, t('settings.resolution.size')),
+                      inlineHelp('settings.resolution.size', 'settings.resolution.recommendedHint'),
+                    ]
+                  ),
+                  h('span', {}, t('settings.resolution.modeLabel')),
+                  h('span', {}),
+                ])
+              : null,
             h(
               TransitionGroup,
               {
@@ -2900,38 +4766,31 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               { default: () => rows }
             ),
             empty,
-            h('div', { class: 'bettermas-rule-toolbar' }, [
-              h(
-                antd.Button,
-                {
-                  type: 'dashed',
-                  size: 'small',
-                  class: 'bettermas-rule-add',
-                  icon: h(icons.PlusOutlined),
-                  onClick: () => {
-                    behavior.resolution.rules.push({
-                      _key: nextRuleKey(),
-                      script: '',
-                      process: '',
-                      width: 1920,
-                      height: 1080,
-                      mode: 'window',
-                    })
-                  },
-                },
-                { default: () => t('settings.resolution.add') }
-              ),
-              h(
-                antd.Button,
-                {
-                  type: 'default',
-                  size: 'small',
-                  icon: h(icons.ReloadOutlined),
-                  onClick: importConfiguredScripts,
-                },
-                { default: () => t('settings.resolution.importConfigured') }
-              ),
-            ]),
+            visibleRules.length
+              ? h('div', { class: 'bettermas-rule-toolbar' }, [
+                  h(
+                    antd.Button,
+                    {
+                      type: 'dashed',
+                      size: 'small',
+                      class: 'bettermas-rule-add',
+                      icon: h(icons.PlusOutlined),
+                      onClick: addResolutionRule,
+                    },
+                    { default: () => t('settings.resolution.add') }
+                  ),
+                  h(
+                    antd.Button,
+                    {
+                      type: 'default',
+                      size: 'small',
+                      icon: h(icons.ReloadOutlined),
+                      onClick: importConfiguredScripts,
+                    },
+                    { default: () => t('settings.resolution.importConfigured') }
+                  ),
+                ])
+              : null,
             ruleErrorAlert,
           ]),
           runtimeNote(),
@@ -2989,16 +4848,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             'settings.ime.lock',
             'settings.ime.lockDesc',
             behavior.ime.lock,
-            value => {
+            optimisticBehaviorHandler('ime', 'lock', value => {
               behavior.ime.lock = value
+            }),
+            behaviorSwitchBusy('ime'),
+            {
+              pending: behaviorSwitchPending('ime', 'lock'),
+              error: behaviorSwitchError('ime', 'lock'),
             }
           ),
           switchRow(
             'settings.ime.restore',
             'settings.ime.restoreDesc',
             behavior.ime.restore,
-            value => {
+            optimisticBehaviorHandler('ime', 'restore', value => {
               behavior.ime.restore = value
+            }),
+            behaviorSwitchBusy('ime'),
+            {
+              pending: behaviorSwitchPending('ime', 'restore'),
+              error: behaviorSwitchError('ime', 'restore'),
             }
           ),
         ]),
@@ -3019,7 +4888,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       ]
 
       const renderLogSummaryBody = () => {
-        const data = logSummary.data || {}
+        // 软删除（待撤销）或真实清空请求进行中：先隐藏材料汇总，撤销后原位恢复。
+        const hideLogData = logSummary.softDeleted || logSummary.clearing
+        const data = hideLogData ? {} : logSummary.data || {}
         const materials = Array.isArray(data.materials) ? data.materials : []
         const rawMaterialGroups = Array.isArray(data.materialGroups) ? data.materialGroups : []
         const sources = Array.isArray(data.sources) ? data.sources : []
@@ -3148,34 +5019,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           [
             h('div', { class: 'bettermas-form-footer-left' }, [
               h(
-                antd.Popconfirm,
+                antd.Button,
                 {
-                  title: t('settings.log.clearConfirmTitle'),
-                  description: t('settings.log.clearConfirmDesc'),
-                  okText: t('settings.log.clearOk'),
-                  cancelText: t('settings.log.clearCancel'),
-                  okType: 'danger',
-                  placement: 'topLeft',
+                  type: 'text',
+                  size: 'small',
+                  danger: true,
+                  class: 'bettermas-log-clear',
+                  icon: h(icons.DeleteOutlined),
+                  loading: logSummary.clearing,
                   disabled: logSummary.clearing || !canClear,
-                  onConfirm: () => {
-                    void clearLogSummary()
-                  },
+                  onClick: () => requestClearLogSummary(),
                 },
-                {
-                  default: () =>
-                    h(
-                      antd.Button,
-                      {
-                        type: 'text',
-                        size: 'small',
-                        danger: true,
-                        class: 'bettermas-log-clear',
-                        icon: h(icons.DeleteOutlined),
-                        disabled: logSummary.clearing || !canClear,
-                      },
-                      { default: () => t('settings.log.clear') }
-                    ),
-                }
+                { default: () => t('settings.log.clear') }
               ),
             ]),
             h('div', { class: 'bettermas-status-actions' }, [
@@ -3184,6 +5039,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 {
                   type: 'default',
                   loading: logSummary.scanning,
+                  disabled: logSummary.clearing || logSummary.softDeleted,
                   icon: h(icons.ReloadOutlined),
                   onClick: () => {
                     void scanLogSummary()
@@ -3200,7 +5056,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   type: 'default',
                   loading: logSummary.notifying,
                   icon: h(icons.SendOutlined),
-                  disabled: logSummary.scanning,
+                  disabled: logSummary.scanning || logSummary.clearing || logSummary.softDeleted,
                   onClick: () => {
                     void notifyLogSummary()
                   },
@@ -3214,6 +5070,30 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]
         )
 
+        const bothLogEmpty = !materialGroups.length && !sources.length
+        const logScanDisabled = logSummary.clearing || logSummary.softDeleted
+        const materialsEmptyState = renderEmptyState({
+          kind: 'materials',
+          className: 'bettermas-log-empty-state',
+          title: t(
+            bothLogEmpty
+              ? 'settings.emptyState.logAllEmptyTitle'
+              : 'settings.emptyState.logMaterialsTitle'
+          ),
+          description: t(
+            bothLogEmpty
+              ? 'settings.emptyState.logAllEmptyDesc'
+              : 'settings.emptyState.logMaterialsDesc',
+            { days: behavior.log.days }
+          ),
+          actionLabel: t('settings.log.scan'),
+          actionIcon: h(icons.ReloadOutlined),
+          actionLoading: logSummary.scanning,
+          actionDisabled: logScanDisabled,
+          onAction: () => {
+            void scanLogSummary()
+          },
+        })
         const materialsPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
           h('div', { class: 'bettermas-log-section-title' }, [
             h(icons.ContainerOutlined, { class: 'bettermas-log-section-icon' }),
@@ -3251,66 +5131,92 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   )
                 )
               )
-            : h('div', { class: 'bettermas-log-empty' }, t('settings.log.materialsEmpty')),
-          materialActions,
+            : materialsEmptyState,
+          materialGroups.length ? materialActions : null,
         ])
 
-        const sourcesPanel = h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
-          h('div', { class: 'bettermas-log-section-title' }, [
-            h(icons.FolderOpenOutlined, { class: 'bettermas-log-section-icon' }),
-            h('span', {}, t('settings.log.sources')),
-          ]),
-          sources.length
-            ? h(
-                'div',
-                { class: 'bettermas-log-sources' },
-                sources.map((source, index) =>
-                  h(
-                    'div',
-                    {
-                      class: 'bettermas-log-source',
-                      key: `${source.name || 'source'}-${index}`,
-                      title: Array.isArray(source.dirs) ? source.dirs.join('\n') : '',
-                    },
-                    [
-                      h('div', { class: 'bettermas-log-source-head' }, [
-                        h('span', { class: 'bettermas-log-source-name' }, source.name || ''),
+        const sourcesPanel =
+          bothLogEmpty
+            ? null
+            : h('div', { class: 'bettermas-form-panel bettermas-log-panel' }, [
+                h('div', { class: 'bettermas-log-section-title' }, [
+                  h(icons.FolderOpenOutlined, { class: 'bettermas-log-section-icon' }),
+                  h('span', {}, t('settings.log.sources')),
+                ]),
+                sources.length
+                  ? h(
+                      'div',
+                      { class: 'bettermas-log-sources' },
+                      sources.map((source, index) =>
                         h(
-                          'span',
-                          { class: 'bettermas-log-source-kind' },
-                          source.configured
-                            ? t('settings.log.sourceConfigured')
-                            : t('settings.log.sourceAuto')
-                        ),
-                      ]),
-                      h('div', { class: 'bettermas-log-source-meta' }, source.found
-                        ? t('settings.log.sourceFiles', {
-                            files: Number(source.files) || 0,
-                            entries: Number(source.entries) || 0,
-                          })
-                        : t('settings.log.sourceNoFiles')),
-                    ]
-                  )
-                )
-              )
-            : h('div', { class: 'bettermas-log-empty' }, t('settings.log.scanNone')),
-        ])
+                          'div',
+                          {
+                            class: 'bettermas-log-source',
+                            key: `${source.name || 'source'}-${index}`,
+                            title: Array.isArray(source.dirs) ? source.dirs.join('\n') : '',
+                          },
+                          [
+                            h('div', { class: 'bettermas-log-source-head' }, [
+                              h('span', { class: 'bettermas-log-source-name' }, source.name || ''),
+                              h(
+                                'span',
+                                { class: 'bettermas-log-source-kind' },
+                                source.configured
+                                  ? t('settings.log.sourceConfigured')
+                                  : t('settings.log.sourceAuto')
+                              ),
+                            ]),
+                            h('div', { class: 'bettermas-log-source-meta' }, source.found
+                              ? t('settings.log.sourceFiles', {
+                                  files: Number(source.files) || 0,
+                                  entries: Number(source.entries) || 0,
+                                })
+                              : t('settings.log.sourceNoFiles')),
+                          ]
+                        )
+                      )
+                    )
+                  : renderEmptyState({
+                      kind: 'sources',
+                      compact: true,
+                      className: 'bettermas-log-empty-state',
+                      title: t('settings.emptyState.logSourcesTitle'),
+                      description: t('settings.emptyState.logSourcesDesc'),
+                      actionLabel: t('settings.emptyState.logRescan'),
+                      actionIcon: h(icons.ReloadOutlined),
+                      actionLoading: logSummary.scanning,
+                      actionDisabled: logScanDisabled,
+                      onAction: () => {
+                        void scanLogSummary()
+                      },
+                    }),
+              ])
 
         const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
           switchRow(
             'settings.log.auto',
             'settings.log.autoDesc',
             behavior.log.autoAfterTask,
-            value => {
+            optimisticBehaviorHandler('log', 'autoAfterTask', value => {
               behavior.log.autoAfterTask = value
+            }),
+            behaviorSwitchBusy('log'),
+            {
+              pending: behaviorSwitchPending('log', 'autoAfterTask'),
+              error: behaviorSwitchError('log', 'autoAfterTask'),
             }
           ),
           switchRow(
             'settings.log.attach',
             'settings.log.attachDesc',
             behavior.log.attachToNotification,
-            value => {
+            optimisticBehaviorHandler('log', 'attachToNotification', value => {
               behavior.log.attachToNotification = value
+            }),
+            behaviorSwitchBusy('log'),
+            {
+              pending: behaviorSwitchPending('log', 'attachToNotification'),
+              error: behaviorSwitchError('log', 'attachToNotification'),
             }
           ),
           h('div', { class: 'bettermas-switch-row' }, [
@@ -3327,6 +5233,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 value: days,
                 label: t('settings.log.daysValue', { days }),
               })),
+              getPopupContainer: resolvePopupContainer,
               onChange: value => {
                 behavior.log.days = Number(value) || 7
               },
@@ -3357,11 +5264,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 showIcon: true,
                 class: 'bettermas-settings-alert',
                 message: activity.error,
-                action: h(
-                  antd.Button,
-                  { size: 'small', onClick: () => void loadActivity() },
-                  { default: () => t('settings.retry') }
-                ),
+              }, {
+                action: () =>
+                  h(
+                    antd.Button,
+                    { size: 'small', onClick: () => void loadActivity() },
+                    { default: () => t('settings.retry') }
+                  ),
               }),
             ]
           }
@@ -3597,7 +5506,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             type: 'default',
             class: 'bettermas-activity-game-picker-toggle',
             disabled: activity.loading || activity.syncing || !activity.gameOptions.length,
-            icon: h(gamesExpanded ? icons.UpOutlined : icons.DownOutlined),
+            'aria-expanded': gamesExpanded,
+            icon: h(icons.DownOutlined, {
+              class: [
+                'bettermas-picker-toggle-icon',
+                gamesExpanded ? 'is-open' : '',
+              ]
+                .filter(Boolean)
+                .join(' '),
+            }),
             onClick: () => {
               activityView.gamesExpanded = !gamesExpanded
             },
@@ -3707,19 +5624,27 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             'settings.activity.autoSync',
             'settings.activity.autoSyncDesc',
             activity.autoSync,
-            value => {
+            optimisticBehaviorHandler('activity', 'autoSync', value => {
               activity.autoSync = value
-            },
-            behaviorSaving.activity || activity.syncing
+            }),
+            behaviorSwitchBusy('activity', activity.syncing),
+            {
+              pending: behaviorSwitchPending('activity', 'autoSync'),
+              error: behaviorSwitchError('activity', 'autoSync'),
+            }
           ),
           switchRow(
             'settings.activity.attach',
             'settings.activity.attachDesc',
             activity.attachToNotification,
-            value => {
+            optimisticBehaviorHandler('activity', 'attachToNotification', value => {
               activity.attachToNotification = value
-            },
-            behaviorSaving.activity || activity.syncing || !activity.enabled
+            }),
+            behaviorSwitchBusy('activity', activity.syncing || !activity.enabled),
+            {
+              pending: behaviorSwitchPending('activity', 'attachToNotification'),
+              error: behaviorSwitchError('activity', 'attachToNotification'),
+            }
           ),
           h('div', { class: 'bettermas-activity-setting-row bettermas-activity-setting-row--games' }, [
             h('div', { class: 'bettermas-activity-games-header' }, [
@@ -3874,6 +5799,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               : 'http://127.0.0.1:36163'
           return `${origin}/api/plugin/${encodeURIComponent(mount.pluginName)}`
         }
+        const calRemoteCoverUrl = row => {
+          const text = String(row?.cover || '').trim()
+          return /^https?:\/\//i.test(text) ? text : ''
+        }
+        const calGenericCoverUrl = () => pluginStaticAssetUrl('activity/generic-fallback.jpg')
         const calCoverUrl = row => {
           const file = String(row?.coverCache || '').trim()
           if (file && /^[0-9a-f]{24}\.(?:jpg|png|webp|gif)$/i.test(file)) {
@@ -3882,8 +5812,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               return `${base}/activity_calendar/cover?file=${encodeURIComponent(file)}`
             }
           }
-          const text = String(row?.cover || '').trim()
-          return /^https?:\/\//i.test(text) ? text : ''
+          return calRemoteCoverUrl(row) || calGenericCoverUrl()
         }
         const calArtPos = row => {
           if (!row?.coverFallback) return '50% 36%'
@@ -4029,8 +5958,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ? t('settings.activity.eventStart')
             : t('settings.activity.eventEnd')
 
-        const nodesRibbon = h('div', { class: 'bettermas-cal-nodes' }, [
-          h('div', { class: 'bettermas-cal-nodes-head' }, [
+        const nodesRibbon = filteredRows.length && visibleRows.length
+          ? h('div', { class: 'bettermas-cal-nodes' }, [
+              h('div', { class: 'bettermas-cal-nodes-head' }, [
             h(
               'span',
               { class: 'bettermas-cal-nodes-title' },
@@ -4095,12 +6025,33 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   )
                 })
               )
-            : h(
-                'div',
-                { class: 'bettermas-cal-nodes-empty' },
-                t('settings.activity.calendarTimelineEmpty')
-              ),
-        ])
+            : renderEmptyState({
+                kind: 'calendar',
+                compact: true,
+                className: 'bettermas-cal-nodes-empty',
+                title: t('settings.emptyState.activityTimelineTitle'),
+                description: t('settings.emptyState.activityTimelineDesc'),
+                actionLabel: activity.games.length
+                  ? t('settings.activity.syncNow')
+                  : t('settings.activity.gamesChoose'),
+                actionIcon: activity.games.length ? h(icons.ReloadOutlined) : null,
+                actionLoading: Boolean(activity.games.length && activity.syncing),
+                actionDisabled: Boolean(activity.games.length && activity.notifying),
+                onAction: () => {
+                  if (activity.games.length) void syncActivity(false, true)
+                  else activityView.gamesExpanded = true
+                },
+                secondaryLabel:
+                  filterGame !== 'all' ? t('settings.emptyState.clearFilters') : '',
+                onSecondary:
+                  filterGame !== 'all'
+                    ? () => {
+                        activityView.game = 'all'
+                      }
+                    : null,
+              }),
+            ])
+          : null
 
         let calendarCanvas = null
         let rangeTitle = t('settings.activity.monthLabel', {
@@ -4314,9 +6265,26 @@ if (visibleRows.length) {
                   },
                   onError: event => {
                     const image = event.target
+                    if (!image) return
+                    const remote = calRemoteCoverUrl(row)
+                    const generic = calGenericCoverUrl()
+                    const current = String(image.getAttribute('src') || '')
+                    const stage = image.dataset.coverFallback || 'primary'
+                    if (stage === 'primary' && remote && current !== remote) {
+                      image.dataset.coverFallback = 'remote'
+                      image.style.display = ''
+                      image.src = remote
+                      return
+                    }
+                    if (generic && current !== generic) {
+                      image.dataset.coverFallback = 'generic'
+                      image.style.display = ''
+                      image.src = generic
+                      return
+                    }
                     const bar = image?.closest?.('.bettermas-cal-bar')
                     if (bar) bar.classList.remove('bettermas-cal-bar--art')
-                    if (image) image.style.display = 'none'
+                    image.style.display = 'none'
                   },
                 })
               )
@@ -4365,12 +6333,30 @@ if (visibleRows.length) {
             renderCalendarFooter(),
           ])
         } else if (filteredRows.length) {
+          const weekFiltered = filterGame !== 'all'
           calendarCanvas = h('div', { class: 'bettermas-activity-calendar-scroll' }, [
-            h(
-              'div',
-              { class: 'bettermas-cal-empty' },
-              t('settings.activity.calendarWeekEmpty')
-            ),
+            renderEmptyState({
+              kind: weekFiltered ? 'filter' : 'calendar',
+              compact: true,
+              className: 'bettermas-activity-week-empty',
+              title: t(
+                weekFiltered
+                  ? 'settings.emptyState.activityWeekFilteredTitle'
+                  : 'settings.emptyState.activityWeekEmptyTitle'
+              ),
+              description: t('settings.emptyState.activityWeekEmptyDesc'),
+              actionLabel: t('settings.emptyState.activityExpandAll'),
+              actionIcon: h(icons.DownOutlined),
+              onAction: () => {
+                activityView.expanded = true
+              },
+              secondaryLabel: weekFiltered ? t('settings.emptyState.clearFilters') : '',
+              onSecondary: weekFiltered
+                ? () => {
+                    activityView.game = 'all'
+                  }
+                : null,
+            }),
             renderCalendarFooter(),
           ])
         }
@@ -4378,7 +6364,8 @@ if (visibleRows.length) {
         const laterActivityCount = expandedCalendar
           ? 0
           : Math.max(0, filteredRows.length - visibleRows.length)
-        const showExpandToggle = expandedCalendar || hasMoreBeyondWeek
+        const showExpandToggle =
+          (expandedCalendar || hasMoreBeyondWeek) && visibleRows.length > 0
         const expandButton = showExpandToggle
           ? h(
               antd.Button,
@@ -4387,23 +6374,21 @@ if (visibleRows.length) {
                 size: 'small',
                 class: 'bettermas-cal-expand-btn',
                 'aria-expanded': expandedCalendar,
-                onClick: () => {
-                  activityView.expanded = !activityView.expanded
-                },
-              },
-              {
                 icon: h(icons.DownOutlined, {
                   class: [
                     'bettermas-cal-expand-icon',
                     expandedCalendar ? 'bettermas-cal-expand-icon--up' : null,
                   ],
                 }),
+                onClick: () => {
+                  activityView.expanded = !activityView.expanded
+                },
+              },
+              {
                 default: () =>
                   expandedCalendar
                     ? t('settings.activity.calendarCollapse')
-                    : t('settings.activity.calendarExpandAll', {
-                        total: filteredAllRows.length,
-                      }),
+                    : t('settings.activity.calendarExpandAll'),
               }
             )
           : null
@@ -4505,17 +6490,52 @@ if (visibleRows.length) {
             )
           : null
 
-        const metaOngoing = filteredRows.filter(item => item.row.status === 'ongoing').length
-        const metaEnding = filteredRows.filter(item => item.row.status === 'ending').length
-        const metaUpcoming = filteredRows.filter(item => item.row.status === 'upcoming').length
-
         const showCards = activityView.showCards !== false
+        const activityEmptyState = allRows.length
+          ? renderEmptyState({
+              kind: 'calendar',
+              className: 'bettermas-activity-empty',
+              title: t('settings.emptyState.activityNoFutureTitle'),
+              description: t('settings.emptyState.activityNoFutureDesc'),
+              actionLabel: t('settings.emptyState.activityExpandAll'),
+              actionIcon: h(icons.DownOutlined),
+              onAction: () => {
+                activityView.expanded = true
+              },
+              secondaryLabel:
+                filterGame !== 'all' ? t('settings.emptyState.clearFilters') : '',
+              onSecondary:
+                filterGame !== 'all'
+                  ? () => {
+                      activityView.game = 'all'
+                    }
+                  : null,
+            })
+          : renderEmptyState({
+              kind: 'calendar',
+              className: 'bettermas-activity-empty',
+              title: t('settings.emptyState.activityNoDataTitle'),
+              description: t(
+                activity.games.length
+                  ? 'settings.emptyState.activityNoDataDesc'
+                  : 'settings.emptyState.activityNoDataDescNoGames'
+              ),
+              actionLabel: activity.games.length
+                ? t('settings.activity.syncNow')
+                : t('settings.activity.gamesChoose'),
+              actionIcon: activity.games.length ? h(icons.ReloadOutlined) : null,
+              actionLoading: Boolean(activity.games.length && activity.syncing),
+              actionDisabled: Boolean(activity.games.length && activity.notifying),
+              onAction: () => {
+                if (activity.games.length) void syncActivity(false, true)
+                else activityView.gamesExpanded = true
+              },
+            })
         const calendarBody = h('div', { class: 'bettermas-activity-overview-body' }, [
           toolbar,
           gameTabsRow,
           nodesRibbon,
-          calendarCanvas ||
-            h('div', { class: 'bettermas-log-empty' }, t('settings.activity.ledgerEmpty')),
+          calendarCanvas || activityEmptyState,
         ])
         const calendarPanel = h(
           'div',
@@ -4536,16 +6556,6 @@ if (visibleRows.length) {
                 h('span', {}, t('settings.activity.ledgerTitle')),
               ]),
               h('div', { class: 'bettermas-activity-section-tools' }, [
-                h(
-                  'span',
-                  { class: 'bettermas-activity-section-meta' },
-                  t('settings.activity.ledgerMeta', {
-                    total: filteredRows.length,
-                    ongoing: metaOngoing,
-                    ending: metaEnding,
-                    upcoming: metaUpcoming,
-                  })
-                ),
                 h('div', { class: 'bettermas-activity-section-switch' }, [
                   h(
                     'span',
@@ -4591,6 +6601,7 @@ if (visibleRows.length) {
         const summary = data.summary && typeof data.summary === 'object' ? data.summary : {}
         const targets = Array.isArray(data.targets) ? data.targets : []
         const accounts = Array.isArray(data.accounts) ? data.accounts : []
+        const visibleAccounts = accounts.filter(account => !isSignflowAccountPendingDelete(account))
         const providers = Array.isArray(data.providers) ? data.providers : []
         const providerLabels =
           data.providerLabels && typeof data.providerLabels === 'object' ? data.providerLabels : {}
@@ -4693,30 +6704,42 @@ if (visibleRows.length) {
             'settings.signflow.autoOnStartup',
             'settings.signflow.autoOnStartupDesc',
             Boolean(signflow.autoOnStartup),
-            value => {
+            optimisticBehaviorHandler('signflow', 'autoOnStartup', value => {
               signflow.autoOnStartup = value
               if (value) signflow.autoOnScriptRun = false
-            },
-            behaviorSaving.signflow
+            }),
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'autoOnStartup'),
+              error: behaviorSwitchError('signflow', 'autoOnStartup'),
+            }
           ),
           switchRow(
             'settings.signflow.autoOnScriptRun',
             'settings.signflow.autoOnScriptRunDesc',
             Boolean(signflow.autoOnScriptRun),
-            value => {
+            optimisticBehaviorHandler('signflow', 'autoOnScriptRun', value => {
               signflow.autoOnScriptRun = value
               if (value) signflow.autoOnStartup = false
-            },
-            behaviorSaving.signflow
+            }),
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'autoOnScriptRun'),
+              error: behaviorSwitchError('signflow', 'autoOnScriptRun'),
+            }
           ),
           switchRow(
             'settings.signflow.notify',
             'settings.signflow.notifyDesc',
             Boolean(signflow.notify),
-            value => {
+            optimisticBehaviorHandler('signflow', 'notify', value => {
               signflow.notify = value
-            },
-            behaviorSaving.signflow
+            }),
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'notify'),
+              error: behaviorSwitchError('signflow', 'notify'),
+            }
           ),
           switchRow(
             'settings.signflow.miyousheCoin',
@@ -4725,7 +6748,11 @@ if (visibleRows.length) {
             value => {
               handleSignflowCoinToggle(Boolean(value))
             },
-            behaviorSaving.signflow
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'miyousheCoin'),
+              error: behaviorSwitchError('signflow', 'miyousheCoin'),
+            }
           ),
         ])
 
@@ -4753,6 +6780,17 @@ if (visibleRows.length) {
           ? t('settings.signflow.providersValue', { names: providers.map(providerLabel).join(' · ') })
           : t('settings.signflow.providersNone')
 
+        const refreshSignflowButton = h(
+          antd.Button,
+          {
+            size: 'small',
+            icon: h(icons.ReloadOutlined),
+            loading: signflow.loading,
+            disabled: Boolean(signflow.accepting),
+            onClick: () => void refreshSignflow(),
+          },
+          { default: () => t('settings.signflow.refresh') }
+        )
         const actionButtons = h('div', { class: 'bettermas-sf-actions' }, [
           h(
             antd.Button,
@@ -4769,7 +6807,9 @@ if (visibleRows.length) {
           h(
             antd.Popconfirm,
             {
+              overlayClassName: 'bettermas-popconfirm',
               title: t('settings.signflow.forceRunConfirm'),
+              description: t('settings.signflow.forceRunConfirmDesc'),
               okText: t('settings.signflow.forceRunOk'),
               cancelText: t('settings.signflow.forceRunCancel'),
               okType: 'danger',
@@ -4791,17 +6831,7 @@ if (visibleRows.length) {
                 ),
             }
           ),
-          h(
-            antd.Button,
-            {
-              size: 'small',
-              icon: h(icons.ReloadOutlined),
-              loading: signflow.loading,
-              disabled: Boolean(signflow.accepting),
-              onClick: () => void refreshSignflow(),
-            },
-            { default: () => t('settings.signflow.refresh') }
-          ),
+          refreshSignflowButton,
         ])
 
 
@@ -4844,6 +6874,7 @@ if (visibleRows.length) {
         const renderAccount = account => {
           const uid = String(account.uid || '')
           const accountBusy = signflow.accepting === `account:${uid}`
+          const accountUi = accountOptimisticOf(uid)
           const displayName = String(account.name || uid)
           const switches =
             account.gameSwitches && typeof account.gameSwitches === 'object'
@@ -4905,12 +6936,15 @@ if (visibleRows.length) {
                     ),
                   ])
                 : null,
+              optimismErrorNode(accountUi.error, 'bettermas-sf-account-error'),
             ]),
-            h('div', { class: 'bettermas-sf-account-actions' }, [
+            h('div', { class: ['bettermas-sf-account-actions', { 'is-optimistic-pending': accountUi.pending }] }, [
+              optimisticSpinnerSlot(accountUi.pending),
               h(antd.Switch, {
                 size: 'small',
                 checked: account.enabled !== false,
-                disabled: busy,
+                disabled: busy || accountUi.pending,
+                'aria-busy': accountUi.pending ? 'true' : undefined,
                 'aria-label': `${t('settings.signflow.enabled')}: ${displayName}`,
                 onChange: value => void toggleSignflowAccount(account, value),
               }),
@@ -4923,43 +6957,17 @@ if (visibleRows.length) {
                 },
                 { default: () => t('settings.signflow.edit') }
               ),
-              h(
-                antd.Popconfirm,
-                {
-                  title: t('settings.signflow.deleteConfirm'),
-                  okText: t('settings.signflow.deleteOk'),
-                  cancelText: t('settings.signflow.deleteCancel'),
-                  okType: 'danger',
-                  placement: 'topRight',
-                  onConfirm: () => void deleteSignflowAccount(account),
-                },
-                {
-                  default: () =>
-                    h(
-                      antd.Button,
-                      {
-                        size: 'small',
-                        danger: true,
-                        loading: accountBusy,
-                        disabled: busy,
-                      },
-                      { default: () => t('settings.signflow.delete') }
-                    ),
-                }
-              ),
+              h(antd.Button, {
+                size: 'small',
+                danger: true,
+                disabled: busy,
+                onClick: () => requestDeleteSignflowAccount(account),
+              }, { default: () => t('settings.signflow.delete') }),
             ]),
           ])
         }
 
         const editor = signflow.editor
-        const editorInput = (value, placeholder, onUpdate) =>
-          h(antd.Input, {
-            value,
-            placeholder,
-            disabled: signflow.editorSaving,
-            spellcheck: false,
-            'onUpdate:value': onUpdate,
-          })
         const editorTitle = editor
           ? h('span', { class: 'bettermas-sf-editor-title' }, [
               editor.mode === 'edit'
@@ -4973,18 +6981,19 @@ if (visibleRows.length) {
             open: Boolean(editor),
             title: editorTitle,
             footer: null,
-            width: 600,
+            width: 560,
             centered: true,
             destroyOnClose: true,
-            className: 'bettermas-sf-editor-modal',
-            rootClassName: 'bettermas-sf-editor-modal',
-            maskClosable: false,
-            keyboard: false,
+            wrapClassName: 'bettermas-sf-editor-modal bettermas-modal',
+            maskClosable: !signflow.editorSaving,
+            keyboard: !signflow.editorSaving,
+            afterClose: () => restoreModalFocus('editor'),
             onCancel: () => closeSignflowEditor(),
           },
           {
             default: () => {
               if (!editor) return null
+              const nameValidation = inlineSignflowName.value
               const credentialPlatforms = new Set(
                 SIGNFLOW_TOKEN_FIELDS.filter(
                   item =>
@@ -5000,16 +7009,42 @@ if (visibleRows.length) {
                 return credentialPlatforms.has(credentialPlatform)
               }
               return h('div', { class: 'bettermas-sf-editor' }, [
+                h('p', { class: 'bettermas-modal-desc' }, t('settings.signflow.editorDesc')),
                 h('div', { class: 'bettermas-sf-editor-section' }, [
                   h('div', { class: 'bettermas-field' }, [
                     label('settings.signflow.name', 'settings.signflow.name', 'settings.signflow.nameDesc'),
-                    h('div', { class: 'bettermas-field-control' }, editorInput(
-                      editor.name,
-                      t('settings.signflow.namePlaceholder'),
-                      value => {
-                        editor.name = value
-                      }
-                    )),
+                    h('div', { class: inlineControlClass(nameValidation.state) }, [
+                      h(antd.Input, {
+                        value: editor.name,
+                        placeholder: t('settings.signflow.namePlaceholder'),
+                        disabled: signflow.editorSaving,
+                        spellcheck: false,
+                        autocomplete: 'off',
+                        ref: el => {
+                          inlineFieldRefs.signflowName = el
+                        },
+                        'aria-invalid': nameValidation.state === 'invalid' ? 'true' : 'false',
+                        'aria-describedby':
+                          nameValidation.state === 'invalid'
+                            ? 'bettermas-inline-signflowName-message'
+                            : undefined,
+                        'onUpdate:value': value => {
+                          editor.name = value
+                          inlineValidation.signflowName.edited = true
+                          inlineValidation.signflowName.typing = true
+                        },
+                        onBlur: () => {
+                          inlineValidation.signflowName.typing = false
+                          if (inlineValidation.signflowName.edited) {
+                            inlineValidation.signflowName.touched = true
+                          }
+                        },
+                      }),
+                      nameValidation.state === 'valid' ? inlineCheckIcon() : null,
+                      nameValidation.state === 'invalid'
+                        ? inlineMessageNode('signflowName', nameValidation.message)
+                        : null,
+                    ]),
                   ]),
                 ]),
                 h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-tokens' }, [
@@ -5028,12 +7063,10 @@ if (visibleRows.length) {
                     'div',
                     { class: 'bettermas-sf-editor-token-list' },
                     SIGNFLOW_TOKEN_FIELDS.map(item => {
-                      const loginMode = signflow.loginModes[item.platform] || 'qr'
-                      const useSms = Boolean(item.smsPlatform) && (loginMode === 'sms' || !item.qrPlatform)
-                      const switchable = Boolean(item.qrPlatform && item.smsPlatform)
+                      const useSms = Boolean(item.smsPlatform) && !item.qrPlatform
                       let loginControl = h('span', { class: 'bettermas-sf-editor-token-qr-slot' })
                       if (item.qrPlatform || item.smsPlatform) {
-                        const loginButton = h(
+                        loginControl = h(
                           antd.Button,
                           {
                             class: 'bettermas-sf-editor-token-qr',
@@ -5051,28 +7084,6 @@ if (visibleRows.length) {
                               t(useSms ? 'settings.signflow.smsLogin' : 'settings.signflow.qrLogin'),
                           }
                         )
-                        if (switchable) {
-                          const switchTitle = t(
-                            useSms ? 'settings.signflow.switchToQr' : 'settings.signflow.switchToSms'
-                          )
-                          loginControl = h('div', { class: 'bettermas-sf-editor-token-login' }, [
-                            loginButton,
-                            h('button', {
-                              type: 'button',
-                              class: 'bettermas-sf-editor-token-switch',
-                              title: switchTitle,
-                              'aria-label': switchTitle,
-                              disabled: signflow.editorSaving,
-                              onClick: event => {
-                                event.preventDefault()
-                                event.stopPropagation()
-                                signflow.loginModes[item.platform] = useSms ? 'qr' : 'sms'
-                              },
-                            }),
-                          ])
-                        } else {
-                          loginControl = loginButton
-                        }
                       }
                       return h('div', { class: 'bettermas-sf-editor-token', key: item.field }, [
                         h('span', { class: 'bettermas-sf-editor-token-label' }, t(item.labelKey)),
@@ -5185,48 +7196,111 @@ if (visibleRows.length) {
             case 'Error':
               return qrState.message || t('settings.signflow.qrFailed')
             default:
-              return t('settings.signflow.qrScanHint')
+              return t('settings.signflow.qrWaiting')
           }
         })()
+        const qrSwitchItem = SIGNFLOW_TOKEN_FIELDS.find(
+          item => item.qrPlatform === qrState.platform && item.smsPlatform
+        )
         const qrModal = h(
           antd.Modal,
           {
             open: Boolean(qrState.open),
-            title: t('settings.signflow.qrTitle'),
+            title: qrState.label
+              ? `${t('settings.signflow.qrTitle')} · ${qrState.label}`
+              : t('settings.signflow.qrTitle'),
             footer: null,
-            width: 360,
+            width: 440,
+            centered: true,
             destroyOnClose: true,
+            wrapClassName: 'bettermas-sf-sms-modal bettermas-sf-qr-modal bettermas-modal',
+            afterClose: () => restoreModalFocus('qr'),
             onCancel: () => void closeSignflowQr(true),
           },
           {
             default: () =>
-              h('div', { class: 'bettermas-sf-qr', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', padding: '8px 0' } }, [
-                qrState.label
-                  ? h('div', { class: 'bettermas-sf-qr-platform', style: { fontSize: '13px', color: 'var(--ant-color-text-secondary, #666)' } }, qrState.label)
-                  : null,
-                qrState.qrUrl
-                  ? h('div', { class: 'bettermas-sf-qr-code' }, [
-                      h(antd.QRCode, { value: qrState.qrUrl, size: 200, bordered: false }),
-                    ])
-                  : h('div', { class: 'bettermas-sf-qr-loading', style: { minHeight: '200px', display: 'flex', alignItems: 'center', justifyContent: 'center' } }, [
-                      qrState.status === 'Error' ? null : h(antd.Spin),
-                    ]),
-                h('div', { class: 'bettermas-sf-qr-status', style: { fontSize: '13px', textAlign: 'center', lineHeight: '20px' } }, qrStatusText),
-                qrState.status === 'Waiting' || qrState.status === 'Scanned'
-                  ? h('div', { class: 'bettermas-sf-qr-hint', style: { fontSize: '12px', color: 'var(--ant-color-text-tertiary, #999)', textAlign: 'center', lineHeight: '18px' } }, t('settings.signflow.qrScanHint'))
-                  : null,
-                ['Expired', 'Canceled', 'Error'].includes(qrState.status)
-                  ? h(
-                      antd.Button,
-                      {
-                        size: 'small',
-                        type: 'primary',
-                        onClick: () => void startSignflowQr(qrState.platform),
+              h(
+                'div',
+                {
+                  class: 'bettermas-sf-qr',
+                  style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '14px',
+                    padding: '0',
+                  },
+                },
+                [
+                  qrState.qrUrl
+                    ? h('div', { class: 'bettermas-sf-qr-code' }, [
+                        h(antd.QRCode, { value: qrState.qrUrl, size: 200, bordered: false }),
+                      ])
+                    : h(
+                        'div',
+                        {
+                          class: 'bettermas-sf-qr-loading',
+                          style: {
+                            minHeight: '200px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          },
+                        },
+                        [qrState.status === 'Error' ? null : h(antd.Spin)]
+                      ),
+                  h(
+                    'div',
+                    {
+                      class: 'bettermas-sf-qr-status',
+                      style: {
+                        fontSize: '14px',
+                        fontWeight: '600',
+                        color: '#2b3140',
+                        textAlign: 'center',
+                        lineHeight: '20px',
                       },
-                      { default: () => t('settings.signflow.qrRegenerate') }
-                    )
-                  : null,
-              ]),
+                    },
+                    qrStatusText
+                  ),
+                  h(
+                    'div',
+                    {
+                      class: 'bettermas-sf-sms-actions bettermas-sf-qr-actions',
+                      style: { alignSelf: 'stretch' },
+                    },
+                    [
+                      qrSwitchItem
+                        ? h(
+                            antd.Button,
+                            {
+                              type: 'link',
+                              class: 'bettermas-sf-mode-switch',
+                              icon: h(icons.SwapOutlined),
+                              onClick: switchSignflowQrToSms,
+                            },
+                            { default: () => t('settings.signflow.switchToSms') }
+                          )
+                        : null,
+                      h(
+                        antd.Button,
+                        { onClick: () => void closeSignflowQr(true) },
+                        { default: () => t('settings.signflow.cancel') }
+                      ),
+                      ['Expired', 'Canceled', 'Error'].includes(qrState.status)
+                        ? h(
+                            antd.Button,
+                            {
+                              type: 'primary',
+                              onClick: () => void startSignflowQr(qrState.platform),
+                            },
+                            { default: () => t('settings.signflow.qrRegenerate') }
+                          )
+                        : null,
+                    ]
+                  ),
+                ]
+              ),
           }
         )
 
@@ -5239,6 +7313,9 @@ if (visibleRows.length) {
             : smsState.sent
               ? t('settings.signflow.smsResend')
               : t('settings.signflow.smsSend')
+        const smsSwitchItem = SIGNFLOW_TOKEN_FIELDS.find(
+          item => item.smsPlatform === smsState.platform && item.qrPlatform
+        )
         const smsModal = h(
           antd.Modal,
           {
@@ -5247,46 +7324,117 @@ if (visibleRows.length) {
               ? `${t('settings.signflow.smsTitle')} · ${smsState.label}`
               : t('settings.signflow.smsTitle'),
             footer: null,
-            width: 420,
+            width: 440,
             centered: true,
             destroyOnClose: true,
-            className: 'bettermas-sf-sms-modal',
-            rootClassName: 'bettermas-sf-sms-modal',
+            wrapClassName: 'bettermas-sf-sms-modal bettermas-modal',
             maskClosable: !smsState.sending && !smsState.loggingIn,
+            keyboard: !smsState.sending && !smsState.loggingIn,
+            afterClose: () => restoreModalFocus('sms'),
             onCancel: () => void closeSignflowSms(true),
           },
           {
-            default: () =>
-              h('div', { class: 'bettermas-sf-sms' }, [
-                h('div', { class: 'bettermas-sf-sms-hint' }, t('settings.signflow.smsHint')),
+            default: () => {
+              const phoneValidation = inlineSmsPhone.value
+              return h('div', { class: 'bettermas-sf-sms' }, [
                 h('div', { class: 'bettermas-sf-sms-field' }, [
                   h('span', { class: 'bettermas-sf-sms-label' }, t('settings.signflow.smsPhone')),
-                  h(antd.Input, {
-                    value: smsState.phone,
-                    placeholder: t('settings.signflow.smsPhonePlaceholder'),
-                    inputmode: 'tel',
-                    autocomplete: 'off',
-                    maxlength: 11,
-                    disabled: Boolean(smsState.loginId) || smsState.sending || smsState.loggingIn,
-                    'onUpdate:value': value => {
-                      smsState.phone = String(value || '').replace(/\D/g, '').slice(0, 11)
+                  h(
+                    'div',
+                    {
+                      class: [
+                        'bettermas-inline-control',
+                        `bettermas-inline-control--${phoneValidation.state}`,
+                      ],
                     },
-                  }),
+                    [
+                      h(antd.Input, {
+                        value: smsState.phone,
+                        placeholder: t('settings.signflow.smsPhonePlaceholder'),
+                        inputmode: 'tel',
+                        autocomplete: 'off',
+                        maxlength: 11,
+                        disabled:
+                          Boolean(smsState.loginId) || smsState.sending || smsState.loggingIn,
+                        ref: el => {
+                          inlineFieldRefs.smsPhone = el
+                        },
+                        'aria-invalid': phoneValidation.state === 'invalid' ? 'true' : 'false',
+                        'aria-describedby':
+                          phoneValidation.state === 'invalid'
+                            ? 'bettermas-inline-smsPhone-message'
+                            : undefined,
+                        'onUpdate:value': value => {
+                          smsState.phone = String(value || '').replace(/\D/g, '').slice(0, 11)
+                          inlineValidation.smsPhone.edited = true
+                          inlineValidation.smsPhone.typing = true
+                        },
+                        onBlur: () => {
+                          inlineValidation.smsPhone.typing = false
+                          if (inlineValidation.smsPhone.edited) {
+                            inlineValidation.smsPhone.touched = true
+                          }
+                        },
+                      }),
+                      phoneValidation.state === 'valid' ? inlineCheckIcon() : null,
+                      phoneValidation.state === 'invalid'
+                        ? inlineMessageNode('smsPhone', phoneValidation.message)
+                        : null,
+                    ]
+                  ),
                 ]),
                 h('div', { class: 'bettermas-sf-sms-field' }, [
                   h('span', { class: 'bettermas-sf-sms-label' }, t('settings.signflow.smsCode')),
                   h('div', { class: 'bettermas-sf-sms-code-row' }, [
-                    h(antd.Input, {
-                      value: smsState.code,
-                      placeholder: t('settings.signflow.smsCodePlaceholder'),
-                      inputmode: 'numeric',
-                      autocomplete: 'one-time-code',
-                      maxlength: 8,
-                      disabled: !smsState.sent || smsState.sending || smsState.loggingIn,
-                      'onUpdate:value': value => {
-                        smsState.code = String(value || '').replace(/\D/g, '').slice(0, 8)
+                    h(
+                      'div',
+                      {
+                        class: 'bettermas-sf-otp',
+                        role: 'group',
+                        'aria-label': t('settings.signflow.smsCode'),
                       },
-                    }),
+                      (() => {
+                        const nodes = []
+                        const codeDisabled =
+                          !smsState.sent || smsState.sending || smsState.loggingIn
+                        const cells = smsState.codeCells || []
+                        for (let index = 0; index < SIGNFLOW_SMS_CODE_LENGTH; index += 1) {
+                          const digit = String(cells[index] || '')
+                          nodes.push(
+                            h('input', {
+                              key: `sms-code-${index}`,
+                              type: 'text',
+                              class: [
+                                'bettermas-sf-otp-box',
+                                digit ? 'bettermas-sf-otp-box--filled' : '',
+                              ],
+                              value: digit,
+                              maxlength: 1,
+                              inputmode: 'numeric',
+                              pattern: '[0-9]*',
+                              autocomplete: index === 0 ? 'one-time-code' : 'off',
+                              name: `bettermas-sms-code-${index}`,
+                              disabled: codeDisabled,
+                              'aria-label': `${t('settings.signflow.smsCode')} ${index + 1}/${SIGNFLOW_SMS_CODE_LENGTH}`,
+                              ref: el => {
+                                smsCodeInputs[index] = el
+                              },
+                              onInput: event => handleSignflowSmsCodeInput(event, index),
+                              onKeydown: event => handleSignflowSmsCodeKeydown(event, index),
+                              onPaste: event => handleSignflowSmsCodePaste(event, index),
+                              onFocus: event => {
+                                try {
+                                  event.target.select()
+                                } catch (error) {
+                                  // 选中失败不影响输入
+                                }
+                              },
+                            })
+                          )
+                        }
+                        return nodes
+                      })()
+                    ),
                     h(
                       antd.Button,
                       {
@@ -5315,6 +7463,19 @@ if (visibleRows.length) {
                     )
                   : null,
                 h('div', { class: 'bettermas-sf-sms-actions' }, [
+                  smsSwitchItem
+                    ? h(
+                        antd.Button,
+                        {
+                          type: 'link',
+                          class: 'bettermas-sf-mode-switch',
+                          icon: h(icons.SwapOutlined),
+                          disabled: smsState.sending || smsState.loggingIn,
+                          onClick: switchSignflowSmsToQr,
+                        },
+                        { default: () => t('settings.signflow.switchToQr') }
+                      )
+                    : null,
                   h(
                     antd.Button,
                     {
@@ -5334,7 +7495,8 @@ if (visibleRows.length) {
                     { default: () => t('settings.signflow.smsSubmit') }
                   ),
                 ]),
-              ]),
+              ])
+            },
           }
         )
 
@@ -5368,39 +7530,60 @@ if (visibleRows.length) {
             open: Boolean(smsState.captchaOpen),
             title: t('settings.signflow.smsCaptchaTitle'),
             footer: null,
-            width: 420,
+            width: 440,
             centered: true,
             destroyOnClose: true,
-            className: 'bettermas-sf-sms-modal',
-            rootClassName: 'bettermas-sf-sms-modal',
+            wrapClassName: 'bettermas-sf-sms-modal bettermas-sf-captcha-modal bettermas-modal',
+            maskClosable: true,
+            afterClose: () => restoreModalFocus('captcha'),
             onCancel: closeSignflowSmsCaptcha,
           },
           {
             default: () =>
-              h('div', { class: 'bettermas-sf-captcha' }, [
-                smsState.captchaError
-                  ? h('div', { class: 'bettermas-sf-captcha-error' }, [
-                      h('div', { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error' }, smsState.captchaError),
-                      h(
+              h('div', { class: 'bettermas-sf-captcha-wrap' }, [
+                h('p', { class: 'bettermas-modal-desc' }, t('settings.signflow.smsCaptchaDesc')),
+                h('div', { class: 'bettermas-sf-captcha' }, [
+                  smsState.captchaError
+                    ? h('div', { class: 'bettermas-sf-captcha-error' }, [
+                        h(
+                          'div',
+                          { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error' },
+                          smsState.captchaError
+                        ),
+                      ])
+                    : captchaDoc
+                      ? h('iframe', {
+                          key: smsState.captchaNonce,
+                          ref: el => {
+                            smsCaptchaFrame = el
+                          },
+                          srcdoc: captchaDoc,
+                          class: 'bettermas-sf-captcha-frame',
+                          title: t('settings.signflow.smsCaptchaTitle'),
+                        })
+                      : h(
+                          'div',
+                          { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error' },
+                          t('settings.signflow.smsCaptchaFailed')
+                        ),
+                ]),
+                h('div', { class: 'bettermas-sf-sms-actions bettermas-sf-captcha-actions' }, [
+                  h(
+                    antd.Button,
+                    { onClick: closeSignflowSmsCaptcha },
+                    { default: () => t('settings.signflow.cancel') }
+                  ),
+                  smsState.captchaError || !captchaDoc
+                    ? h(
                         antd.Button,
                         {
-                          size: 'small',
+                          type: 'primary',
                           onClick: openSignflowSmsCaptcha,
                         },
                         { default: () => t('settings.signflow.smsCaptchaRetry') }
-                      ),
-                    ])
-                  : captchaDoc
-                    ? h('iframe', {
-                        key: smsState.captchaNonce,
-                        ref: el => {
-                          smsCaptchaFrame = el
-                        },
-                        srcdoc: captchaDoc,
-                        class: 'bettermas-sf-captcha-frame',
-                        title: t('settings.signflow.smsCaptchaTitle'),
-                      })
-                    : h('div', { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error' }, t('settings.signflow.smsCaptchaFailed')),
+                      )
+                    : null,
+                ]),
               ]),
           }
         )
@@ -5414,22 +7597,33 @@ if (visibleRows.length) {
                 inlineHelp('settings.signflow.accountsTitle', 'settings.signflow.tokensDesc'),
               ]),
             ]),
-            h('div', { class: 'bettermas-sf-account-toolbar' }, [
-              actionButtons,
-              h(antd.Button, {
-                size: 'small',
-                icon: h(icons.PlusOutlined),
-                disabled: busy || Boolean(signflow.editor),
-                onClick: () => void openSignflowEditor(null),
-              }, { default: () => t('settings.signflow.add') }),
-            ]),
+            visibleAccounts.length
+              ? h('div', { class: 'bettermas-sf-account-toolbar' }, [
+                  actionButtons,
+                  h(antd.Button, {
+                    size: 'small',
+                    icon: h(icons.PlusOutlined),
+                    disabled: busy || Boolean(signflow.editor),
+                    onClick: () => void openSignflowEditor(null),
+                  }, { default: () => t('settings.signflow.add') }),
+                ])
+              : h('div', { class: 'bettermas-sf-account-toolbar' }, [refreshSignflowButton]),
           ]),
           signflow.error
             ? h('div', { class: 'bettermas-sf-error' }, String(signflow.error))
             : null,
-          accounts.length
-            ? h('div', { class: 'bettermas-sf-accounts' }, accounts.map(renderAccount))
-            : h('div', { class: 'bettermas-log-empty' }, t('settings.signflow.accountsEmpty')),
+          visibleAccounts.length
+            ? h('div', { class: 'bettermas-sf-accounts' }, visibleAccounts.map(renderAccount))
+            : renderEmptyState({
+                kind: 'account',
+                className: 'bettermas-sf-accounts-empty',
+                title: t('settings.emptyState.signflowAccountsTitle'),
+                description: t('settings.emptyState.signflowAccountsDesc'),
+                actionLabel: t('settings.emptyState.signflowAccountsAction'),
+                actionIcon: h(icons.PlusOutlined),
+                actionDisabled: busy || Boolean(signflow.editor),
+                onAction: () => void openSignflowEditor(null),
+              }),
         ])
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
@@ -5452,7 +7646,7 @@ if (visibleRows.length) {
                   h(
                     'span',
                     {},
-                    t('settings.signflow.accountsCount', { count: accounts.length })
+                    t('settings.signflow.accountsCount', { count: visibleAccounts.length })
                   ),
                 ],
               }
@@ -5462,7 +7656,7 @@ if (visibleRows.length) {
             h(
               antd.Tag,
               {
-                color: signflow.enabled && accounts.length ? 'green' : 'default',
+                color: signflow.enabled && visibleAccounts.length ? 'green' : 'default',
                 bordered: false,
                 class: 'bettermas-account-tag',
               },
@@ -5494,8 +7688,10 @@ if (visibleRows.length) {
         ]
       }
 
-      const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle, disabled = false) =>
-        h(
+      const behaviorCard = (key, titleKey, helpKey, body, checked, onToggle, disabled = false) => {
+        const enabledPending = behaviorSwitchPending(key, 'enabled')
+        const enabledError = behaviorSwitchError(key, 'enabled')
+        return h(
           ui.SectionCard,
           {
             variant: 'card',
@@ -5509,38 +7705,53 @@ if (visibleRows.length) {
                 help(titleKey, helpKey),
               ]),
             actions: () =>
-              h('div', { class: 'bettermas-header-actions' }, [
-                behaviorDirty[key].value
-                  ? h(
-                      antd.Tag,
-                      { color: 'orange', bordered: false, class: 'bettermas-unsaved-tag' },
-                      { default: () => t('settings.unsaved') }
-                    )
-                  : null,
-                h(antd.Switch, {
-                  checked,
-                  disabled: behaviorSaving[key] || Boolean(disabled),
-                  'aria-label': t(titleKey),
-                  onChange: onToggle,
-                }),
-                h(antd.Button, {
-                  size: 'small',
-                  class: 'bettermas-expand-button',
-                  icon: h(
-                    behaviorExpanded[key] ? icons.DownOutlined : icons.RightOutlined
-                  ),
-                  title: t(
-                    behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
-                  ),
-                  'aria-label': t(
-                    behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
-                  ),
-                  'aria-expanded': behaviorExpanded[key],
-                  onClick: () => {
-                    behaviorExpanded[key] = !behaviorExpanded[key]
-                  },
-                }),
-              ]),
+              h(
+                'div',
+                {
+                  class: [
+                    'bettermas-header-actions',
+                    {
+                      'is-optimistic-pending': enabledPending,
+                      'is-optimistic-error': Boolean(enabledError),
+                    },
+                  ],
+                },
+                [
+                  behaviorDirty[key].value
+                    ? h(
+                        antd.Tag,
+                        { color: 'orange', bordered: false, class: 'bettermas-unsaved-tag' },
+                        { default: () => t('settings.unsaved') }
+                      )
+                    : null,
+                  optimismErrorNode(enabledError, 'bettermas-optimistic-error--header'),
+                  optimisticSpinnerSlot(enabledPending),
+                  h(antd.Switch, {
+                    checked,
+                    disabled: behaviorSwitchBusy(key, Boolean(disabled)),
+                    'aria-busy': enabledPending ? 'true' : undefined,
+                    'aria-label': t(titleKey),
+                    onChange: value => {
+                      runOptimisticBehaviorToggle(key, 'enabled', () => onToggle(value))
+                    },
+                  }),
+                  h(antd.Button, {
+                    size: 'small',
+                    class: 'bettermas-expand-button',
+                    icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
+                    title: t(
+                      behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
+                    ),
+                    'aria-label': t(
+                      behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
+                    ),
+                    'aria-expanded': behaviorExpanded[key],
+                    onClick: () => {
+                      setBehaviorExpanded(key, !behaviorExpanded[key])
+                    },
+                  }),
+                ]
+              ),
             default: () =>
               h(
                 Transition,
@@ -5560,6 +7771,7 @@ if (visibleRows.length) {
               ),
           }
         )
+      }
 
       const renderBody = () => {
         const verifyButton = h(
@@ -5595,6 +7807,10 @@ if (visibleRows.length) {
           ]),
         ])
 
+        const passwordValidation = inlinePassword.value
+        const userNameValidation = inlineUserName.value
+        const domainValidation = inlineDomain.value
+
         const passwordInput = h(antd.Input.Password, {
           value: form.password,
           placeholder: status.value?.secretSaved
@@ -5603,8 +7819,25 @@ if (visibleRows.length) {
           disabled: saving.value,
           autocomplete: 'new-password',
           spellcheck: false,
+          ref: el => {
+            inlineFieldRefs.password = el
+          },
+          'aria-invalid': passwordValidation.state === 'invalid' ? 'true' : 'false',
+          'aria-describedby':
+            passwordValidation.state === 'invalid'
+              ? 'bettermas-inline-password-message'
+              : undefined,
           'onUpdate:value': value => {
             form.password = value
+            inlineValidation.password.serverMessage = ''
+            inlineValidation.password.edited = true
+            inlineValidation.password.typing = true
+          },
+          onBlur: () => {
+            inlineValidation.password.typing = false
+            if (inlineValidation.password.edited) {
+              inlineValidation.password.touched = true
+            }
           },
         })
 
@@ -5613,8 +7846,27 @@ if (visibleRows.length) {
           placeholder: t('settings.userPlaceholder'),
           disabled: saving.value,
           spellcheck: false,
+          autocomplete: 'off',
+          ref: el => {
+            inlineFieldRefs.userName = el
+          },
+          'aria-invalid': userNameValidation.state === 'invalid' ? 'true' : 'false',
+          'aria-describedby':
+            userNameValidation.state === 'invalid'
+              ? 'bettermas-inline-userName-message'
+              : undefined,
           'onUpdate:value': value => {
             form.userName = value
+            inlineValidation.userName.serverMessage = ''
+            inlineValidation.password.serverMessage = ''
+            inlineValidation.userName.edited = true
+            inlineValidation.userName.typing = true
+          },
+          onBlur: () => {
+            inlineValidation.userName.typing = false
+            if (inlineValidation.userName.edited) {
+              inlineValidation.userName.touched = true
+            }
           },
         })
         const domainInput = h(antd.Input, {
@@ -5622,25 +7874,61 @@ if (visibleRows.length) {
           placeholder: t('settings.domainPlaceholder'),
           disabled: saving.value,
           spellcheck: false,
+          autocomplete: 'off',
+          ref: el => {
+            inlineFieldRefs.domain = el
+          },
+          'aria-invalid': domainValidation.state === 'invalid' ? 'true' : 'false',
+          'aria-describedby':
+            domainValidation.state === 'invalid'
+              ? 'bettermas-inline-domain-message'
+              : undefined,
           'onUpdate:value': value => {
             form.domain = value
+            inlineValidation.password.serverMessage = ''
+            inlineValidation.domain.edited = true
+            inlineValidation.domain.typing = true
+          },
+          onBlur: () => {
+            inlineValidation.domain.typing = false
+            if (inlineValidation.domain.edited) {
+              inlineValidation.domain.touched = true
+            }
           },
         })
 
-        // 表单区块：用户名 / 域名 / 密码三栏横排。
+        // 表单区块：用户名 / 域名 / 密码三栏横排，统一使用内联校验状态。
         const formPanel = h('div', { class: 'bettermas-form-panel' }, [
           h('div', { class: 'bettermas-fields' }, [
             h('div', { class: 'bettermas-field' }, [
               label('settings.user', 'settings.user', 'settings.helpUser'),
-              h('div', { class: 'bettermas-field-control' }, userNameInput),
+              h('div', { class: inlineControlClass(userNameValidation.state) }, [
+                userNameInput,
+                userNameValidation.state === 'valid' ? inlineCheckIcon() : null,
+                userNameValidation.state === 'invalid'
+                  ? inlineMessageNode('userName', userNameValidation.message)
+                  : null,
+              ]),
             ]),
             h('div', { class: 'bettermas-field' }, [
               label('settings.domain', 'settings.domain', 'settings.helpDomain'),
-              h('div', { class: 'bettermas-field-control' }, domainInput),
+              h('div', { class: inlineControlClass(domainValidation.state) }, [
+                domainInput,
+                domainValidation.state === 'valid' ? inlineCheckIcon() : null,
+                domainValidation.state === 'invalid'
+                  ? inlineMessageNode('domain', domainValidation.message)
+                  : null,
+              ]),
             ]),
             h('div', { class: 'bettermas-field' }, [
               label('settings.password', 'settings.password', 'settings.helpPassword'),
-              h('div', { class: 'bettermas-field-control' }, passwordInput),
+              h('div', { class: inlineControlClass(passwordValidation.state) }, [
+                passwordInput,
+                passwordValidation.state === 'valid' ? inlineCheckIcon() : null,
+                passwordValidation.state === 'invalid'
+                  ? inlineMessageNode('password', passwordValidation.message)
+                  : null,
+              ]),
             ]),
           ]),
         ])
@@ -5678,6 +7966,8 @@ if (visibleRows.length) {
                 'bettermas-save-button',
                 shaking.value ? 'bettermas-save-button--shake' : null,
               ],
+              // 保留输入框焦点，避免 mousedown 先触发失焦校验导致错误文案撑开布局、按钮下移而吞掉第一次点击。
+              onMousedown: event => event.preventDefault(),
               onClick: () => void save(),
             },
             { default: () => t('settings.save') }
@@ -5699,11 +7989,13 @@ if (visibleRows.length) {
                 showIcon: true,
                 class: 'bettermas-settings-alert',
                 message: error.value,
-                action: h(
-                  antd.Button,
-                  { size: 'small', onClick: () => void load() },
-                  { default: () => t('settings.retry') }
-                ),
+              }, {
+                action: () =>
+                  h(
+                    antd.Button,
+                    { size: 'small', onClick: () => void load() },
+                    { default: () => t('settings.retry') }
+                  ),
               })
             : null,
           noteDismissed.value
@@ -5769,6 +8061,64 @@ if (visibleRows.length) {
                         )
                       ),
                       h('span', { class: 'bettermas-verify-toast-text' }, verifyToast.message),
+                    ]
+                  )
+                : null,
+          }),
+        ])
+
+        const undoSnackbarNode = h(Teleport, { to: 'body' }, [
+          h(Transition, { name: 'bettermas-undo' }, {
+            default: () =>
+              undoSnackbar.visible
+                ? h(
+                    'div',
+                    {
+                      key: undoSnackbar.seq,
+                      class: [
+                        'bettermas-undo-snackbar',
+                        { 'is-paused': undoSnackbar.paused },
+                      ],
+                      role: 'status',
+                      'aria-live': 'polite',
+                      onMouseenter: () => {
+                        undoSnackbar.hovered = true
+                        syncUndoSnackbarPause()
+                      },
+                      onMouseleave: () => {
+                        undoSnackbar.hovered = false
+                        syncUndoSnackbarPause()
+                      },
+                      onFocusin: () => {
+                        undoSnackbar.focused = true
+                        syncUndoSnackbarPause()
+                      },
+                      onFocusout: event => {
+                        const next = event.relatedTarget
+                        if (next && event.currentTarget && event.currentTarget.contains(next)) return
+                        undoSnackbar.focused = false
+                        syncUndoSnackbarPause()
+                      },
+                    },
+                    [
+                      h('span', { class: 'bettermas-undo-snackbar-text' }, undoSnackbar.message),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'bettermas-undo-snackbar-action',
+                          onClick: event => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            undoPendingDelete()
+                          },
+                        },
+                        t('settings.undo.action')
+                      ),
+                      h('span', {
+                        class: 'bettermas-undo-snackbar-progress',
+                        'aria-hidden': 'true',
+                      }),
                     ]
                   )
                 : null,
@@ -5881,6 +8231,7 @@ if (visibleRows.length) {
             }
           ),
           verifyToastNode,
+          undoSnackbarNode,
           headerRefreshNode,
         ])
       }
