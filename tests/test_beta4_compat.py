@@ -302,6 +302,8 @@ def test_worker_bettermas_before_signflow_does_not_conflict(compat):
 def plugin_module(monkeypatch):
     """用最小的 auto_mas_core 替身加载真实 BetterMasPlugin（需要 pydantic/fastapi）。"""
 
+    if sys.platform != "win32":
+        pytest.skip("BetterMasPlugin 顶层绑定 Win32 DLL，仅 Windows 可加载")
     pytest.importorskip("pydantic")
     pytest.importorskip("fastapi")
     from enum import Enum

@@ -2020,6 +2020,8 @@ class BetterMasPlugin(BasePlugin):
 
 # 类级声明在导入时按环境裁剪：官方 SignFlow 已存在时，宿主收集 worker
 # 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的兼容声明。
+# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方 SignFlow，
+# 需重载 BetterMas 或重启宿主才会重新计算类级声明。
 _DECLARED_SERVICES = dict(BetterMasPlugin.provides_services)
 BetterMasPlugin.provides_services = initial_provided_services(
     _DECLARED_SERVICES, _plugin_registry_records()
