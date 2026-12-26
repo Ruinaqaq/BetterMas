@@ -4011,7 +4011,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h(antd.Button, {
             size: 'small',
             class: 'bettermas-expand-button',
-            icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
+            icon: h(icons.DownOutlined, {
+              class: ['bettermas-expand-icon', { 'is-expanded': expanded.value }],
+            }),
             title: t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-expanded': expanded.value,
@@ -7751,8 +7753,13 @@ if (visibleRows.length) {
           ui.SectionCard,
           {
             variant: 'card',
-            class: ['bettermas-settings-card', 'bettermas-behavior-card'],
+            class: [
+              'bettermas-settings-card',
+              'bettermas-behavior-card',
+              { 'is-expanded': behaviorExpanded[key] },
+            ],
             'data-bettermas-behavior': key,
+            'data-expanded': behaviorExpanded[key] ? 'true' : 'false',
           },
           {
             title: () =>
@@ -7794,7 +7801,12 @@ if (visibleRows.length) {
                   h(antd.Button, {
                     size: 'small',
                     class: 'bettermas-expand-button',
-                    icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
+                    icon: h(icons.DownOutlined, {
+                      class: [
+                        'bettermas-expand-icon',
+                        { 'is-expanded': Boolean(behaviorExpanded[key]) },
+                      ],
+                    }),
                     title: t(
                       behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
                     ),
@@ -8200,7 +8212,12 @@ if (visibleRows.length) {
           ui.SectionCard,
           {
             variant: 'card',
-            class: ['bettermas-settings-card', 'bettermas-behavior-card'],
+            class: [
+              'bettermas-settings-card',
+              'bettermas-behavior-card',
+              { 'is-expanded': expanded.value },
+            ],
+            'data-expanded': expanded.value ? 'true' : 'false',
           },
           {
             title: () =>
