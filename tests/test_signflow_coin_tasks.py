@@ -367,3 +367,271 @@ def test_taygedo_cloud_10004_auth_wording(sf):
     )
     assert isinstance(error, tg._AuthError)
     assert "鉴权失败" in str(error)
+
+
+# ── 社区互动任务异常分支 ──────────────────────────────────────────────────────
+
+
+def test_kuro_coin_progress_not_confirmed(sf):
+    ku = sf.kuro
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/user/mineV2":
+            return _json({"code": "200", "data": {"mine": {"userId": "9003"}}})
+        if path == "/user/signIn":
+            return _json({"code": "200", "data": {"gainVoList": [{"gainTyp": "2", "gainValue": "10"}]}})
+        if path == "/encourage/level/getTaskProcess":
+            return _json(
+                {
+                    "code": "200",
+                    "data": {
+                        "dailyTask": [
+                            {"remark": "用户签到", "needActionTimes": 1, "completeTimes": 1},
+                            {"remark": "浏览3篇帖子", "needActionTimes": 3, "completeTimes": 2},
+                            {"remark": "点赞5次", "needActionTimes": 5, "completeTimes": 5},
+                            {"remark": "分享1次帖子", "needActionTimes": 1, "completeTimes": 1},
+                        ]
+                    },
+                }
+            )
+        if path == "/forum/list":
+            return _json(
+                {"code": "200", "data": {"postList": [{"postId": "p1", "userId": "u1", "isLike": False}]}}
+            )
+        if path == "/forum/getPostDetail":
+            return _json({"code": "200", "data": {}})
+        if path == "/encourage/gold/getTotalGold":
+            return _json({"code": "200", "data": {"goldNum": 120}})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = ku.KuroProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
+    account = sf.accounts.AccountRecord(
+        uid="acc-kuro-progress",
+        name="库街区账号",
+        KuroToken="kuro-jwt",
+        game_switches={"kuro:2": False, "kuro:3": False},
+    )
+    ctx = _ctx(sf, "kuro", account)
+    ctx.kuro_coin_enabled = True
+    outcome = asyncio.run(provider.sign(ctx))
+    rows = {row.name: row for row in outcome.results}
+    coin = rows["库洛币获取"]
+    assert coin.status == sf.state.RESULT_FAILED
+    assert coin.optional is True
+    assert "未被服务确认" in coin.reason
+    assert coin.reward == "库洛币 120"
+
+
+def test_kuro_coin_522_skips_and_posts_exhausted(sf):
+    ku = sf.kuro
+    pages: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/user/mineV2":
+            return _json({"code": "200", "data": {"mine": {"userId": "9004"}}})
+        if path == "/user/signIn":
+            return _json({"code": "200", "data": {"gainVoList": [{"gainTyp": "2", "gainValue": "10"}]}})
+        if path == "/encourage/level/getTaskProcess":
+            return _json(
+                {
+                    "code": "200",
+                    "data": {
+                        "dailyTask": [
+                            {"remark": "用户签到", "needActionTimes": 1, "completeTimes": 1},
+                            {"remark": "浏览3篇帖子", "needActionTimes": 3, "completeTimes": 2},
+                            {"remark": "点赞5次", "needActionTimes": 5, "completeTimes": 5},
+                            {"remark": "分享1次帖子", "needActionTimes": 1, "completeTimes": 1},
+                        ]
+                    },
+                }
+            )
+        if path == "/forum/list":
+            form = parse_qs(request.content.decode("utf-8"))
+            page = form["pageIndex"][0]
+            pages.append(page)
+            return _json(
+                {"code": "200", "data": {"postList": [{"postId": f"p{page}", "userId": "u1", "isLike": False}]}}
+            )
+        if path == "/forum/getPostDetail":
+            return _json({"code": "522", "msg": "任务已完成"})
+        if path == "/encourage/gold/getTotalGold":
+            return _json({"code": "200", "data": {"goldNum": 50}})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = ku.KuroProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
+    account = sf.accounts.AccountRecord(
+        uid="acc-kuro-522",
+        name="库街区账号",
+        KuroToken="kuro-jwt",
+        game_switches={"kuro:2": False, "kuro:3": False},
+    )
+    ctx = _ctx(sf, "kuro", account)
+    ctx.kuro_coin_enabled = True
+    outcome = asyncio.run(provider.sign(ctx))
+    rows = {row.name: row for row in outcome.results}
+    coin = rows["库洛币获取"]
+    assert coin.status == sf.state.RESULT_FAILED
+    assert "帖子列表已用尽" in coin.reason
+    assert coin.reward == "库洛币 50"
+    assert pages == ["1", "2", "3"]
+
+
+def test_kuro_coin_risk_and_gold_auth_errors(sf):
+    ku = sf.kuro
+
+    def make_handler(gold_response):
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/user/mineV2":
+                return _json({"code": "200", "data": {"mine": {"userId": "9005"}}})
+            if path == "/user/signIn":
+                return _json({"code": "200", "data": {"gainVoList": [{"gainTyp": "2", "gainValue": "10"}]}})
+            if path == "/encourage/level/getTaskProcess":
+                if gold_response == "progress_risk":
+                    return _json({"code": "220", "msg": "请求过于频繁，请稍后再试"})
+                return _json(
+                    {
+                        "code": "200",
+                        "data": {
+                            "dailyTask": [
+                                {"remark": "用户签到", "needActionTimes": 1, "completeTimes": 1},
+                                {"remark": "浏览3篇帖子", "needActionTimes": 3, "completeTimes": 3},
+                                {"remark": "点赞5次", "needActionTimes": 5, "completeTimes": 5},
+                                {"remark": "分享1次帖子", "needActionTimes": 1, "completeTimes": 1},
+                            ]
+                        },
+                    }
+                )
+            if path == "/encourage/gold/getTotalGold":
+                return gold_response()
+            raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+        return handler
+
+    def run(handler):
+        provider = ku.KuroProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
+        account = sf.accounts.AccountRecord(
+            uid="acc-kuro-risk",
+            name="库街区账号",
+            KuroToken="kuro-jwt",
+            game_switches={"kuro:2": False, "kuro:3": False},
+        )
+        ctx = _ctx(sf, "kuro", account)
+        ctx.kuro_coin_enabled = True
+        return asyncio.run(provider.sign(ctx))
+
+    # 互动过程中遇到风控：结果为可选风控行，不抛出
+    outcome = run(make_handler("progress_risk"))
+    rows = {row.name: row for row in outcome.results}
+    assert rows["库洛币获取"].status == sf.state.RESULT_RISK
+    assert rows["库洛币获取"].optional is True
+    assert "风控" in rows["库洛币获取"].reason
+
+    # 查询余额时鉴权失效：向上抛 SignError(ERR_AUTH)
+    with pytest.raises(sf.state.SignError) as exc_info:
+        run(make_handler(lambda: httpx.Response(401)))
+    assert exc_info.value.code == sf.state.ERR_AUTH
+
+    # 查询余额时触发风控：转为可选 RESULT_RISK
+    outcome = run(
+        make_handler(lambda: _json({"code": "220", "msg": "请求过于频繁，请稍后再试"}))
+    )
+    rows = {row.name: row for row in outcome.results}
+    assert rows["库洛币获取"].status == sf.state.RESULT_RISK
+    assert rows["库洛币获取"].optional is True
+    assert "风控" in rows["库洛币获取"].reason
+
+
+def test_taygedo_coin_state_auth_error_raises(sf):
+    tg = sf.taygedo
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/apihub/api/getGameRecordCard":
+            return _json({"code": 0, "data": []})
+        if path == "/usercenter/api/v2/getGameRoles":
+            return _json({"code": 0, "data": []})
+        if path == "/apihub/api/getUserTasks":
+            return _json(
+                {
+                    "code": 0,
+                    "data": {
+                        "task_list1": [
+                            {"code": "signin_c", "completeTimes": 1, "limitTimes": 1},
+                            {"code": "browse_post_c", "completeTimes": 5, "limitTimes": 5},
+                            {"code": "like_post_c", "completeTimes": 5, "limitTimes": 5},
+                            {"code": "share", "completeTimes": 1, "limitTimes": 1},
+                        ]
+                    },
+                }
+            )
+        if path == "/apihub/api/getUserCoinTaskState":
+            return _json({"code": 10004, "msg": "", "message": "登陆失效，需要重新登陆"})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = tg.TaygedoProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
+    token = json.dumps(
+        {"accessToken": "acc", "refreshToken": "", "uid": "10001", "deviceId": "dev-1"},
+        separators=(",", ":"),
+    )
+    account = sf.accounts.AccountRecord(
+        uid="acc-tg-coin-auth",
+        name="塔吉多账号",
+        TaygedoToken=token,
+        game_switches={"taygedo:1256": False, "taygedo:1289": False, "taygedo:cloud": False},
+    )
+    ctx = _ctx(sf, "taygedo", account)
+    ctx.taygedo_coin_enabled = True
+    with pytest.raises(sf.state.SignError) as exc_info:
+        asyncio.run(provider.sign(ctx))
+    assert exc_info.value.code == sf.state.ERR_AUTH
+
+
+def test_taygedo_coin_state_risk_returns_optional_risk(sf):
+    tg = sf.taygedo
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/apihub/api/getGameRecordCard":
+            return _json({"code": 0, "data": []})
+        if path == "/usercenter/api/v2/getGameRoles":
+            return _json({"code": 0, "data": []})
+        if path == "/apihub/api/getUserTasks":
+            return _json(
+                {
+                    "code": 0,
+                    "data": {
+                        "task_list1": [
+                            {"code": "signin_c", "completeTimes": 1, "limitTimes": 1},
+                            {"code": "browse_post_c", "completeTimes": 5, "limitTimes": 5},
+                            {"code": "like_post_c", "completeTimes": 5, "limitTimes": 5},
+                            {"code": "share", "completeTimes": 1, "limitTimes": 1},
+                        ]
+                    },
+                }
+            )
+        if path == "/apihub/api/getUserCoinTaskState":
+            return _json({"code": 429, "msg": "请求过于频繁，请稍后再试"})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = tg.TaygedoProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
+    token = json.dumps(
+        {"accessToken": "acc", "refreshToken": "ref", "uid": "10001", "deviceId": "dev-1"},
+        separators=(",", ":"),
+    )
+    account = sf.accounts.AccountRecord(
+        uid="acc-tg-coin-risk",
+        name="塔吉多账号",
+        TaygedoToken=token,
+        game_switches={"taygedo:1256": False, "taygedo:1289": False, "taygedo:cloud": False},
+    )
+    ctx = _ctx(sf, "taygedo", account)
+    ctx.taygedo_coin_enabled = True
+    outcome = asyncio.run(provider.sign(ctx))
+    rows = {row.name: row for row in outcome.results}
+    assert "塔塔币获取" in rows
+    assert rows["塔塔币获取"].status == sf.state.RESULT_RISK
+    assert rows["塔塔币获取"].optional is True
+    assert "风控" in rows["塔塔币获取"].reason

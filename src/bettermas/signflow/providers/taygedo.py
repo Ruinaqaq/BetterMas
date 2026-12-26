@@ -693,6 +693,8 @@ class TaygedoProvider:
         }
         response, payload = await _request(headers)
         # 兼容兜底：上游偶发返回 code=1“系统错误”时，按旧版 1.1.0 头再试一次。
+        # 注意旧版兜底头的 uid=10000000（而非 main 历史实现里的 10100300）并非笔误：
+        # 与官方 SignFlow 协议兼容回退分支的请求头保持一致（appversion=1.1.0、uid=10000000、deviceid）。
         if (
             response.is_success
             and _is_code(payload.get("code"), 1)
@@ -797,7 +799,7 @@ class TaygedoProvider:
                 data = _read_json(response, f"塔吉多角色({game_id})")
                 if not _is_code(data.get("code"), 0):
                     err = _api_error(f"塔吉多角色({game_id})", response, data)
-                    if isinstance(err, _AuthError):
+                    if isinstance(err, (_AuthError, _RiskError)):
                         raise err
                     issue = _role_issue(f"角色查询({game_id})", response, err)
                     issues.append(issue)
@@ -1176,7 +1178,12 @@ class TaygedoProvider:
                 timeout=self._timeout,
             )
             data = _read_json(response, "塔吉多塔塔币状态")
-            if not _is_code(data.get("code"), 0) or not isinstance(data.get("data"), dict):
+            if not _is_code(data.get("code"), 0):
+                err = _api_error("塔吉多塔塔币状态", response, data)
+                if isinstance(err, (_AuthError, _RiskError)):
+                    raise err
+                return ""
+            if not isinstance(data.get("data"), dict):
                 return ""
             state = data["data"]
             today = _to_optional_int(state.get("todayCoin"))
@@ -1189,6 +1196,8 @@ class TaygedoProvider:
                 gold = _to_optional_int(state.get(field))
                 if gold is not None:
                     return f"塔塔币 {gold}"
+        except (_AuthError, _RiskError):
+            raise
         except Exception:  # noqa: BLE001
             return ""
         return ""

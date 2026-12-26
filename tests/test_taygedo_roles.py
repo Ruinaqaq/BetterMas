@@ -302,3 +302,29 @@ def test_taygedo_unbound_game_reports_explicit_skipped(sf):
     assert rows["异环社区签到"].status == sf.state.RESULT_SUCCESS
     assert rows["异环·异环角色"].status == sf.state.RESULT_ALREADY
     assert rows["云异环"].status == sf.state.RESULT_SKIPPED
+
+
+def test_taygedo_role_fallback_risk_not_swallowed(sf):
+    """评审建议 2：getGameRoles 兜底分支返回风控时，应向上抛出而不是转成普通 issue。"""
+    tg = sf.taygedo
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/apihub/api/getGameRecordCard":
+            return _json({"code": 0, "data": []})
+        if path == "/usercenter/api/v2/getGameRoles":
+            return _json({"code": 429, "msg": "请求过于频繁，请稍后再试"})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = tg.TaygedoProvider(
+        transport=httpx.MockTransport(handler), sleep=_noop_sleep
+    )
+    account = sf.accounts.AccountRecord(
+        uid="acc-tg-role-risk",
+        name="塔吉多账号",
+        TaygedoToken=_token(),
+    )
+    with pytest.raises(sf.state.SignError) as exc_info:
+        asyncio.run(provider.sign(_ctx(sf, account)))
+    assert exc_info.value.code == sf.state.ERR_CAPTCHA
+    assert exc_info.value.retryable is True

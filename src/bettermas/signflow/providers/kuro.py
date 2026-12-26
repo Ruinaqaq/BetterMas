@@ -382,6 +382,14 @@ class KuroProvider:
         elif method.upper() == "POST":
             kwargs["content"] = ""
         response = await client.request(method, url, **kwargs)
+        # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
+        # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
+        if response.status_code == 401 or (
+            response.status_code == 403 and not (response.text or "").strip()
+        ):
+            raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
+        if response.status_code == 429:
+            raise _KuroRiskError("库街区请求触发频率限制或风控（HTTP 429）")
         try:
             payload = response.json()
         except ValueError as exc:
@@ -899,6 +907,8 @@ class KuroProvider:
                 headers=headers,
                 stage="查询库洛币余额",
             )
+        except (_KuroAuthError, _KuroRiskError):
+            raise
         except Exception:  # noqa: BLE001
             return ""
         data = payload.get("data")
