@@ -384,6 +384,19 @@ def plugin_module(monkeypatch):
         sys.modules.update(existing)
 
 
+def _worker_enable_stub(plugin_name: str, plugin, services: _FakeServiceRegistry):
+    """复刻宿主 worker_entry._enable_worker_plugin 的启用与注册顺序。"""
+
+    asyncio.run(plugin.pre_enable())
+    asyncio.run(plugin.on_enable())
+    for service_name, method_name in (
+        getattr(plugin, "provides_services", None) or {}
+    ).items():
+        method = getattr(plugin, method_name, None)
+        if callable(method):
+            services.register(service_name, method, owner=plugin_name)
+
+
 def _patch_plugin_startup(plugin):
     calls = []
 
@@ -432,12 +445,27 @@ def test_bettermas_plugin_no_record_worker_on_enable(
     modern = BetterMasPlugin(config=None, record=None)
     modern.bind_services(services)
     _patch_plugin_startup(modern)
-    asyncio.run(modern.on_enable())
+    # 复刻 worker_entry：先装配 BetterMas，再装配官方 SignFlow。
+    _worker_enable_stub("bettermas", modern, services)
     assert modern.provides_services == {}
     assert BetterMasPlugin.provides_services == {}
-    # 复刻 worker_entry：先装配 BetterMas，再装配官方 SignFlow。
-    _register_all(services, modern.provides_services, owner="bettermas")
-    _register_all(services, DECLARED, owner="signflow")
+
+    class _OfficialSignflowPlugin:
+        provides_services = dict(DECLARED)
+
+        async def pre_enable(self):
+            return None
+
+        async def on_enable(self):
+            return None
+
+        def skland_roles(self):
+            return []
+
+        def skland_progression(self):
+            return None
+
+    _worker_enable_stub("signflow", _OfficialSignflowPlugin(), services)
     assert services._owners == {
         "signflow.skland.roles": "signflow",
         "signflow.skland.progression": "signflow",
