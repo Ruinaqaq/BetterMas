@@ -187,9 +187,9 @@ def serialize_credential(credential: dict[str, Any]) -> str:
 
 
 def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
-    # 塔吉多部分接口在 accessToken 过期时直接返回 HTTP 402 空响应（无 JSON），
+    # 塔吉多部分接口在 accessToken 过期时直接返回 HTTP 401/402/403 空响应（无 JSON），
     # 不能把它当成普通解析错误吞掉，否则上层会误判成“未绑定角色/无数据”。
-    if response.status_code in (401, 402):
+    if response.status_code in (401, 402, 403):
         raise _AuthError(f"{stage}鉴权失败（HTTP {response.status_code}）")
     try:
         data = response.json()
@@ -237,7 +237,7 @@ def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> Va
         return _RiskError(f"{stage}触发风控：{message}")
     # 上游部分接口把提示放在 message 字段（msg 为空或为默认文案），且云异环
     # 用的是“登陆失效”而非“登录失效”，这里合并两个字段一起判断，并覆盖 402 / 10004 过期码。
-    if code in ("401", "4011", "402", "10004", "22") or any(
+    if code in ("401", "4011", "402", "403", "10004", "22") or any(
         marker in combined for marker in ("登录", "登陆", "未登录", "失效")
     ):
         return _AuthError(f"{stage}鉴权失败（code={code}）：{message}")
@@ -356,11 +356,12 @@ class TaygedoProvider:
                     )
                     credential["deviceId"] = device_id
                     try:
-                        roles = await self._roles(client, access_token, uid, device_id)
+                        roles, role_issues = await self._roles(client, access_token, uid, device_id)
                         if community_enabled:
                             by_game = {r["gameId"]: r for r in roles}
                             for game_id in community_enabled:
                                 if game_id not in by_game:
+                                    results.append(self._missing_role_result(game_id, role_issues))
                                     continue
                                 community_id = COMMUNITY_BY_GAME[game_id]
                                 results.append(
@@ -740,10 +741,30 @@ class TaygedoProvider:
             return f"塔吉多{stage}未完成：{message}"
         return f"塔吉多{stage}未完成，请检查验证码或稍后重试"
 
+    @staticmethod
+    def _missing_role_result(game_id: str, issues: list[str]) -> GameResult:
+        name = f"{GAME_NAMES[game_id]}·角色"
+        if issues:
+            detail = "；".join(dict.fromkeys(issues))
+            return GameResult(
+                key=f"{PLATFORM}:{game_id}:role",
+                name=name,
+                status=RESULT_FAILED,
+                reason=f"塔吉多角色信息获取失败：{detail}",
+            )
+        return GameResult(
+            key=f"{PLATFORM}:{game_id}:role",
+            name=name,
+            status=RESULT_SKIPPED,
+            reason="塔吉多未绑定该游戏角色",
+        )
+
     async def _roles(
         self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
-    ) -> list[dict[str, str]]:
+    ) -> tuple[list[dict[str, str]], list[str]]:
         roles: list[dict[str, str]] = []
+        issues: list[str] = []
+        response: httpx.Response | None = None
         try:
             response = await client.get(
                 GAME_RECORD_CARDS_URL,
@@ -755,13 +776,17 @@ class TaygedoProvider:
             if not _is_code(data.get("code"), 0):
                 raise _api_error("塔吉多游戏角色卡", response, data)
             roles = _normalize_roles(_extract_roles(data.get("data")))
-        except _AuthError:
+        except (_AuthError, _RiskError):
             raise
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            issue = _role_issue("游戏角色卡", response, exc)
+            issues.append(issue)
+            logger.warning("bettermas.signflow: 塔吉多角色发现异常：%s", issue)
             roles = []
         if roles:
-            return _dedupe(roles)
+            return _dedupe(roles), issues
         for game_id in GAME_IDS:
+            response = None
             try:
                 response = await client.get(
                     GAME_ROLES_URL,
@@ -774,17 +799,27 @@ class TaygedoProvider:
                     err = _api_error(f"塔吉多角色({game_id})", response, data)
                     if isinstance(err, _AuthError):
                         raise err
+                    issue = _role_issue(f"角色查询({game_id})", response, err)
+                    issues.append(issue)
+                    logger.warning("bettermas.signflow: 塔吉多角色发现异常：%s", issue)
                     continue
                 for item in _extract_roles(data.get("data")):
-                    if not item.get("gameId"):
+                    if not (
+                        item.get("gameId")
+                        or item.get("game_id")
+                        or item.get("gameID")
+                    ):
                         item = {**item, "gameId": game_id}
                     normalized = _normalize_roles([item])
                     roles.extend(normalized)
-            except _AuthError:
+            except (_AuthError, _RiskError):
                 raise
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                issue = _role_issue(f"角色查询({game_id})", response, exc)
+                issues.append(issue)
+                logger.warning("bettermas.signflow: 塔吉多角色发现异常：%s", issue)
                 continue
-        return _dedupe(roles)
+        return _dedupe(roles), issues
 
     async def _community_sign(
         self,
@@ -1302,6 +1337,14 @@ class TaygedoProvider:
             ]
 
 
+def _role_issue(stage: str, response: httpx.Response | None, exc: Exception) -> str:
+    text = str(exc).strip()
+    if isinstance(exc, (_ApiError, ValueError)) and text:
+        return text if len(text) <= 160 else text[:159] + "…"
+    status = f"HTTP {response.status_code}，" if response is not None else ""
+    return f"{stage}失败（{status}{type(exc).__name__}）"
+
+
 def _is_already_signed(message: str) -> bool:
     return any(marker in message for marker in ("已签到", "已经签到", "重复签到", "请勿重复"))
 
@@ -1321,10 +1364,35 @@ def _extract_roles(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         if value.get("roleId") or value.get("role_id") or value.get("roleID"):
             return [value]
-        for key in ("roles", "roleList", "role_list", "list", "data", "items"):
+        # getGameRecordCard 的每条记录把角色嵌在 bindRoleInfo 里（外层才是 gameId），
+        # 之前只查 roles/roleList/list 等旧字段导致异环角色完全解析不到。
+        for key in (
+            "roles",
+            "roleList",
+            "role_list",
+            "list",
+            "data",
+            "items",
+            "bindRoleInfo",
+            "bind_role_info",
+            "roleInfo",
+            "role_info",
+        ):
             if key in value:
                 nested = _extract_roles(value[key])
                 if nested:
+                    parent_game_id = value.get("gameId") or value.get("game_id") or value.get("gameID")
+                    if parent_game_id not in (None, ""):
+                        nested = [
+                            {
+                                **item,
+                                "gameId": item.get("gameId")
+                                or item.get("game_id")
+                                or item.get("gameID")
+                                or parent_game_id,
+                            }
+                            for item in nested
+                        ]
                     return nested
     return []
 
