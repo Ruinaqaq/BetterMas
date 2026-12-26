@@ -198,7 +198,21 @@ class CloudGameProviderBase:
             async with async_client(
                 transport=self._transport, timeout=self._timeout, proxy=self._proxy
             ) as client:
-                credential, from_cookie = await self._prepare_credential(client, raw)
+                try:
+                    credential, from_cookie = await self._prepare_credential(client, raw)
+                except _BusinessError as exc:
+                    # webLogin 的业务拒绝（如 retcode=-109）与官方 SignFlow 归类一致：
+                    # 视为账号不可用云游戏而跳过，不当作登录失效，也不拖累普通签到。
+                    return Outcome(
+                        results=[
+                            GameResult(
+                                key=self.PLATFORM,
+                                name=self.GAME_NAME,
+                                status=RESULT_SKIPPED,
+                                reason=f"{exc}，已跳过",
+                            )
+                        ]
+                    )
                 headers = self._api_headers(credential, raw)
                 try:
                     before = await self._query_free_time(client, headers)
@@ -218,7 +232,7 @@ class CloudGameProviderBase:
                                     key=self.PLATFORM,
                                     name=self.GAME_NAME,
                                     status=RESULT_SKIPPED,
-                                    reason=f"当前米游社账号无法使用{self.LABEL}，已跳过",
+                                    reason=f"{exc}，已跳过",
                                 )
                             ]
                         )
@@ -313,7 +327,9 @@ class CloudGameProviderBase:
         if str(payload.get("retcode")).strip() in self.AUTH_EXPIRED:
             raise _AuthError(f"米游社凭据已失效，无法登录{self.LABEL}")
         if str(payload.get("retcode")) not in ("0", "None"):
-            raise _BusinessError(f"当前米游社账号无法使用{self.LABEL}")
+            raise _BusinessError(
+                f"当前米游社账号无法使用{self.LABEL}（retcode={payload.get('retcode', '未知')}）"
+            )
         data = payload.get("data")
         if not isinstance(data, dict) or not data.get("combo_token"):
             raise ValueError(f"{self.LABEL} Web 登录返回数据不完整")

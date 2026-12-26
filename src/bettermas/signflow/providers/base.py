@@ -40,6 +40,8 @@ class ProviderContext:
     update_name: Callable[[str], None] | None = None
     mark_coin_blocked: Callable[[str], None] | None = None
     coin_enabled: bool = True
+    kuro_coin_enabled: bool = False
+    taygedo_coin_enabled: bool = False
 
 
 @runtime_checkable

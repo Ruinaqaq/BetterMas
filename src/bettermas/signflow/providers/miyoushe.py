@@ -572,16 +572,19 @@ class MiyousheProvider:
 
                 roles = await self._roles_with_refresh(client, ctx, state)
                 if not roles:
-                    return Outcome(
-                        results=[
-                            GameResult(
-                                key=PLATFORM,
-                                name=LABEL,
-                                status=RESULT_SKIPPED,
-                                reason="未找到米游社绑定的游戏角色",
-                            )
-                        ]
-                    )
+                    # 没有绑定角色时仍应执行米游币签到（若已开启），不要提前返回。
+                    results: list[GameResult] = [
+                        GameResult(
+                            key=PLATFORM,
+                            name=LABEL,
+                            status=RESULT_SKIPPED,
+                            reason="未找到米游社绑定的游戏角色",
+                        )
+                    ]
+                    coin = await self._coin_result(client, ctx, state)
+                    if coin is not None:
+                        results.append(coin)
+                    return Outcome(results=results)
 
                 enabled = [
                     gid
@@ -591,18 +594,21 @@ class MiyousheProvider:
                 enabled_set = set(enabled)
                 selected = [role for role in roles if role["game_biz"] in enabled_set]
                 if not selected:
-                    return Outcome(
-                        results=[
-                            GameResult(
-                                key=PLATFORM,
-                                name=LABEL,
-                                status=RESULT_SKIPPED,
-                                reason="已关闭全部绑定游戏的签到",
-                            )
-                        ]
-                    )
+                    # 关闭全部绑定游戏的签到后，米游币签到仍独立执行。
+                    results = [
+                        GameResult(
+                            key=PLATFORM,
+                            name=LABEL,
+                            status=RESULT_SKIPPED,
+                            reason="已关闭全部绑定游戏的签到",
+                        )
+                    ]
+                    coin = await self._coin_result(client, ctx, state)
+                    if coin is not None:
+                        results.append(coin)
+                    return Outcome(results=results)
 
-                results: list[GameResult] = []
+                results = []
                 for index, role in enumerate(selected):
                     if index > 0 and self._delay_range[1] > 0:
                         await self._sleep(random.uniform(*self._delay_range))

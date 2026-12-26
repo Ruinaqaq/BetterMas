@@ -287,7 +287,7 @@ def test_miyoushe_full_sign_flow_and_coin(sfmys):
         "/event/luna/sign",
     ]
 
-    # 全部游戏关闭 -> 返回 skipped 结果，不再执行签到
+    # 全部游戏关闭 -> 返回 skipped 结果；米游币签到开启时仍会独立执行
     closed = _account(
         sfmys,
         "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001",
@@ -297,12 +297,18 @@ def test_miyoushe_full_sign_flow_and_coin(sfmys):
     )
     requests.clear()
     skipped = __import__("asyncio").run(provider.sign(_ctx(sfmys, closed)))
-    assert len(skipped.results) == 1
+    assert [row.name for row in skipped.results] == ["米游社", "米游币签到"]
     assert skipped.results[0].status == sfmys.state.RESULT_SKIPPED
-    assert skipped.results[0].name == "米游社"
-    assert [urlparse(str(r.url)).path for r in requests] == [
+    assert skipped.results[1].status == sfmys.state.RESULT_ALREADY
+    assert skipped.results[1].optional is True
+    assert [urlparse(str(r.url)).path for r in requests][:1] == [
         "/binding/api/getUserGameRolesByCookie"
     ]
+    assert "/apihub/wapi/getMissions" in [
+        urlparse(str(r.url)).path for r in requests
+    ]
+    assert not any("luna" in str(r.url) for r in requests)
+    assert len(sign_in_gids) == 3
 
 
 def test_miyoushe_initial_cookie_token_refresh(sfmys):
@@ -334,11 +340,12 @@ def test_miyoushe_initial_cookie_token_refresh(sfmys):
     )
     account = _account(sfmys, "stoken=stoken123; mid=mid123; stuid=10001")
     updates: list[tuple[str, str]] = []
-    outcome = __import__("asyncio").run(
-        provider.sign(_ctx(sfmys, account, updates))
-    )
+    ctx = _ctx(sfmys, account, updates)
+    ctx.coin_enabled = False
+    outcome = __import__("asyncio").run(provider.sign(ctx))
     assert outcome.results[0].status == sfmys.state.RESULT_SKIPPED
     assert outcome.results[0].reason == "未找到米游社绑定的游戏角色"
+    assert len(outcome.results) == 1
     assert len(updates) == 1
     field, value = updates[0]
     assert field == "MiyousheToken"

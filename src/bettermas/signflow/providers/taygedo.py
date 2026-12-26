@@ -51,6 +51,12 @@ APP_SIGNIN_URL = f"{BASE_URL}/apihub/api/signin"
 GAME_STATE_URL = f"{BASE_URL}/apihub/awapi/signin/state"
 GAME_REWARDS_URL = f"{BASE_URL}/apihub/awapi/sign/rewards"
 GAME_SIGN_URL = f"{BASE_URL}/apihub/awapi/sign"
+USER_TASKS_URL = f"{BASE_URL}/apihub/api/getUserTasks"
+RECOMMEND_POSTS_URL = f"{BASE_URL}/bbs/api/getRecommendPostList"
+POST_FULL_URL = f"{BASE_URL}/bbs/api/getPostFull"
+POST_LIKE_URL = f"{BASE_URL}/bbs/api/post/like"
+POST_SHARE_URL = f"{BASE_URL}/bbs/api/post/share"
+COIN_TASK_STATE_URL = f"{BASE_URL}/apihub/api/getUserCoinTaskState"
 CLOUD_USER_INFO_URL = "https://user.laohu.com/cloud/game/getUserInfo"
 LAOHU_SMS_SECRET = "89155cc4e8634ec5b1b6364013b23e3e"
 LAOHU_SMS_APP_ID = "10550"
@@ -181,6 +187,10 @@ def serialize_credential(credential: dict[str, Any]) -> str:
 
 
 def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
+    # 塔吉多部分接口在 accessToken 过期时直接返回 HTTP 402 空响应（无 JSON），
+    # 不能把它当成普通解析错误吞掉，否则上层会误判成“未绑定角色/无数据”。
+    if response.status_code in (401, 402):
+        raise _AuthError(f"{stage}鉴权失败（HTTP {response.status_code}）")
     try:
         data = response.json()
     except ValueError as exc:
@@ -215,13 +225,20 @@ def _is_auth_reason(reason: str) -> bool:
 
 
 def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> ValueError:
-    message = str(data.get("msg") or data.get("message") or "请求失败").strip()
-    code = data.get("code", "unknown")
-    lowered = message.lower()
+    raw_messages = [
+        str(data.get("msg") or "").strip(),
+        str(data.get("message") or "").strip(),
+    ]
+    message = next((item for item in raw_messages if item), "请求失败")
+    combined = " ".join(item for item in raw_messages if item)
+    code = str(data.get("code", "unknown")).strip()
+    lowered = combined.lower()
     if any(marker in lowered for marker in ("频繁", "风控", "安全验证", "captcha")):
         return _RiskError(f"{stage}触发风控：{message}")
-    if str(code).strip() in ("401", "4011", "22") or any(
-        marker in message for marker in ("登录", "未登录", "失效")
+    # 上游部分接口把提示放在 message 字段（msg 为空或为默认文案），且云异环
+    # 用的是“登陆失效”而非“登录失效”，这里合并两个字段一起判断，并覆盖 402 / 10004 过期码。
+    if code in ("401", "4011", "402", "10004", "22") or any(
+        marker in combined for marker in ("登录", "登陆", "未登录", "失效")
     ):
         return _AuthError(f"{stage}鉴权失败（code={code}）：{message}")
     return _ApiError(f"{stage}失败（HTTP {response.status_code}，code={code}）：{message}")
@@ -297,7 +314,8 @@ class TaygedoProvider:
         if not raw:
             raise SignError("未配置塔吉多凭据", code=ERR_AUTH, retryable=False)
         enabled = [key for key in GAME_NAMES if ctx.account.switch(f"{PLATFORM}:{key}", key != "cloud")]
-        if not enabled:
+        coin_enabled = bool(getattr(ctx, "taygedo_coin_enabled", False))
+        if not enabled and not coin_enabled:
             return Outcome(
                 results=[
                     GameResult(
@@ -358,8 +376,22 @@ class TaygedoProvider:
                             )
                             if index + 1 < len(roles):
                                 await self._sleep(0.5)
+                        if coin_enabled:
+                            results.append(
+                                await self._coin_tasks(client, access_token, uid, device_id)
+                            )
                     except (_AuthError, _RiskError) as exc:
                         auth_error = exc
+                if coin_enabled and not (access_token and uid) and auth_error is None:
+                    results.append(
+                        GameResult(
+                            key=f"{PLATFORM}:coin",
+                            name="塔塔币获取",
+                            status=RESULT_SKIPPED,
+                            reason="塔吉多凭据缺少 accessToken，无法执行塔塔币任务",
+                            optional=True,
+                        )
+                    )
                 if "cloud" in enabled and credential.get("cloudToken") and credential.get("cloudUserId"):
                     results.extend(await self._cloud(client, credential, account_name))
                 if auth_error is not None:
@@ -617,30 +649,75 @@ class TaygedoProvider:
         laohu_user_id: str,
         device_id: str,
     ) -> dict[str, str]:
-        headers = {
-            "platform": "android",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "deviceid": device_id,
-            "authorization": "",
-            "appversion": "1.1.0",
-            "uid": "10100300",
-            "User-Agent": APP_USER_AGENT,
-        }
         form = {
             "token": laohu_token,
             "userIdentity": laohu_user_id,
             "appId": USER_CENTER_APP_ID,
         }
-        response = await client.post(
-            USER_CENTER_LOGIN_URL, headers=headers, data=form
-        )
-        payload = _read_json(response, "塔吉多用户中心登录")
+
+        async def _request(
+            headers: dict[str, str],
+        ) -> tuple[httpx.Response, dict[str, Any]]:
+            response = await client.post(
+                USER_CENTER_LOGIN_URL, headers=headers, data=form
+            )
+            payload = _read_json(response, "塔吉多用户中心登录")
+            return response, payload
+
+        def _message(payload: dict[str, Any]) -> str:
+            return " ".join(
+                item
+                for item in (
+                    str(payload.get("msg") or "").strip(),
+                    str(payload.get("message") or "").strip(),
+                )
+                if item
+            )
+
+        # 当前客户端（1.2.5）协议：登录接口必须带 ds / appVersion / uid=0 /
+        # debug-uid / deviceId（驼峰）。旧版 1.1.0 请求头会被上游直接返回
+        # code=22 invalid request，导致短信验证码校验、老虎登录都成功却卡在
+        # 用户中心换 Token 这一步（界面报“塔吉多用户中心登录未完成：invalid request”）。
+        headers = {
+            "accept": "application/json, text/plain, */*",
+            "authorization": "",
+            "appVersion": NATIVE_VERSION,
+            "platform": "android",
+            "uid": "0",
+            "debug-uid": "3",
+            "deviceId": device_id,
+            "ds": _make_ds(),
+            "content-type": "application/x-www-form-urlencoded",
+            "user-agent": APP_USER_AGENT,
+        }
+        response, payload = await _request(headers)
+        # 兼容兜底：上游偶发返回 code=1“系统错误”时，按旧版 1.1.0 头再试一次。
+        if (
+            response.is_success
+            and _is_code(payload.get("code"), 1)
+            and "系统错误" in _message(payload)
+        ):
+            compat_headers = {
+                "platform": "android",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "deviceid": device_id,
+                "authorization": "",
+                "appversion": "1.1.0",
+                "uid": "10000000",
+                "User-Agent": APP_USER_AGENT,
+            }
+            try:
+                compat_response, compat_payload = await _request(compat_headers)
+            except Exception:
+                compat_response, compat_payload = response, payload
+            if compat_response.is_success and _is_code(compat_payload.get("code"), 0):
+                response, payload = compat_response, compat_payload
         if not (
             response.is_success
             and _is_code(payload.get("code"), 0)
             and isinstance(payload.get("data"), dict)
         ):
-            message = str(payload.get("msg") or payload.get("message") or "").strip()
+            message = _message(payload)
             if message and len(message) <= 80:
                 raise ValueError(f"塔吉多用户中心登录未完成：{message}")
             raise ValueError("塔吉多用户中心登录失败")
@@ -759,6 +836,327 @@ class TaygedoProvider:
                 reason=str(exc),
                 optional=True,
             )
+
+    # ── 塔塔币（金币）每日任务：签到 / 浏览 / 点赞 / 分享 ──────────────────────
+
+    async def _coin_tasks(
+        self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
+    ) -> GameResult:
+        key = f"{PLATFORM}:coin"
+        name = "塔塔币获取"
+        headers = _native_headers(access_token, uid, device_id)
+        try:
+            targets = await self._coin_task_remaining(client, headers)
+            had_pending = any(targets.values())
+            done = {"browse": 0, "like": 0, "share": 0}
+            errors: list[str] = []
+            if targets.get("signin", 0) > 0:
+                await self._bbs_coin_signin(client, access_token, uid, device_id)
+            posts: list[dict[str, Any]] = []
+            if any(targets.get(kind, 0) > 0 for kind in ("browse", "like", "share")):
+                posts = await self._recommend_posts(client, access_token, uid, device_id)
+            browsed: list[dict[str, Any]] = []
+            seen_post_ids: set[str] = set()
+            for post in posts:
+                post_id = str(post.get("postId") or "").strip()
+                if not post_id or post_id in seen_post_ids:
+                    continue
+                if done["browse"] >= targets.get("browse", 0):
+                    break
+                seen_post_ids.add(post_id)
+                await self._sleep(0.8)
+                try:
+                    detail = await self._post_full(client, headers, post_id)
+                    browsed.append({**post, **detail, "postId": post_id})
+                    done["browse"] += 1
+                except (_AuthError, _RiskError):
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"浏览帖子失败：{exc}")
+                    break
+            liked_ids: set[str] = set()
+            for post in [*browsed, *posts]:
+                if done["like"] >= targets.get("like", 0):
+                    break
+                post_id = str(post.get("postId") or "").strip()
+                if not post_id or post_id in liked_ids:
+                    continue
+                liked_ids.add(post_id)
+                if post.get("liked"):
+                    continue
+                await self._sleep(0.6)
+                try:
+                    await self._like_post(client, headers, post_id)
+                    done["like"] += 1
+                except (_AuthError, _RiskError):
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"点赞帖子失败：{exc}")
+            if done["share"] < targets.get("share", 0):
+                share_post = next(
+                    (
+                        item
+                        for item in [*browsed, *posts]
+                        if str(item.get("postId") or "").strip()
+                    ),
+                    None,
+                )
+                if share_post is None:
+                    errors.append("没有可分享的帖子")
+                else:
+                    await self._sleep(0.6)
+                    try:
+                        await self._share_post(
+                            client, headers, str(share_post["postId"])
+                        )
+                        done["share"] += 1
+                    except (_AuthError, _RiskError):
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"分享帖子失败：{exc}")
+            for kind, label in (("browse", "浏览"), ("like", "点赞"), ("share", "分享")):
+                need = targets.get(kind, 0)
+                if done[kind] < need and not any(label in item for item in errors):
+                    errors.append(f"{label}任务未完成（{done[kind]}/{need}）")
+            coin_text = await self._coin_state_text(client, access_token)
+            if errors:
+                return GameResult(
+                    key=key,
+                    name=name,
+                    status=RESULT_FAILED,
+                    reason="；".join(errors),
+                    reward=coin_text,
+                    optional=True,
+                )
+            status = RESULT_SUCCESS if had_pending else RESULT_ALREADY
+            return GameResult(
+                key=key,
+                name=name,
+                status=status,
+                reason="今日塔塔币任务已完成" if status == RESULT_ALREADY else "",
+                reward=coin_text,
+                optional=True,
+            )
+        except _AuthError:
+            raise
+        except _RiskError as exc:
+            return GameResult(
+                key=key,
+                name=name,
+                status=RESULT_RISK,
+                reason=str(exc),
+                optional=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return GameResult(
+                key=key,
+                name=name,
+                status=RESULT_FAILED,
+                reason=str(exc),
+                optional=True,
+            )
+
+    async def _coin_task_remaining(
+        self, client: httpx.AsyncClient, headers: dict[str, str]
+    ) -> dict[str, int]:
+        response = await client.get(
+            USER_TASKS_URL,
+            params={"gid": "1"},
+            headers=headers,
+            timeout=self._timeout,
+        )
+        data = _read_json(response, "塔吉多金币任务")
+        if not _is_code(data.get("code"), 0):
+            raise _api_error("塔吉多金币任务", response, data)
+        payload = data.get("data")
+        tasks = payload.get("task_list1") if isinstance(payload, dict) else None
+        if not isinstance(tasks, list):
+            raise ValueError("塔吉多金币任务列表格式无效")
+        code_map = {
+            "signin_c": "signin",
+            "browse_post_c": "browse",
+            "like_post_c": "like",
+            "share": "share",
+        }
+        remaining: dict[str, int] = {}
+        for item in tasks:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or item.get("taskKey") or "").strip()
+            kind = code_map.get(code)
+            if not kind:
+                continue
+            limit = _to_optional_int(item.get("limitTimes"))
+            complete = _to_optional_int(item.get("completeTimes")) or 0
+            if limit is None:
+                limit = 1 if kind in ("signin", "share") else 5
+            remaining[kind] = max(0, limit - complete)
+        if not remaining:
+            raise ValueError("未识别到塔吉多金币任务")
+        for kind in ("signin", "browse", "like", "share"):
+            remaining.setdefault(kind, 0)
+        return remaining
+
+    async def _bbs_coin_signin(
+        self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
+    ) -> None:
+        response = await client.post(
+            APP_SIGNIN_URL,
+            headers={
+                **_native_headers(access_token, uid, device_id),
+                "content-type": "application/x-www-form-urlencoded",
+            },
+            data={"communityId": "2"},
+            timeout=self._timeout,
+        )
+        data = _read_json(response, "塔吉多社区签到")
+        if _is_code(data.get("code"), 0):
+            return
+        message = str(data.get("msg") or data.get("message") or "").strip()
+        if _is_already_signed(message):
+            return
+        raise _api_error("塔吉多社区签到", response, data)
+
+    async def _recommend_posts(
+        self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
+    ) -> list[dict[str, Any]]:
+        headers = _native_headers(access_token, uid, device_id)
+        response = await client.get(
+            RECOMMEND_POSTS_URL,
+            params={"communityId": "2", "count": "20", "page": "1"},
+            headers=headers,
+            timeout=self._timeout,
+        )
+        data = _read_json(response, "塔吉多推荐帖子")
+        if not _is_code(data.get("code"), 0):
+            raise _api_error("塔吉多推荐帖子", response, data)
+        payload = data.get("data")
+        items: list[Any] = []
+        if isinstance(payload, list):
+            items = payload
+        elif isinstance(payload, dict):
+            for field in ("list", "posts", "postList", "items"):
+                value = payload.get(field)
+                if isinstance(value, list):
+                    items = value
+                    break
+        posts: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            post_id = item.get("postId") or item.get("id") or item.get("post_id")
+            if not post_id:
+                continue
+            self_op = (
+                item.get("selfOperation")
+                if isinstance(item.get("selfOperation"), dict)
+                else {}
+            )
+            liked = bool(
+                self_op.get("liked") or item.get("liked") or item.get("isLike")
+            )
+            posts.append({"postId": str(post_id), "liked": liked})
+        if not posts:
+            raise ValueError("塔吉多未返回可浏览的帖子")
+        return posts
+
+    async def _post_full(
+        self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
+    ) -> dict[str, Any]:
+        response = await client.get(
+            POST_FULL_URL,
+            params={"postId": post_id},
+            headers=headers,
+            timeout=self._timeout,
+        )
+        data = _read_json(response, "塔吉多浏览帖子")
+        if not _is_code(data.get("code"), 0):
+            message = str(data.get("msg") or data.get("message") or "").strip()
+            if _is_code(data.get("code"), 522) or _is_already_signed(message):
+                return {}
+            raise _api_error("塔吉多浏览帖子", response, data)
+        payload = data.get("data")
+        post = (
+            payload.get("post")
+            if isinstance(payload, dict) and isinstance(payload.get("post"), dict)
+            else payload
+        )
+        liked = False
+        if isinstance(post, dict):
+            self_op = (
+                post.get("selfOperation")
+                if isinstance(post.get("selfOperation"), dict)
+                else {}
+            )
+            liked = bool(self_op.get("liked"))
+        return {"liked": liked}
+
+    async def _like_post(
+        self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
+    ) -> None:
+        response = await client.post(
+            POST_LIKE_URL,
+            headers={
+                **headers,
+                "content-type": "application/x-www-form-urlencoded",
+            },
+            data={"postId": post_id},
+            timeout=self._timeout,
+        )
+        data = _read_json(response, "塔吉多点赞帖子")
+        if _is_code(data.get("code"), 0):
+            return
+        message = str(data.get("msg") or data.get("message") or "").strip()
+        if _is_code(data.get("code"), 522) or _is_already_signed(message):
+            return
+        raise _api_error("塔吉多点赞帖子", response, data)
+
+    async def _share_post(
+        self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
+    ) -> None:
+        response = await client.post(
+            POST_SHARE_URL,
+            headers={
+                **headers,
+                "content-type": "application/x-www-form-urlencoded",
+            },
+            data={"platform": "qq", "postId": post_id},
+            timeout=self._timeout,
+        )
+        data = _read_json(response, "塔吉多分享帖子")
+        if _is_code(data.get("code"), 0):
+            return
+        message = str(data.get("msg") or data.get("message") or "").strip()
+        if _is_code(data.get("code"), 522) or _is_already_signed(message):
+            return
+        raise _api_error("塔吉多分享帖子", response, data)
+
+    async def _coin_state_text(
+        self, client: httpx.AsyncClient, access_token: str
+    ) -> str:
+        try:
+            response = await client.get(
+                COIN_TASK_STATE_URL,
+                headers=_h5_headers(access_token),
+                timeout=self._timeout,
+            )
+            data = _read_json(response, "塔吉多塔塔币状态")
+            if not _is_code(data.get("code"), 0) or not isinstance(data.get("data"), dict):
+                return ""
+            state = data["data"]
+            today = _to_optional_int(state.get("todayCoin"))
+            limit = _to_optional_int(state.get("limitCoin"))
+            if today is not None and limit is not None:
+                return f"今日塔塔币 {today}/{limit}"
+            if today is not None:
+                return f"今日塔塔币 {today}"
+            for field in ("goldCoin", "goldNum", "totalCoin"):
+                gold = _to_optional_int(state.get(field))
+                if gold is not None:
+                    return f"塔塔币 {gold}"
+        except Exception:  # noqa: BLE001
+            return ""
+        return ""
 
     async def _game_task(
         self, client: httpx.AsyncClient, access_token: str, role: dict[str, str]
