@@ -774,6 +774,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           .join(',')
       }
       function activityNeedsCoverageSync() {
+        if (!activity.enabled || !activity.autoSync) return false
         const selected = [...new Set(activity.games.map(value => String(value || '')).filter(Boolean))]
         if (!selected.length) return false
         const syncInfo = activity.sync && typeof activity.sync === 'object' ? activity.sync : {}
@@ -897,8 +898,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             } else {
               showVerifyToast('fail', message || t('settings.activity.syncFailed'))
             }
-          } else if (!skipped && !activity.sync?.ok) {
-            showVerifyToast('fail', message || t('settings.activity.syncFailed'))
           }
         } catch (exception) {
           if (!silent) {
@@ -1879,28 +1878,34 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       async function saveSignflowAccount() {
         const editor = signflow.editor
         if (!editor || signflow.editorSaving) return
-        const name = String(editor.name || '').trim()
-        inlineValidation.signflowName.touched = true
-        inlineValidation.signflowName.typing = false
-        if (inlineSignflowName.value.state === 'invalid') {
-          focusInlineField('signflowName')
-          return
-        }
-        const tokens = {}
-        const pendingTokens = {}
-        SIGNFLOW_TOKEN_FIELDS.forEach(item => {
-          const value = String(editor.tokens[item.field] || '').trim()
-          if (value) tokens[item.field] = value
-          const credentialId = String(editor.pendingTokens?.[item.field] || '').trim()
-          if (!value && credentialId) pendingTokens[item.field] = credentialId
-        })
-        const gameSwitches = {}
-        Object.keys(editor.gameSwitches || {}).forEach(key => {
-          gameSwitches[key] = Boolean(editor.gameSwitches[key])
-        })
         signflow.editorSaving = true
         signflow.editorError = ''
         try {
+          // 待撤销的账号删除在 6 秒后才真正落库；保存前先结算，避免同名校验通过后
+          // 被后端以「已存在同名账号」打回。只有账号删除的撤销条目才需要在这里提前提交。
+          if (pendingUndoEntry?.kind === 'account') {
+            await flushPendingUndoDelete('save')
+            if (signflow.editor !== editor) return
+          }
+          const name = String(editor.name || '').trim()
+          inlineValidation.signflowName.touched = true
+          inlineValidation.signflowName.typing = false
+          if (inlineSignflowName.value.state === 'invalid') {
+            focusInlineField('signflowName')
+            return
+          }
+          const tokens = {}
+          const pendingTokens = {}
+          SIGNFLOW_TOKEN_FIELDS.forEach(item => {
+            const value = String(editor.tokens[item.field] || '').trim()
+            if (value) tokens[item.field] = value
+            const credentialId = String(editor.pendingTokens?.[item.field] || '').trim()
+            if (!value && credentialId) pendingTokens[item.field] = credentialId
+          })
+          const gameSwitches = {}
+          Object.keys(editor.gameSwitches || {}).forEach(key => {
+            gameSwitches[key] = Boolean(editor.gameSwitches[key])
+          })
           const payload = {
             name,
             tokens,
@@ -2033,8 +2038,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function isSignflowAccountPendingDelete(account) {
         const uid = String(account?.uid || '')
-        if (uid && hiddenSignflowAccountUids[uid]) return true
-        return Boolean(account?._softDeleted)
+        if (!uid) return false
+        if (hiddenSignflowAccountUids[uid]) return true
+        return Boolean(
+          pendingUndoEntry?.kind === 'account' && String(pendingUndoEntry.id || '') === uid
+        )
       }
 
       function findResolutionRuleIndex(entry, rules = behavior.resolution.rules) {
@@ -3059,7 +3067,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         } catch (err) {
           // 读取失败时使用 Motion Token 默认时长
         }
-        return readMotionMs('--dur-component', 280)
+        return readMotionMs('--bm-dur-component', 280)
       }
       function cancelCollapseMotion(el) {
         const prev = collapseMotionState.get(el)
@@ -3455,11 +3463,39 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (helpOpenKey.value) helpOpenKey.value = ''
       }
 
-      // 全局平滑滚动：拦截滚轮事件，用 rAF + 指数缓出把各滚动容器（页面、弹窗、内部列表）平滑滚到目标位置。
+      // BetterMas 平滑滚动：只接管设置页与插件弹层内的滚轮事件，用 rAF + 指数缓出把
+      // 各滚动容器（页面、弹窗、内部列表）平滑滚到目标位置，不拦截宿主其它区域的滚动。
       // 只接管滚轮；触控板事件会自然累加，滚动条拖动、点击、触摸和键盘保持原生行为。
+      // 系统开启「减少动态效果」时完全退回原生滚动。
       let disposeSmoothWheelScroll = null
       function installSmoothWheelScroll() {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+        const reducedMotionQuery =
+          typeof window.matchMedia === 'function'
+            ? window.matchMedia('(prefers-reduced-motion: reduce)')
+            : null
+        const prefersReducedMotion = () => Boolean(reducedMotionQuery && reducedMotionQuery.matches)
+        const OWNED_SCROLL_SELECTOR = [
+          ".mas-plugin-root[data-plugin-id='bettermas']",
+          '.bettermas-settings-page',
+          '[data-mas-popup-host]',
+          '.bettermas-modal',
+          '.bettermas-popconfirm',
+          '.bettermas-help-popover',
+          '.bettermas-help-tooltip',
+          '.bettermas-undo-snackbar',
+        ].join(', ')
+        const isOwnedWheelTarget = target => {
+          const el =
+            target && target.nodeType === 1
+              ? target
+              : target && target.parentElement
+                ? target.parentElement
+                : null
+          return Boolean(
+            el && typeof el.closest === 'function' && el.closest(OWNED_SCROLL_SELECTOR)
+          )
+        }
 
         const states = new WeakMap()
         const active = new Set()
@@ -3468,9 +3504,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
         const readScrollTau = () => {
           try {
-            const raw = getComputedStyle(document.documentElement).getPropertyValue('--dur-large')
+            const raw = getComputedStyle(document.documentElement).getPropertyValue('--bm-dur-large')
             const ms = parseFloat(raw)
-            // --dur-large（480ms）对应指数缓出的时间常数约 90ms：100px 滚动约 420ms 停稳。
+            // --bm-dur-large（480ms）对应指数缓出的时间常数约 90ms：100px 滚动约 420ms 停稳。
             if (Number.isFinite(ms) && ms > 0) return Math.max(55, Math.min(140, ms / 5.2))
           } catch (err) {
             // ignore
@@ -3607,6 +3643,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const onWheel = event => {
           if (event.defaultPrevented || event.ctrlKey || event.metaKey) return
           if (event.shiftKey) return
+          if (prefersReducedMotion()) return
+          if (!isOwnedWheelTarget(event.target)) return
           const rawDeltaY = event.deltaY
           if (!Number.isFinite(rawDeltaY) || Math.abs(rawDeltaY) < 0.01) return
           if (Math.abs(event.deltaX) > Math.abs(rawDeltaY)) return
@@ -3673,7 +3711,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
         if (typeof IntersectionObserver !== 'function') return () => {}
         if (typeof Element === 'undefined' || typeof Element.prototype.animate !== 'function') return () => {}
-        // 不跟随系统「关闭动画效果」跳过：部分 Windows 机器默认关闭系统动画，但仍需要在设置页看到滚动效果。
+        if (
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ) {
+          return () => {}
+        }
         // onMounted 时插件根节点可能还没挂进 document，改为监听 document 上的卡片插入。
         const revealRoot = document.documentElement || document.body
         if (!revealRoot) return () => {}
@@ -3685,9 +3728,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         let durLarge = 480
         try {
           const rootStyle = getComputedStyle(document.documentElement)
-          const tokenEase = rootStyle.getPropertyValue('--ease-enter').trim()
+          const tokenEase = rootStyle.getPropertyValue('--bm-ease-enter').trim()
           if (tokenEase) easeEnter = tokenEase
-          const tokenDur = parseFloat(rootStyle.getPropertyValue('--dur-large'))
+          const tokenDur = parseFloat(rootStyle.getPropertyValue('--bm-dur-large'))
           if (Number.isFinite(tokenDur) && tokenDur > 0) durLarge = tokenDur
         } catch (err) {
           // 令牌不可用时退回内置默认值

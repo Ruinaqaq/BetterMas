@@ -2571,7 +2571,7 @@ def _azurlane_cover_score(
             score -= 55
         if not matched_tokens and not (name_norm and name_norm in haystack):
             score -= 8
-    elif source == "date" and matched_tokens == 0:
+    elif source == "date" and matched_tokens == 0 and not (name_norm and name_norm in haystack):
         # 日期前缀图池混有当天其它活动的预告图 / 纪念图，标题对不上活动名时不能借用。
         return -9999.0
     if candidate.get("mime") == "image/gif":
@@ -3598,8 +3598,8 @@ async def sync_activities(
                 entry["coverCache"] = normalize_cover_cache(cached_static)
                 entry["coverFallback"] = False
 
-        # 单活动海报与精修静态图都找不到时，先借用同游戏其它活动的真实配图，
-        # 再用当前游戏版本的官方宣传图兜底，最后还有通用兜底图；绝不留下空封面。
+        # 单活动海报与精修静态图都找不到时，先使用当前游戏版本的官方宣传图兜底，
+        # 再借用同游戏其它活动的真实配图，最后还有通用兜底图；绝不留下空封面。
         game_cover_pool: dict[str, list[str]] = {}
         for entry in list(fresh.values()) + list(old_list):
             if entry.get("coverFallback"):
@@ -3660,9 +3660,10 @@ async def sync_activities(
                     by_url.get(entry["cover"], "")
                 )
 
-        # 极端情况下外链缺失且仍未写入本地缓存时，再补一张本地兜底图，保证 cover / coverCache 不同时为空。
+        # 极端情况下外链下载 / 缓存失败或仍未写入本地缓存时，再补一张本地兜底图，
+        # 保证 coverCache 始终可用（即使 cover 外链仍在，前端也能加载本地兜底）。
         for entry in fresh.values():
-            if entry.get("cover") or entry.get("coverCache"):
+            if entry.get("coverCache"):
                 continue
             fallback_asset = (
                 GAME_VERSION_FALLBACK_COVERS.get(entry["game"]) or GENERIC_FALLBACK_COVER

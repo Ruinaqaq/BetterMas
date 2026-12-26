@@ -555,8 +555,12 @@ def test_sync_activities_isolates_cover_cache_errors(activity_calendar, tmp_path
     by_name = {row["name"]: row for row in activities}
     assert outcome["ok"] is True
     assert len(activities) == 2
-    assert by_name["坏封面"].get("coverCache", "") == ""
+    # 外链封面下载失败时仍保留原始 cover，并补一张本地兜底图，保证 coverCache 不空。
+    assert by_name["坏封面"]["cover"] == "https://example.com/bad.jpg"
+    assert by_name["坏封面"]["coverFallback"] is True
+    assert ac.normalize_cover_cache(by_name["坏封面"].get("coverCache", ""))
     assert by_name["好封面"]["coverCache"] == "0123456789abcdef01234567.jpg"
+    assert by_name["好封面"]["coverFallback"] is False
 
 
 # ==================== 存储读写 ====================
@@ -623,6 +627,146 @@ def test_parse_sra_payload_does_not_use_version_cover_as_activity_cover(activity
     assert by_name["有独立配图"]["coverFallback"] is False
     assert by_name["缺配图"]["cover"] == ""
     assert by_name["缺配图"]["coverFallback"] is False
+
+
+def test_sync_activities_cover_fallback_chain(activity_calendar, tmp_path, monkeypatch):
+    ac = activity_calendar
+    now = _now()
+    shared = {
+        "startTime": "2026-12-21T04:00:00",
+        "endTime": "2027-01-10T03:59:59",
+    }
+
+    async def fake_fetch(code: str):
+        if code == "ww":
+            return {
+                "versionCover": "https://example.com/ww-version.jpg",
+                "activities": [{"name": "测试版本活动甲", **shared}],
+            }
+        if code == "end":
+            return {
+                "activities": [
+                    {
+                        "name": "测试游戏池甲",
+                        "cover": "https://example.com/end-own.jpg",
+                        **shared,
+                    },
+                    {"name": "测试游戏池乙", **shared},
+                ]
+            }
+        if code == "ba":
+            return {"activities": [{"name": "测试通用兜底", **shared}]}
+        if code == "azurlane":
+            return {"activities": [{"name": "测试碧蓝兜底", **shared}]}
+        return {"activities": []}
+
+    async def fake_cache_cover(url: object, cache_dir: object) -> str:
+        return "0123456789abcdef01234567.jpg"
+
+    monkeypatch.setattr(ac, "cache_cover", fake_cache_cover)
+    activities, outcome = asyncio.run(
+        ac.sync_activities(
+            ["ww", "end", "ba", "azurlane"], [], now, fetch=fake_fetch, cache_dir=tmp_path
+        )
+    )
+    by_name = {row["name"]: row for row in activities}
+    assert outcome["ok"] is True
+
+    # 1) 当前游戏版本官方宣传图优先作为兜底。
+    assert by_name["测试版本活动甲"]["cover"] == "https://example.com/ww-version.jpg"
+    assert by_name["测试版本活动甲"]["coverFallback"] is True
+    assert by_name["测试版本活动甲"]["coverCache"] == "0123456789abcdef01234567.jpg"
+
+    # 2) 没有版本封面时，借用同游戏其它活动的真实配图。
+    assert by_name["测试游戏池乙"]["cover"] == "https://example.com/end-own.jpg"
+    assert by_name["测试游戏池乙"]["coverFallback"] is True
+    assert by_name["测试游戏池乙"]["coverCache"] == "0123456789abcdef01234567.jpg"
+    assert by_name["测试游戏池甲"]["coverFallback"] is False
+
+    # 3) 版本封面和同游戏池都没有时，使用本地通用兜底图，存在游戏专属宣传图则优先用它。
+    generic_cache = by_name["测试通用兜底"].get("coverCache", "")
+    azurlane_cache = by_name["测试碧蓝兜底"].get("coverCache", "")
+    assert ac.normalize_cover_cache(generic_cache)
+    assert ac.normalize_cover_cache(azurlane_cache)
+    assert by_name["测试通用兜底"]["coverFallback"] is True
+    assert by_name["测试碧蓝兜底"]["coverFallback"] is True
+    assert azurlane_cache == ac.cache_static_cover_sync(
+        "azurlane-version-promo.jpg", tmp_path
+    )
+    assert azurlane_cache != generic_cache
+
+
+def test_azurlane_cover_score_filters_icons_videos_and_unrelated_date_images(
+    activity_calendar,
+):
+    ac = activity_calendar
+    name = "「冬日赠礼」"
+    page = "2026年12月18日维护公告"
+    good = {
+        "title": "「冬日赠礼」活动预告图",
+        "url": "https://example.com/winter.jpg",
+        "width": 1200,
+        "height": 600,
+        "mime": "image/jpeg",
+        "source": "date",
+    }
+    assert ac._azurlane_cover_score(name, page, good) > 0
+    bad_candidates = [
+        {"title": "「冬日赠礼」头像", "width": 128, "height": 128, "source": "date"},
+        {"title": "「冬日赠礼」表情包", "width": 800, "height": 450, "source": "date"},
+        {"title": "「冬日赠礼」pv封面", "width": 1280, "height": 720, "source": "search"},
+        {"title": "「其它活动」预告图", "width": 1200, "height": 600, "source": "date"},
+        {"title": "「冬日赠礼」预告图", "width": 280, "height": 160, "source": "date"},
+    ]
+    for candidate in bad_candidates:
+        assert ac._azurlane_cover_score(name, page, candidate) <= -9000
+
+
+def test_azurlane_version_cover_prefers_large_promo_and_fallback_index(
+    activity_calendar, monkeypatch
+):
+    ac = activity_calendar
+    page = "2026年12月18日维护公告"
+    promo = {
+        "title": "版本更新主视觉",
+        "url": "https://example.com/promo.jpg",
+        "width": 1600,
+        "height": 900,
+        "mime": "image/jpeg",
+        "source": "date",
+    }
+    date_files = {
+        page: [
+            {
+                "title": "活动头像",
+                "url": "https://example.com/icon.jpg",
+                "width": 128,
+                "height": 128,
+                "mime": "image/jpeg",
+                "source": "date",
+            },
+            {
+                "title": "活动主视觉",
+                "url": "https://example.com/vertical.jpg",
+                "width": 800,
+                "height": 1200,
+                "mime": "image/jpeg",
+                "source": "date",
+            },
+            promo,
+        ]
+    }
+    assert ac._azurlane_version_cover(page, date_files, {page: []}) == promo["url"]
+
+    monkeypatch.setattr(ac, "_azurlane_page_images", lambda base_page, cache: [])
+    monkeypatch.setattr(ac, "_azurlane_date_files", lambda prefix, cache: date_files[page])
+    monkeypatch.setattr(ac, "_azurlane_search_files", lambda query, cache: [])
+    fallback_indices: set[int] = set()
+    covers = ac._azurlane_resolve_covers(
+        [{"name": "神秘新活动", "page": page}], fallback_indices
+    )
+    assert covers == [promo["url"]]
+    assert fallback_indices == {0}
 
 
 def test_match_title_cover_and_static_cover_fallback(activity_calendar, tmp_path):

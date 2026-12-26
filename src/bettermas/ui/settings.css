@@ -91,8 +91,8 @@
 .bettermas-toast-enter-active,
 .bettermas-toast-leave-active {
   transition:
-    opacity var(--dur-micro) var(--ease-enter),
-    transform var(--dur-component) var(--ease-spring);
+    opacity var(--bm-dur-micro) var(--bm-ease-enter),
+    transform var(--bm-dur-component) var(--bm-ease-spring);
 }
 
 .bettermas-toast-enter-from {
@@ -266,8 +266,8 @@
   line-height: 1;
   cursor: pointer;
   transition:
-    color var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter);
+    color var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-editor .bettermas-help-trigger:hover,
@@ -326,8 +326,8 @@
   font-size: 13px;
   line-height: 20px;
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-editor-games-grid .ant-checkbox-wrapper > span:last-child {
@@ -464,7 +464,7 @@
   background: transparent;
   color: #e53935;
   cursor: pointer;
-  transition: color var(--dur-micro) var(--ease-enter);
+  transition: color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-editor-token-switch::before {
@@ -477,7 +477,7 @@
   border-style: solid;
   border-width: 0 0 10px 10px;
   border-color: transparent transparent currentColor transparent;
-  transition: border-color var(--dur-micro) var(--ease-enter);
+  transition: border-color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-editor-token-switch:hover,
@@ -789,8 +789,8 @@
   .bettermas-expand-content {
     overflow: hidden;
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-short) var(--ease-enter);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-short) var(--bm-ease-enter);
   }
 
   /* 顶部状态条 */
@@ -936,8 +936,8 @@
     line-height: 1;
     cursor: pointer;
     transition:
-      color var(--dur-micro) var(--ease-enter),
-      background-color var(--dur-micro) var(--ease-enter);
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-help-trigger:hover,
@@ -1023,8 +1023,8 @@
     border-radius: var(--ant-border-radius-sm);
     color: var(--ant-color-text-secondary);
     transition:
-      color var(--dur-micro) var(--ease-enter),
-      background-color var(--dur-micro) var(--ease-enter);
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-security-note .bettermas-note-dismiss.ant-btn:hover,
@@ -1136,9 +1136,9 @@
     border-radius: 10px;
     background: var(--ant-color-fill-quaternary);
     transition:
-      background-color var(--dur-micro) var(--ease-enter),
-      border-color var(--dur-micro) var(--ease-enter),
-      padding var(--dur-component) var(--ease-move);
+      background-color var(--bm-dur-micro) var(--bm-ease-enter),
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      padding var(--bm-dur-component) var(--bm-ease-move);
   }
 
   /* 没有规则时不显示灰色容器，仅保留空状态提示；新增第一条时容器同步展开。 */
@@ -1152,9 +1152,9 @@
   .bettermas-rule-item {
     overflow: hidden;
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-short) var(--ease-enter),
-      transform var(--dur-component) var(--ease-move);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-short) var(--bm-ease-enter),
+      transform var(--bm-dur-component) var(--bm-ease-move);
   }
 
   /* 多条规则共用同一块灰色背景，行与行之间用细分隔线区分。 */
@@ -1178,7 +1178,7 @@
   .bettermas-rule-process .ant-select-arrow .anticon,
   .bettermas-rule-resolution .ant-select-arrow .anticon,
   .bettermas-rule-mode .ant-select-arrow .anticon {
-    transition: transform var(--dur-short) var(--ease-move);
+    transition: transform var(--bm-dur-short) var(--bm-ease-move);
   }
 
   .bettermas-rule-script.ant-select-open .ant-select-arrow .anticon,
@@ -1618,8 +1618,8 @@
   .bettermas-activity-game-picker-expanded {
     overflow: hidden;
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-short) var(--ease-enter);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-short) var(--bm-ease-enter);
   }
 
   .bettermas-activity-game-picker-expanded-inner {
@@ -1881,8 +1881,8 @@
   .bettermas-activity-overview-body {
     overflow: hidden;
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-short) var(--ease-enter);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-short) var(--bm-ease-enter);
   }
 
   .bettermas-cal-toolbar {
@@ -2464,7 +2464,7 @@
     object-position: 50% 36%;
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--dur-micro) var(--ease-enter);
+    transition: opacity var(--bm-dur-micro) var(--bm-ease-enter);
     -webkit-mask-image: linear-gradient(
       to right,
       #000 var(--cal-art-fade-start, 66.67%),
@@ -2597,7 +2597,7 @@
   }
 
   .bettermas-cal-expand-icon {
-    transition: transform var(--dur-micro) var(--ease-move);
+    transition: transform var(--bm-dur-micro) var(--bm-ease-move);
   }
 
   .bettermas-cal-expand-icon--up {
@@ -3252,8 +3252,8 @@
   border-color: #389e0d !important;
   box-shadow: 0 0 0 3px rgba(56, 158, 13, 0.12) !important;
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    box-shadow var(--dur-micro) var(--ease-enter);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-inline-control.bettermas-inline-control--valid > .ant-input,
@@ -3277,8 +3277,8 @@
   border-color: #cf1322 !important;
   box-shadow: 0 0 0 3px rgba(207, 19, 34, 0.12) !important;
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    box-shadow var(--dur-micro) var(--ease-enter);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 /* 聚焦时保留合法 / 错误状态描边与光晕，不被默认蓝色焦点环覆盖 */
@@ -3363,8 +3363,8 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
   border-radius: 50%;
   color: #595959;
   transition:
-    background-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter);
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-modal .ant-modal-close-x {
@@ -3668,14 +3668,14 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 .bettermas-undo-enter-active,
 .bettermas-undo-leave-active {
   transition:
-    opacity var(--dur-overlay-in) var(--ease-enter),
-    transform var(--dur-overlay-in) var(--ease-enter);
+    opacity var(--bm-dur-overlay-in) var(--bm-ease-enter),
+    transform var(--bm-dur-overlay-in) var(--bm-ease-enter);
 }
 
 .bettermas-undo-leave-active {
   transition:
-    opacity var(--dur-overlay-out) var(--ease-exit),
-    transform var(--dur-overlay-out) var(--ease-exit);
+    opacity var(--bm-dur-overlay-out) var(--bm-ease-exit),
+    transform var(--bm-dur-overlay-out) var(--bm-ease-exit);
 }
 
 .bettermas-undo-enter-from,
@@ -3978,9 +3978,9 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   font-weight: 500;
   box-shadow: none !important;
   transition:
-    background-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter),
-    box-shadow var(--dur-micro) var(--ease-enter);
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popconfirm-buttons .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous) {
@@ -4043,7 +4043,7 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   width: 14px;
   height: 14px;
   opacity: 0;
-  transition: opacity var(--dur-micro) var(--ease-enter);
+  transition: opacity var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-optimistic-spinner-slot.is-visible {
@@ -4088,80 +4088,80 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
 :root {
   /* Spacing Scale：4px 基准，允许 0 与 4/8/12/16/20/24/32/40/48/64/80/96 */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --space-10: 40px;
-  --space-12: 48px;
-  --space-16: 64px;
-  --space-20: 80px;
-  --space-24: 96px;
+  --bm-space-1: 4px;
+  --bm-space-2: 8px;
+  --bm-space-3: 12px;
+  --bm-space-4: 16px;
+  --bm-space-5: 20px;
+  --bm-space-6: 24px;
+  --bm-space-8: 32px;
+  --bm-space-10: 40px;
+  --bm-space-12: 48px;
+  --bm-space-16: 64px;
+  --bm-space-20: 80px;
+  --bm-space-24: 96px;
 
   /* Radius Scale：xs/6 → sm/8 → md/10-12 → lg/18 → xl/24 → full */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md-sm: 10px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
-  --radius-full: 999px;
+  --bm-radius-xs: 6px;
+  --bm-radius-sm: 8px;
+  --bm-radius-md-sm: 10px;
+  --bm-radius-md: 12px;
+  --bm-radius-lg: 18px;
+  --bm-radius-xl: 24px;
+  --bm-radius-full: 999px;
 
   /* Elevation Scale：0 平面 → 1 微浮 → 2 悬浮 → 3 弹层 → 4 模态 */
-  --elevation-0: none;
-  --elevation-1:
+  --bm-elevation-0: none;
+  --bm-elevation-1:
     0 1px 2px rgba(16, 17, 26, 0.06),
     0 4px 12px -6px rgba(16, 17, 26, 0.08);
-  --elevation-2:
+  --bm-elevation-2:
     0 2px 4px rgba(16, 17, 26, 0.05),
     0 8px 20px -8px rgba(16, 17, 26, 0.12);
-  --elevation-3:
+  --bm-elevation-3:
     0 4px 8px rgba(16, 17, 26, 0.06),
     0 16px 36px -12px rgba(16, 17, 26, 0.18);
-  --elevation-4:
+  --bm-elevation-4:
     0 6px 12px rgba(16, 17, 26, 0.08),
     0 28px 70px -22px rgba(16, 17, 26, 0.32);
 
   /* Motion Tokens：入场快出慢停、出场慢出快停、位移顺滑、回弹仅用于小元素 */
-  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
-  --ease-move: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --dur-micro: 160ms;
-  --dur-short: 200ms;
-  --dur-component: 280ms;
-  --dur-large: 480ms;
-  --dur-overlay-in: 200ms;
-  --dur-overlay-out: 150ms;
+  --bm-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --bm-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --bm-ease-move: cubic-bezier(0.32, 0.72, 0, 1);
+  --bm-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --bm-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --bm-dur-micro: 160ms;
+  --bm-dur-short: 200ms;
+  --bm-dur-component: 280ms;
+  --bm-dur-large: 480ms;
+  --bm-dur-overlay-in: 200ms;
+  --bm-dur-overlay-out: 150ms;
 }
 
 /* ── 页面内：卡片对齐内部内容左右参考线，统一刻度与圆角/阴影/动效 ───── */
 @scope (.mas-plugin-root[data-plugin-id='bettermas']) {
   .bettermas-settings-page {
-    padding-bottom: var(--space-6);
+    padding-bottom: var(--bm-space-6);
   }
 
   /* 卡片作为平面容器：0 级阴影，靠描边区分；卡片间用中值间距 24 */
   .bettermas-settings-page .bettermas-settings-card {
-    padding: 0 var(--space-6) var(--space-2);
-    border-radius: var(--radius-md);
-    box-shadow: var(--elevation-0);
+    padding: 0 var(--bm-space-6) var(--bm-space-2);
+    border-radius: var(--bm-radius-md);
+    box-shadow: var(--bm-elevation-0);
     transition:
-      border-color var(--dur-micro) var(--ease-enter),
-      box-shadow var(--dur-micro) var(--ease-enter);
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page > .bettermas-settings-card.bettermas-behavior-card.bettermas-settings-card {
     margin-bottom: 0;
-    box-shadow: var(--elevation-0) !important;
+    box-shadow: var(--bm-elevation-0) !important;
   }
 
   .bettermas-settings-page > .bettermas-behavior-card {
-    margin-top: var(--space-6);
+    margin-top: var(--bm-space-6);
   }
 
   .bettermas-settings-page > .bettermas-behavior-card:first-child {
@@ -4169,149 +4169,149 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   }
 
   .bettermas-settings-page .bettermas-settings-card .section-header {
-    padding: var(--space-4) 0 var(--space-3);
+    padding: var(--bm-space-4) 0 var(--bm-space-3);
     margin: 0;
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-card-title {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-header-actions {
-    gap: var(--space-2) var(--space-3);
+    gap: var(--bm-space-2) var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-autosave-status {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-expand-button.ant-btn {
-    border-radius: var(--radius-full);
+    border-radius: var(--bm-radius-full);
   }
 
   .bettermas-settings-page .bettermas-expand-content {
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-micro) var(--ease-enter);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   /* 状态条：内边距 16，内部徽章/操作与下方表单面板内容同一左右参考线 */
   .bettermas-settings-page .bettermas-status-banner {
-    gap: var(--space-2) var(--space-4);
-    margin-bottom: var(--space-3);
-    padding: var(--space-2) var(--space-4);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-2) var(--bm-space-4);
+    margin-bottom: var(--bm-space-3);
+    padding: var(--bm-space-2) var(--bm-space-4);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-status-main {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-status-actions {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-account-tag-icon {
-    margin-inline-end: var(--space-1);
+    margin-inline-end: var(--bm-space-1);
   }
 
   /* 表单面板：统一 16px 内边距，内部所有字段/行统一从同一参考线开始 */
   .bettermas-settings-page .bettermas-form-panel {
-    padding: var(--space-4);
-    border-radius: var(--radius-md-sm);
-    box-shadow: var(--elevation-0);
-    transition: border-color var(--dur-micro) var(--ease-enter);
+    padding: var(--bm-space-4);
+    border-radius: var(--bm-radius-md-sm);
+    box-shadow: var(--bm-elevation-0);
+    transition: border-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-form-panel + .bettermas-rule-panel {
-    margin-top: var(--space-3);
+    margin-top: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-form-panel.bettermas-rule-panel {
-    padding: var(--space-4);
+    padding: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-fields {
-    gap: var(--space-4);
+    gap: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-field {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-field-label {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-help-trigger {
-    border-radius: var(--radius-full);
+    border-radius: var(--bm-radius-full);
     transition:
-      color var(--dur-micro) var(--ease-enter),
-      background-color var(--dur-micro) var(--ease-enter);
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-action-bar {
-    margin-top: var(--space-3);
-    gap: var(--space-3) var(--space-4);
+    margin-top: var(--bm-space-3);
+    gap: var(--bm-space-3) var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-form-footer-left {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-detected {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-fill-button {
-    padding-inline: var(--space-1);
+    padding-inline: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-settings-alert {
-    margin-top: var(--space-3);
-    border-radius: var(--radius-sm);
+    margin-top: var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-security-note {
-    margin-top: var(--space-3);
-    padding-right: var(--space-3);
-    border-radius: var(--radius-sm);
+    margin-top: var(--bm-space-3);
+    padding-right: var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-security-note .bettermas-note-dismiss.ant-btn {
-    border-radius: var(--radius-xs);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-settings-loading {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   /* 通用开关行（独立使用） */
   .bettermas-settings-page .bettermas-switch-row {
-    gap: var(--space-4);
-    margin-top: var(--space-4);
-    padding: var(--space-3) var(--space-4);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-4);
+    margin-top: var(--bm-space-4);
+    padding: var(--bm-space-3) var(--bm-space-4);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-switch-text {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-switch-title {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-runtime-note {
-    gap: var(--space-2);
-    margin-top: var(--space-3);
+    gap: var(--bm-space-2);
+    margin-top: var(--bm-space-3);
   }
 
   /* 表单面板内的开关行：与面板保持同一内边距，分隔线两端对齐面板内容 */
   .bettermas-settings-page .bettermas-form-panel > .bettermas-switch-row {
     margin-top: 0;
-    padding: var(--space-3) 0;
+    padding: var(--bm-space-3) 0;
     border-radius: 0;
   }
 
@@ -4324,24 +4324,24 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   }
 
   .bettermas-settings-page .bettermas-form-panel.bettermas-rule-panel > .bettermas-switch-row {
-    margin-top: var(--space-4);
-    padding-top: var(--space-4);
+    margin-top: var(--bm-space-4);
+    padding-top: var(--bm-space-4);
   }
 
   /* 分辨率规则：表头与行控件共享同一条竖线（表头补 1px 透明边框抵消列表描边） */
   .bettermas-settings-page .bettermas-rule-head {
     margin-top: 0;
-    padding: 0 var(--space-3) var(--space-2);
+    padding: 0 var(--bm-space-3) var(--bm-space-2);
     border-inline: 1px solid transparent;
   }
 
   .bettermas-settings-page .bettermas-rule-head-cell {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-rule-list {
-    padding: var(--space-1) var(--space-3);
-    border-radius: var(--radius-sm);
+    padding: var(--bm-space-1) var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-rule-list--empty {
@@ -4350,202 +4350,202 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   }
 
   .bettermas-settings-page .bettermas-rule-row {
-    padding: var(--space-2) 0;
-    gap: var(--space-2);
+    padding: var(--bm-space-2) 0;
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-rule-item {
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-micro) var(--ease-enter),
-      transform var(--dur-micro) var(--ease-move);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-micro) var(--bm-ease-enter),
+      transform var(--bm-dur-micro) var(--bm-ease-move);
   }
 
   .bettermas-settings-page .bettermas-rule-remove.ant-btn {
-    border-radius: var(--radius-sm);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-rule-toolbar {
-    gap: var(--space-2);
-    margin-top: var(--space-3);
+    gap: var(--bm-space-2);
+    margin-top: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-rule-toolbar .ant-btn {
-    padding: 0 var(--space-3);
-    border-radius: var(--radius-sm);
+    padding: 0 var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-rule-empty {
     margin-top: 0;
-    padding: var(--space-4);
-    border-radius: var(--radius-sm);
+    padding: var(--bm-space-4);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-rule-errors {
-    margin-top: var(--space-3);
-    border-radius: var(--radius-sm);
+    margin-top: var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-rule-errors-list {
-    padding-left: var(--space-5);
+    padding-left: var(--bm-space-5);
   }
 
   .bettermas-settings-page .bettermas-rule-hint {
-    margin-top: var(--space-2);
+    margin-top: var(--bm-space-2);
   }
 
   /* 日志汇总 */
   .bettermas-settings-page .bettermas-form-panel.bettermas-log-panel {
-    padding: var(--space-4);
+    padding: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-log-panel + .bettermas-log-panel,
   .bettermas-settings-page .bettermas-form-panel + .bettermas-log-panel,
   .bettermas-settings-page .bettermas-log-panel + .bettermas-form-panel {
-    margin-top: var(--space-3);
+    margin-top: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-log-section-title {
-    gap: var(--space-2);
-    margin-bottom: var(--space-3);
+    gap: var(--bm-space-2);
+    margin-bottom: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-log-empty {
-    padding: var(--space-4);
-    border-radius: var(--radius-sm);
+    padding: var(--bm-space-4);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-material-groups {
-    gap: var(--space-4);
-    padding-right: var(--space-1);
+    gap: var(--bm-space-4);
+    padding-right: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-material-group {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-material-group + .bettermas-material-group {
-    padding-top: var(--space-3);
+    padding-top: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-material-group-head {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-material-group-title {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-material-group-title::before {
-    border-radius: var(--radius-full);
+    border-radius: var(--bm-radius-full);
   }
 
   .bettermas-settings-page .bettermas-material-grid {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-log-material-actions {
-    margin-top: var(--space-3);
-    padding-top: var(--space-3);
+    margin-top: var(--bm-space-3);
+    padding-top: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-material-card {
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-2);
+    padding: var(--bm-space-2) var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-material-icon {
-    border-radius: var(--radius-sm);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-material-text {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-log-sources {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-log-source {
-    gap: var(--space-1);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-1);
+    padding: var(--bm-space-2) var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-log-clear.ant-btn {
-    padding-inline: var(--space-1);
+    padding-inline: var(--bm-space-1);
   }
 
   /* 活动日历 */
   .bettermas-settings-page .bettermas-activity-setting-row {
-    gap: var(--space-4);
-    padding: var(--space-3) 0;
+    gap: var(--bm-space-4);
+    padding: var(--bm-space-3) 0;
   }
 
   .bettermas-settings-page .bettermas-activity-setting-row--games {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-activity-games-header {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-activity-games-top-actions {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-activity-game-picker-expanded {
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-micro) var(--ease-enter);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-activity-game-picker-expanded-inner {
-    gap: var(--space-2);
-    padding-top: var(--space-2);
+    gap: var(--bm-space-2);
+    padding-top: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-activity-game-picker-compact {
-    gap: var(--space-2);
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-2);
+    padding: var(--bm-space-1) var(--bm-space-2);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-activity-game-picker-icon {
-    border-radius: var(--radius-xs);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-activity-game-picker-actions {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-activity-game-grid {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-activity-game-chip {
-    gap: var(--space-2);
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-2);
+    padding: var(--bm-space-1) var(--bm-space-2);
+    border-radius: var(--bm-radius-sm);
     transition:
-      border-color var(--dur-micro) var(--ease-enter),
-      background-color var(--dur-micro) var(--ease-enter),
-      color var(--dur-micro) var(--ease-enter),
-      box-shadow var(--dur-micro) var(--ease-enter);
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter),
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-activity-game-chip-icon {
-    border-radius: var(--radius-xs);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-activity-status-line {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-activity-section-head {
-    gap: var(--space-3);
-    margin-bottom: var(--space-3);
+    gap: var(--bm-space-3);
+    margin-bottom: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-activity-section-head .bettermas-log-section-title {
@@ -4553,170 +4553,170 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   }
 
   .bettermas-settings-page .bettermas-activity-section-tools {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-activity-overview-body {
     transition:
-      height var(--dur-component) var(--ease-move),
-      opacity var(--dur-micro) var(--ease-enter);
+      height var(--bm-dur-component) var(--bm-ease-move),
+      opacity var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-cal-toolbar {
-    gap: var(--space-2) var(--space-3);
-    margin-bottom: var(--space-2);
+    gap: var(--bm-space-2) var(--bm-space-3);
+    margin-bottom: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-cal-toolbar-actions {
-    gap: var(--space-1) var(--space-2);
+    gap: var(--bm-space-1) var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-cal-legend {
-    gap: var(--space-1) var(--space-3);
+    gap: var(--bm-space-1) var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-cal-legend-item {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-cal-games {
-    gap: var(--space-2);
-    margin-bottom: var(--space-2);
+    gap: var(--bm-space-2);
+    margin-bottom: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-cal-game-tab {
-    gap: var(--space-1);
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-full);
+    gap: var(--bm-space-1);
+    padding: 0 var(--bm-space-2);
+    border-radius: var(--bm-radius-full);
     transition:
-      background-color var(--dur-micro) var(--ease-enter),
-      border-color var(--dur-micro) var(--ease-enter),
-      color var(--dur-micro) var(--ease-enter);
+      background-color var(--bm-dur-micro) var(--bm-ease-enter),
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-cal-game-tab-icon {
-    border-radius: var(--radius-xs);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-cal-game-tab-count {
-    padding: 0 var(--space-1);
-    border-radius: var(--radius-full);
+    padding: 0 var(--bm-space-1);
+    border-radius: var(--bm-radius-full);
   }
 
   .bettermas-settings-page .bettermas-cal-nodes {
-    margin-bottom: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    margin-bottom: var(--bm-space-2);
+    padding: var(--bm-space-2) var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-cal-nodes-head {
-    gap: var(--space-1);
-    margin-bottom: var(--space-1);
+    gap: var(--bm-space-1);
+    margin-bottom: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-cal-nodes-list {
-    gap: var(--space-1) var(--space-2);
+    gap: var(--bm-space-1) var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-cal-node {
     box-sizing: border-box;
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
     height: 20px;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-xs);
+    padding: 0 var(--bm-space-2);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-cal-node-kind {
-    padding: 0 var(--space-1);
-    border-radius: var(--radius-xs);
+    padding: 0 var(--bm-space-1);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-cal-node-game {
-    border-radius: var(--radius-xs);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-cal-side,
   .bettermas-settings-page .bettermas-cal-main {
-    padding-bottom: var(--space-3);
+    padding-bottom: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-cal-label {
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3);
+    gap: var(--bm-space-3);
+    padding: var(--bm-space-3) var(--bm-space-4) var(--bm-space-3) var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-cal-avatar {
-    border-radius: var(--radius-md-sm);
+    border-radius: var(--bm-radius-md-sm);
   }
 
   .bettermas-settings-page .bettermas-cal-label-text {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-cal-label-hint {
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-full);
+    padding: var(--bm-space-1) var(--bm-space-2);
+    border-radius: var(--bm-radius-full);
   }
 
   .bettermas-settings-page .bettermas-cal-bar {
-    border-radius: var(--radius-md-sm);
-    transition: filter var(--dur-micro) var(--ease-enter);
+    border-radius: var(--bm-radius-md-sm);
+    transition: filter var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-cal-bar-title {
-    left: var(--space-4);
+    left: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-cal-bar-meta {
-    right: var(--space-3);
-    gap: var(--space-1);
+    right: var(--bm-space-3);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-cal-time-tag {
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-sm);
+    padding: var(--bm-space-1) var(--bm-space-2);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-cal-now {
-    top: calc(var(--cal-head-h) + var(--space-3));
+    top: calc(var(--cal-head-h) + var(--bm-space-3));
     margin-left: 0;
     transform: translateX(-50%);
-    border-radius: var(--radius-xs);
+    border-radius: var(--bm-radius-xs);
   }
 
   .bettermas-settings-page .bettermas-cal-empty {
-    padding: var(--space-4);
+    padding: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-cal-footer {
-    gap: var(--space-2) var(--space-3);
-    padding: var(--space-2) 0 0;
+    gap: var(--bm-space-2) var(--bm-space-3);
+    padding: var(--bm-space-2) 0 0;
   }
 
   .bettermas-settings-page .bettermas-cal-hint {
-    padding: var(--space-1) 0;
+    padding: var(--bm-space-1) 0;
   }
 
   .bettermas-settings-page .bettermas-cal-expand-btn.ant-btn {
-    padding: 0 var(--space-1);
-    border-radius: var(--radius-sm);
+    padding: 0 var(--bm-space-1);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-cal-expand-icon {
-    transition: transform var(--dur-micro) var(--ease-move);
+    transition: transform var(--bm-dur-micro) var(--bm-ease-move);
   }
 
   /* 日历面板与其它表单面板共用 16px 内边距，标题/节点/说明共用同一左右参考线 */
   .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel {
-    padding: var(--space-4);
+    padding: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel--collapsed {
-    padding: var(--space-3) var(--space-4);
+    padding: var(--bm-space-3) var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel .bettermas-activity-section-head {
-    margin-bottom: var(--space-2);
+    margin-bottom: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel--collapsed .bettermas-activity-section-head {
@@ -4725,126 +4725,126 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
   /* 游戏社区签到 */
   .bettermas-settings-page .bettermas-sf {
-    gap: var(--space-4);
+    gap: var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-sf-panel {
-    padding: var(--space-4);
-    border-radius: var(--radius-md-sm);
+    padding: var(--bm-space-4);
+    border-radius: var(--bm-radius-md-sm);
   }
 
   .bettermas-settings-page .bettermas-sf-section-head {
-    gap: var(--space-2) var(--space-3);
-    margin-bottom: var(--space-3);
-    padding-bottom: var(--space-3);
+    gap: var(--bm-space-2) var(--bm-space-3);
+    margin-bottom: var(--bm-space-3);
+    padding-bottom: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-sf-account-toolbar {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-sf-actions {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-sf-actions .ant-btn,
   .bettermas-settings-page .bettermas-sf-account-toolbar > .ant-btn {
-    border-radius: var(--radius-sm);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-sf-account-toolbar .bettermas-sf-actions .ant-btn {
-    padding-inline: var(--space-2);
+    padding-inline: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-sf-error {
-    margin-bottom: var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    margin-bottom: var(--bm-space-3);
+    padding: var(--bm-space-2) var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-sf-accounts {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-sf-panel .bettermas-log-empty {
-    padding: var(--space-6) var(--space-4);
+    padding: var(--bm-space-6) var(--bm-space-4);
   }
 
   .bettermas-settings-page .bettermas-sf-account {
-    gap: var(--space-4);
-    padding: var(--space-3) var(--space-4);
-    border-radius: var(--radius-md-sm);
+    gap: var(--bm-space-4);
+    padding: var(--bm-space-3) var(--bm-space-4);
+    border-radius: var(--bm-radius-md-sm);
     transition:
-      border-color var(--dur-micro) var(--ease-enter),
-      box-shadow var(--dur-micro) var(--ease-enter);
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-sf-account:hover {
-    box-shadow: var(--elevation-2);
+    box-shadow: var(--bm-elevation-2);
   }
 
   .bettermas-settings-page .bettermas-sf-account-main {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-sf-account-title {
-    gap: var(--space-3);
+    gap: var(--bm-space-3);
   }
 
   .bettermas-settings-page .bettermas-sf-account-icon {
-    border-radius: var(--radius-sm);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-sf-account-text {
-    gap: var(--space-1);
+    gap: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-sf-account-actions {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-sf-account-actions > .ant-switch {
-    margin-inline: 0 var(--space-1);
+    margin-inline: 0 var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-sf-account-actions .ant-btn {
-    padding-inline: var(--space-2);
-    border-radius: var(--radius-sm);
+    padding-inline: var(--bm-space-2);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .bettermas-sf-tokens {
-    gap: var(--space-2);
-    padding-top: var(--space-1);
+    gap: var(--bm-space-2);
+    padding-top: var(--bm-space-1);
   }
 
   .bettermas-settings-page .bettermas-sf-token {
     height: 24px;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-sm);
+    padding: 0 var(--bm-space-2);
+    border-radius: var(--bm-radius-sm);
     transition:
-      border-color var(--dur-micro) var(--ease-enter),
-      box-shadow var(--dur-micro) var(--ease-enter);
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .bettermas-sf-account-warning {
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    gap: var(--bm-space-2);
+    padding: var(--bm-space-2) var(--bm-space-3);
+    border-radius: var(--bm-radius-sm);
   }
 
   /* 控件基础：输入框/选择器/普通按钮统一 8px 圆角与刻度内边距 */
   .bettermas-settings-page .ant-input,
   .bettermas-settings-page .ant-input-affix-wrapper,
   .bettermas-settings-page .ant-select-selector {
-    border-radius: var(--radius-sm);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .ant-input {
-    padding-inline: var(--space-3);
+    padding-inline: var(--bm-space-3);
   }
 
   .bettermas-settings-page .ant-input-affix-wrapper {
-    padding-inline: var(--space-3);
+    padding-inline: var(--bm-space-3);
   }
 
   .bettermas-settings-page .ant-input-affix-wrapper > .ant-input {
@@ -4852,53 +4852,53 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   }
 
   .bettermas-settings-page .ant-input-number-input {
-    padding-inline: var(--space-3);
+    padding-inline: var(--bm-space-3);
   }
 
   .bettermas-settings-page .ant-select-single .ant-select-selector {
-    padding-inline: var(--space-3);
+    padding-inline: var(--bm-space-3);
   }
 
   .bettermas-settings-page .ant-btn:not(.bettermas-expand-button):not(.ant-btn-circle):not(.ant-btn-round):not(.bettermas-note-dismiss) {
-    border-radius: var(--radius-sm);
+    border-radius: var(--bm-radius-sm);
     transition:
-      color var(--dur-micro) var(--ease-enter),
-      background-color var(--dur-micro) var(--ease-enter),
-      border-color var(--dur-micro) var(--ease-enter),
-      box-shadow var(--dur-micro) var(--ease-enter);
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter),
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-settings-page .ant-btn-primary:not(:disabled) {
-    box-shadow: var(--elevation-1);
+    box-shadow: var(--bm-elevation-1);
   }
 
   .bettermas-settings-page .ant-btn-primary:not(:disabled):hover {
-    box-shadow: var(--elevation-2);
+    box-shadow: var(--bm-elevation-2);
   }
 
   .bettermas-settings-page .ant-btn-primary:not(:disabled):active {
-    box-shadow: var(--elevation-0);
+    box-shadow: var(--bm-elevation-0);
   }
 
   .bettermas-settings-page .ant-input,
   .bettermas-settings-page .ant-input-affix-wrapper,
   .bettermas-settings-page .ant-select-selector {
     transition:
-      border-color var(--dur-micro) var(--ease-enter),
-      box-shadow var(--dur-micro) var(--ease-enter),
-      background-color var(--dur-micro) var(--ease-enter);
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   /* 徽章/标签：胶囊只用于徽章、按钮和头像 */
   .bettermas-settings-page .ui-chip {
-    gap: var(--space-1);
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-full);
+    gap: var(--bm-space-1);
+    padding: 0 var(--bm-space-2);
+    border-radius: var(--bm-radius-full);
   }
 
   .bettermas-settings-page .ant-tag {
-    padding-inline: var(--space-2);
-    border-radius: var(--radius-full);
+    padding-inline: var(--bm-space-2);
+    border-radius: var(--bm-radius-full);
   }
 
   .bettermas-settings-page .anticon.anticon-calendar,
@@ -4913,15 +4913,15 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   .bettermas-settings-page .section-header h3,
   .bettermas-settings-page .section-header .ui-section-card-title,
   .bettermas-settings-page .section-header .ui-section-card-actions {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-settings-card .section-header h3 {
-    gap: var(--space-2);
+    gap: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-status-actions .ant-btn:not(.ant-btn-sm) {
-    padding-inline: var(--space-4);
+    padding-inline: var(--bm-space-4);
   }
 
   .bettermas-settings-page .ant-tag > span {
@@ -4929,12 +4929,12 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   }
 
   .bettermas-settings-page .ant-btn-sm {
-    padding-inline: var(--space-2);
+    padding-inline: var(--bm-space-2);
   }
 
   .bettermas-settings-page .bettermas-save-button.ant-btn {
-    padding-inline: var(--space-5);
-    border-radius: var(--radius-sm);
+    padding-inline: var(--bm-space-5);
+    border-radius: var(--bm-radius-sm);
   }
 
   .bettermas-settings-page .ant-switch .ant-switch-inner,
@@ -4950,175 +4950,175 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
   .bettermas-settings-page .ant-select-single .ant-select-selector .ant-select-selection-item,
   .bettermas-settings-page .ant-select-single .ant-select-selector .ant-select-selection-placeholder {
-    padding-inline-end: var(--space-5);
+    padding-inline-end: var(--bm-space-5);
   }
 
   /* 小屏下仍保持 4px 刻度 */
   @media (max-width: 720px) {
     .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel,
     .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel--collapsed {
-      padding: var(--space-3);
+      padding: var(--bm-space-3);
     }
 
     .bettermas-settings-page .bettermas-cal-nodes {
-      padding: var(--space-2);
+      padding: var(--bm-space-2);
     }
 
     .bettermas-settings-page .bettermas-cal-games {
-      gap: var(--space-1);
-      margin-bottom: var(--space-2);
+      gap: var(--bm-space-1);
+      margin-bottom: var(--bm-space-2);
     }
 
     .bettermas-settings-page .bettermas-cal-game-tab {
-      gap: var(--space-1);
-      padding: 0 var(--space-2);
+      gap: var(--bm-space-1);
+      padding: 0 var(--bm-space-2);
     }
 
     .bettermas-settings-page .bettermas-cal-game-tab-icon {
-      border-radius: var(--radius-xs);
+      border-radius: var(--bm-radius-xs);
     }
 
     .bettermas-settings-page .bettermas-cal-label {
-      gap: var(--space-2);
-      padding: var(--space-2);
+      gap: var(--bm-space-2);
+      padding: var(--bm-space-2);
     }
 
     .bettermas-settings-page .bettermas-cal-avatar {
-      border-radius: var(--radius-sm);
+      border-radius: var(--bm-radius-sm);
     }
 
     .bettermas-settings-page .bettermas-cal-label-hint {
-      padding: var(--space-1) var(--space-2);
+      padding: var(--bm-space-1) var(--bm-space-2);
     }
 
     .bettermas-settings-page .bettermas-cal-time-tag {
-      padding: var(--space-1) var(--space-2);
-      border-radius: var(--radius-xs);
+      padding: var(--bm-space-1) var(--bm-space-2);
+      border-radius: var(--bm-radius-xs);
     }
 
     .bettermas-settings-page .bettermas-cal-bar-title {
-      left: var(--space-3);
+      left: var(--bm-space-3);
     }
 
     .bettermas-settings-page .bettermas-cal-bar-meta {
-      right: var(--space-2);
+      right: var(--bm-space-2);
     }
 
     .bettermas-settings-page .bettermas-cal-footer {
-      padding: var(--space-2) 0;
+      padding: var(--bm-space-2) 0;
     }
 
     .bettermas-settings-page .bettermas-cal-hint {
-      padding: var(--space-1) 0 0;
+      padding: var(--bm-space-1) 0 0;
     }
 
     .bettermas-settings-page .bettermas-fields {
-      gap: var(--space-3);
+      gap: var(--bm-space-3);
     }
 
     .bettermas-settings-page .bettermas-rule-row {
-      gap: var(--space-2);
-      padding: var(--space-2) 0;
+      gap: var(--bm-space-2);
+      padding: var(--bm-space-2) 0;
     }
 
     .bettermas-settings-page .bettermas-sf-account {
-      gap: var(--space-3);
-      padding: var(--space-3);
+      gap: var(--bm-space-3);
+      padding: var(--bm-space-3);
     }
 
     .bettermas-settings-page .bettermas-sf-account-actions {
-      padding-top: var(--space-1);
+      padding-top: var(--bm-space-1);
     }
   }
 }
 
 /* ── 弹窗 / 编辑账号 / 短信验证码 / OTP：统一刻度、圆角、阴影与动效 ───── */
 .bettermas-sf-editor-modal .ant-modal-content {
-  padding: var(--space-6);
-  border-radius: var(--radius-lg);
+  padding: var(--bm-space-6);
+  border-radius: var(--bm-radius-lg);
 }
 
 .bettermas-sf-editor-modal .ant-modal-header {
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--bm-space-4);
 }
 
 .bettermas-sf-editor-title {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-editor {
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
 }
 
 .bettermas-sf-editor .bettermas-field {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-editor .bettermas-help-trigger {
-  border-radius: var(--radius-full);
+  border-radius: var(--bm-radius-full);
   transition:
-    color var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter);
+    color var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-editor-section {
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border-radius: var(--radius-md-sm);
+  gap: var(--bm-space-3);
+  padding: var(--bm-space-4);
+  border-radius: var(--bm-radius-md-sm);
 }
 
 .bettermas-sf-editor-section-head {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-editor-games-grid {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-editor-games-grid .ant-checkbox-wrapper {
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  gap: var(--bm-space-2);
+  padding: var(--bm-space-2) var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-editor-game {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-editor-game-icon {
-  border-radius: var(--radius-xs);
+  border-radius: var(--bm-radius-xs);
 }
 
 .bettermas-sf-editor-token-list {
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
 }
 
 .bettermas-sf-editor-token {
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
 }
 
 .bettermas-sf-editor-token > .ant-input-affix-wrapper {
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-editor-token-qr.ant-btn {
-  gap: var(--space-1);
-  padding-inline: var(--space-2);
-  border-radius: var(--radius-sm);
+  gap: var(--bm-space-1);
+  padding-inline: var(--bm-space-2);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-editor-error {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  padding: var(--bm-space-2) var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-editor-actions {
-  gap: var(--space-3);
-  padding-top: var(--space-4);
+  gap: var(--bm-space-3);
+  padding-top: var(--bm-space-4);
 }
 
 /* 账号编辑弹窗内容较长时主体内部滚动，操作栏吸底，保证「保存账号 / 取消」始终可见。 */
@@ -5126,358 +5126,358 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   position: sticky;
   bottom: 0;
   z-index: 3;
-  padding-bottom: var(--space-1);
+  padding-bottom: var(--bm-space-1);
   background: var(--ant-color-bg-container, #ffffff);
 }
 
 .bettermas-sf-editor-actions .ant-btn {
-  border-radius: var(--radius-sm);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-modal .ant-modal-content {
-  padding: var(--space-6);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--elevation-4);
+  padding: var(--bm-space-6);
+  border-radius: var(--bm-radius-lg);
+  box-shadow: var(--bm-elevation-4);
 }
 
 .bettermas-modal .ant-modal-header {
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--bm-space-4);
 }
 
 .bettermas-modal-desc {
-  margin: 0 0 var(--space-3);
+  margin: 0 0 var(--bm-space-3);
 }
 
 .bettermas-sf-sms-modal .ant-modal-content {
-  padding: var(--space-6);
-  border-radius: var(--radius-lg);
+  padding: var(--bm-space-6);
+  border-radius: var(--bm-radius-lg);
 }
 
 .bettermas-sf-sms-modal .ant-modal-header {
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--bm-space-4);
 }
 
 .bettermas-sf-sms {
-  gap: var(--space-4);
+  gap: var(--bm-space-4);
 }
 
 .bettermas-sf-sms-field {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-sms-field > .ant-input {
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-sms-code-row {
-  gap: var(--space-2);
+  gap: var(--bm-space-2);
 }
 
 .bettermas-sf-sms-code-row .ant-input {
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-sms-send.ant-btn {
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-sms-message {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  padding: var(--bm-space-2) var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-sms-actions {
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
 }
 
 .bettermas-sf-sms-actions .ant-btn {
-  border-radius: var(--radius-sm);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-captcha-frame {
-  border-radius: var(--radius-md);
+  border-radius: var(--bm-radius-md);
 }
 
 .bettermas-sf-captcha-error {
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
 }
 
 /* OTP 验证码格子输入 */
 .bettermas-sf-sms-modal .bettermas-sf-sms-code-head {
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
 }
 
 .bettermas-sf-sms-modal .bettermas-sf-sms-code-head .bettermas-sf-sms-send.ant-btn {
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-sf-sms-modal .bettermas-sf-otp {
-  gap: var(--space-2);
-  margin-top: var(--space-1);
+  gap: var(--bm-space-2);
+  margin-top: var(--bm-space-1);
 }
 
 .bettermas-sf-sms-modal .bettermas-sf-otp-box {
-  border-radius: var(--radius-sm);
+  border-radius: var(--bm-radius-sm);
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    box-shadow var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-sf-sms-modal .bettermas-sf-otp-sep {
-  width: var(--space-3);
+  width: var(--bm-space-3);
 }
 
 /* 内联校验 */
 .bettermas-sf-sms-modal .bettermas-sf-sms-field .bettermas-inline-control > .ant-input {
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-inline-check {
-  right: var(--space-3);
+  right: var(--bm-space-3);
 }
 
 .bettermas-inline-control--valid > .ant-input-password + .bettermas-inline-check {
-  right: var(--space-8);
+  right: var(--bm-space-8);
 }
 
 .bettermas-inline-message {
-  margin-top: var(--space-1);
+  margin-top: var(--bm-space-1);
 }
 
 .bettermas-inline-control.bettermas-inline-control--valid > .ant-input,
 .bettermas-settings-page .bettermas-inline-control--valid > .ant-input,
 .bettermas-sf-editor .bettermas-inline-control--valid > .ant-input,
 .bettermas-sf-sms-modal .bettermas-sf-sms-field .bettermas-inline-control--valid > .ant-input {
-  padding-inline-end: var(--space-8) !important;
+  padding-inline-end: var(--bm-space-8) !important;
 }
 
 .bettermas-inline-control--valid > .ant-input-affix-wrapper .ant-input {
-  padding-inline-end: var(--space-5) !important;
+  padding-inline-end: var(--bm-space-5) !important;
 }
 
 /* 模态框确认区、按钮与动效 */
 .bettermas-modal .ant-modal-confirm .ant-modal-confirm-body-wrapper {
-  padding-right: var(--space-6);
+  padding-right: var(--bm-space-6);
 }
 
 .bettermas-modal .ant-modal-confirm-btns {
-  gap: var(--space-2);
-  margin-top: var(--space-5);
+  gap: var(--bm-space-2);
+  margin-top: var(--bm-space-5);
 }
 
 .bettermas-modal .ant-modal-confirm-btns .ant-btn {
-  border-radius: var(--radius-sm);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-modal .ant-btn {
   transition:
-    color var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter),
-    border-color var(--dur-micro) var(--ease-enter),
-    box-shadow var(--dur-micro) var(--ease-enter);
+    color var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-modal .ant-btn-primary:not(:disabled) {
-  box-shadow: var(--elevation-1);
+  box-shadow: var(--bm-elevation-1);
 }
 
 .bettermas-modal .ant-btn-primary:not(:disabled):hover {
-  box-shadow: var(--elevation-2);
+  box-shadow: var(--bm-elevation-2);
 }
 
 .bettermas-modal .ant-btn-primary:not(:disabled):active {
-  box-shadow: var(--elevation-0);
+  box-shadow: var(--bm-elevation-0);
 }
 
 .bettermas-sf-qr-actions .ant-btn,
 .bettermas-sf-captcha-actions .ant-btn {
-  border-radius: var(--radius-sm);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-modal .ant-modal.ant-zoom-enter,
 .bettermas-modal .ant-modal.ant-zoom-appear,
 .bettermas-modal .ant-modal.ant-zoom-enter.ant-zoom-enter-active,
 .bettermas-modal .ant-modal.ant-zoom-appear.ant-zoom-appear-active {
-  animation-duration: var(--dur-overlay-in) !important;
-  animation-timing-function: var(--ease-enter) !important;
+  animation-duration: var(--bm-dur-overlay-in) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
 }
 
 .bettermas-modal .ant-modal.ant-zoom-leave,
 .bettermas-modal .ant-modal.ant-zoom-leave.ant-zoom-leave-active {
-  animation-duration: var(--dur-overlay-out) !important;
-  animation-timing-function: var(--ease-exit) !important;
+  animation-duration: var(--bm-dur-overlay-out) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
 }
 
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-enter,
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-appear,
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-enter.ant-fade-enter-active,
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-appear.ant-fade-appear-active {
-  animation-duration: var(--dur-overlay-in) !important;
-  animation-timing-function: var(--ease-enter) !important;
+  animation-duration: var(--bm-dur-overlay-in) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
 }
 
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-leave,
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-leave.ant-fade-leave-active {
-  animation-duration: var(--dur-overlay-out) !important;
-  animation-timing-function: var(--ease-exit) !important;
+  animation-duration: var(--bm-dur-overlay-out) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
 }
 
 /* 撤销提示条 */
 .bettermas-undo-snackbar {
-  bottom: var(--space-16);
-  gap: var(--space-4);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  box-shadow: var(--elevation-3);
+  bottom: var(--bm-space-16);
+  gap: var(--bm-space-4);
+  padding: var(--bm-space-3) var(--bm-space-4);
+  border-radius: var(--bm-radius-md);
+  box-shadow: var(--bm-elevation-3);
 }
 
 .bettermas-undo-snackbar-action {
   margin: 0;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
+  padding: var(--bm-space-1) var(--bm-space-2);
+  border-radius: var(--bm-radius-sm);
   transition:
-    background-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter);
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .bettermas-undo-enter-active {
   transition:
-    opacity var(--dur-overlay-in) var(--ease-enter),
-    transform var(--dur-overlay-in) var(--ease-enter);
+    opacity var(--bm-dur-overlay-in) var(--bm-ease-enter),
+    transform var(--bm-dur-overlay-in) var(--bm-ease-enter);
 }
 
 .bettermas-undo-leave-active {
   transition:
-    opacity var(--dur-overlay-out) var(--ease-exit),
-    transform var(--dur-overlay-out) var(--ease-exit);
+    opacity var(--bm-dur-overlay-out) var(--bm-ease-exit),
+    transform var(--bm-dur-overlay-out) var(--bm-ease-exit);
 }
 
 /* 空状态 */
 .bettermas-settings-page .bettermas-empty-state {
-  padding: var(--space-6);
-  border-radius: var(--radius-md);
+  padding: var(--bm-space-6);
+  border-radius: var(--bm-radius-md);
 }
 
 .bettermas-settings-page .bettermas-empty-state--compact {
-  padding: var(--space-5) var(--space-4);
+  padding: var(--bm-space-5) var(--bm-space-4);
 }
 
 .bettermas-settings-page .bettermas-empty-illustration {
-  margin: 0 0 var(--space-4);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--elevation-1);
+  margin: 0 0 var(--bm-space-4);
+  border-radius: var(--bm-radius-lg);
+  box-shadow: var(--bm-elevation-1);
 }
 
 .bettermas-settings-page .bettermas-empty-state--compact .bettermas-empty-illustration {
-  margin-bottom: var(--space-3);
-  border-radius: var(--radius-lg);
+  margin-bottom: var(--bm-space-3);
+  border-radius: var(--bm-radius-lg);
 }
 
 .bettermas-settings-page .bettermas-empty-desc {
-  margin: var(--space-2) 0 0;
+  margin: var(--bm-space-2) 0 0;
 }
 
 .bettermas-settings-page .bettermas-empty-actions {
-  gap: var(--space-3);
-  margin-top: var(--space-5);
+  gap: var(--bm-space-3);
+  margin-top: var(--bm-space-5);
 }
 
 .bettermas-settings-page .bettermas-empty-state--compact .bettermas-empty-actions {
-  margin-top: var(--space-4);
+  margin-top: var(--bm-space-4);
 }
 
 .bettermas-settings-page .bettermas-empty-state .bettermas-empty-action.ant-btn {
-  padding: 0 var(--space-4);
-  border-radius: var(--radius-sm);
+  padding: 0 var(--bm-space-4);
+  border-radius: var(--bm-radius-sm);
 }
 
 .bettermas-settings-page .bettermas-empty-state .bettermas-empty-secondary.ant-btn {
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
+  padding: 0 var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
 }
 
 /* 气泡确认 */
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popover-inner {
-  padding: var(--space-4);
-  border-radius: var(--radius-md);
-  box-shadow: var(--elevation-3);
+  padding: var(--bm-space-4);
+  border-radius: var(--bm-radius-md);
+  box-shadow: var(--bm-elevation-3);
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popconfirm-message {
-  gap: var(--space-2);
-  margin: 0 0 var(--space-2);
+  gap: var(--bm-space-2);
+  margin: 0 0 var(--bm-space-2);
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popconfirm-message-icon {
-  width: var(--space-4);
+  width: var(--bm-space-4);
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popconfirm-description {
-  margin: 0 0 var(--space-3);
-  padding: 0 0 0 var(--space-6);
+  margin: 0 0 var(--bm-space-3);
+  padding: 0 0 0 var(--bm-space-6);
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popconfirm-buttons {
-  gap: var(--space-2);
-  margin-top: var(--space-4);
+  gap: var(--bm-space-2);
+  margin-top: var(--bm-space-4);
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm .ant-popconfirm-buttons .ant-btn {
-  padding: 0 var(--space-3) !important;
-  border-radius: var(--radius-sm) !important;
+  padding: 0 var(--bm-space-3) !important;
+  border-radius: var(--bm-radius-sm) !important;
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-enter,
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-appear,
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-enter.ant-zoom-big-fast-enter-active,
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-appear.ant-zoom-big-fast-appear-active {
-  animation-duration: var(--dur-micro) !important;
-  animation-timing-function: var(--ease-enter) !important;
+  animation-duration: var(--bm-dur-micro) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-leave,
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-leave.ant-zoom-big-fast-leave-active {
-  animation-duration: var(--dur-overlay-out) !important;
-  animation-timing-function: var(--ease-exit) !important;
+  animation-duration: var(--bm-dur-overlay-out) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
 }
 
 /* 帮助气泡、校验提示胶囊：弹层阴影与圆角 */
 .ant-popover.bettermas-help-popover .ant-popover-inner {
-  border-radius: var(--radius-md);
-  box-shadow: var(--elevation-3);
+  border-radius: var(--bm-radius-md);
+  box-shadow: var(--bm-elevation-3);
 }
 
 .bettermas-verify-toast {
-  top: var(--space-12);
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-6) var(--space-2) var(--space-4);
-  border-radius: var(--radius-full);
-  box-shadow: var(--elevation-3);
+  top: var(--bm-space-12);
+  gap: var(--bm-space-2);
+  padding: var(--bm-space-2) var(--bm-space-6) var(--bm-space-2) var(--bm-space-4);
+  border-radius: var(--bm-radius-full);
+  box-shadow: var(--bm-elevation-3);
 }
 
 .bettermas-toast-enter-active,
 .bettermas-toast-leave-active {
   transition:
-    opacity var(--dur-micro) var(--ease-enter),
-    transform var(--dur-component) var(--ease-spring);
+    opacity var(--bm-dur-micro) var(--bm-ease-enter),
+    transform var(--bm-dur-component) var(--bm-ease-spring);
 }
 
 .bettermas-toast-leave-active {
   transition:
-    opacity var(--dur-micro) var(--ease-exit),
-    transform var(--dur-micro) var(--ease-exit);
+    opacity var(--bm-dur-micro) var(--bm-ease-exit),
+    transform var(--bm-dur-micro) var(--bm-ease-exit);
 }
 
 /* 乐观更新行内错误与加载循环 */
 .bettermas-optimistic-error {
-  margin-top: var(--space-1);
+  margin-top: var(--bm-space-1);
 }
 
 .bettermas-autosave-status--saving::before {
@@ -5544,7 +5544,7 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 .bettermas-sf-sms-modal .bettermas-sf-sms-code-row {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--bm-space-3);
   min-width: 0;
 }
 
@@ -5559,8 +5559,8 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   min-width: 96px;
   height: 40px;
   margin: 0;
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding-inline: var(--bm-space-3);
+  border-radius: var(--bm-radius-sm);
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
@@ -5570,7 +5570,7 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 .bettermas-sf-sms-actions .bettermas-sf-mode-switch.ant-btn {
   min-width: 0;
   margin-right: auto;
-  padding-inline: var(--space-1);
+  padding-inline: var(--bm-space-1);
 }
 
 @media (max-width: 520px) {
@@ -5589,46 +5589,46 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-game-picker-expanded,
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-overview-body {
   transition:
-    height var(--dur-component) var(--ease-standard),
-    opacity var(--dur-component) var(--ease-standard);
+    height var(--bm-dur-component) var(--bm-ease-standard),
+    opacity var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-expand-content[data-motion='leave'],
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-game-picker-expanded[data-motion='leave'],
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-overview-body[data-motion='leave'] {
   transition:
-    height var(--dur-component) var(--ease-standard),
-    opacity var(--dur-component) var(--ease-standard);
+    height var(--bm-dur-component) var(--bm-ease-standard),
+    opacity var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 /* 分辨率规则行：高度、位移、透明度同一节奏进出 */
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-rule-item {
   transition:
-    height var(--dur-component) var(--ease-standard),
-    opacity var(--dur-component) var(--ease-standard),
-    transform var(--dur-component) var(--ease-standard);
+    height var(--bm-dur-component) var(--bm-ease-standard),
+    opacity var(--bm-dur-component) var(--bm-ease-standard),
+    transform var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-rule-item[data-motion='leave'] {
   transition:
-    height var(--dur-component) var(--ease-standard),
-    opacity var(--dur-component) var(--ease-standard),
-    transform var(--dur-component) var(--ease-standard);
+    height var(--bm-dur-component) var(--bm-ease-standard),
+    opacity var(--bm-dur-component) var(--bm-ease-standard),
+    transform var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 /* 活动日历面板收起时 padding 同步过渡，不再让高度和留白一前一后跳动 */
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-form-panel.bettermas-activity-calendar-panel {
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    padding var(--dur-component) var(--ease-standard);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    padding var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 /* 卡片展开箭头：统一为一个可旋转图标，展开/收起时平滑转动，不再瞬间换图标 */
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button.ant-btn {
   transition:
-    transform var(--dur-micro) var(--ease-move),
-    background-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter);
+    transform var(--bm-dur-micro) var(--bm-ease-move),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button.ant-btn:active {
@@ -5637,7 +5637,7 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button .bettermas-expand-icon {
   transform: rotate(-90deg);
-  transition: transform var(--dur-component) var(--ease-standard);
+  transition: transform var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button[aria-expanded='true'] .bettermas-expand-icon {
@@ -5646,7 +5646,7 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-activity-game-picker-toggle .bettermas-picker-toggle-icon {
   transform: rotate(0deg);
-  transition: transform var(--dur-component) var(--ease-standard);
+  transition: transform var(--bm-dur-component) var(--bm-ease-standard);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-activity-game-picker-toggle .bettermas-picker-toggle-icon.is-open {
@@ -5667,11 +5667,11 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-game-chip {
   transition:
-    border-color var(--dur-micro) var(--ease-enter),
-    background-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter),
-    box-shadow var(--dur-micro) var(--ease-enter),
-    transform var(--dur-micro) var(--ease-move);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter),
+    transform var(--bm-dur-micro) var(--bm-ease-move);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-game-chip:active:not(:disabled) {
@@ -5683,16 +5683,16 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-activity-game-chip.is-selected .bettermas-activity-game-chip-check {
-  animation: bettermas-check-pop var(--dur-short) var(--ease-spring);
+  animation: bettermas-check-pop var(--bm-dur-short) var(--bm-ease-spring);
 }
 
 /* 日历游戏切换标签：按压反馈 */
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-cal-game-tab {
   transition:
-    background-color var(--dur-micro) var(--ease-enter),
-    border-color var(--dur-micro) var(--ease-enter),
-    color var(--dur-micro) var(--ease-enter),
-    transform var(--dur-micro) var(--ease-move);
+    background-color var(--bm-dur-micro) var(--bm-ease-enter),
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    color var(--bm-dur-micro) var(--bm-ease-enter),
+    transform var(--bm-dur-micro) var(--bm-ease-move);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-cal-game-tab:active {
@@ -5705,9 +5705,9 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 .bettermas-sf-editor-modal .ant-switch,
 .bettermas-sf-sms-modal .ant-switch {
   transition:
-    background-color var(--dur-short) var(--ease-move),
-    border-color var(--dur-short) var(--ease-move),
-    box-shadow var(--dur-micro) var(--ease-enter);
+    background-color var(--bm-dur-short) var(--bm-ease-move),
+    border-color var(--bm-dur-short) var(--bm-ease-move),
+    box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .ant-switch .ant-switch-handle,
@@ -5715,32 +5715,32 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 .bettermas-sf-editor-modal .ant-switch .ant-switch-handle,
 .bettermas-sf-sms-modal .ant-switch .ant-switch-handle {
   transition:
-    inset-inline-start var(--dur-short) var(--ease-move),
-    transform var(--dur-short) var(--ease-move);
+    inset-inline-start var(--bm-dur-short) var(--bm-ease-move),
+    transform var(--bm-dur-short) var(--bm-ease-move);
 }
 
 /* 下拉菜单：统一展开 200ms / 收起 150ms，不再和页面其它弹层节奏不一致 */
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown[class*='-enter'],
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown[class*='-appear'] {
-  animation-duration: var(--dur-overlay-in) !important;
-  animation-timing-function: var(--ease-enter) !important;
+  animation-duration: var(--bm-dur-overlay-in) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown[class*='-leave'] {
-  animation-duration: var(--dur-overlay-out) !important;
-  animation-timing-function: var(--ease-exit) !important;
+  animation-duration: var(--bm-dur-overlay-out) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
 }
 
 /* 帮助气泡：与气泡确认、下拉菜单统一弹层缓动 */
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-help-popover[class*='-enter'],
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-help-popover[class*='-appear'] {
-  animation-duration: var(--dur-overlay-in) !important;
-  animation-timing-function: var(--ease-enter) !important;
+  animation-duration: var(--bm-dur-overlay-in) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
 }
 
 body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-help-popover[class*='-leave'] {
-  animation-duration: var(--dur-overlay-out) !important;
-  animation-timing-function: var(--ease-exit) !important;
+  animation-duration: var(--bm-dur-overlay-out) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
 }
 
 /* 模态框和遮罩动画期间提升为合成层，减少缩放/淡入时的掉帧 */
