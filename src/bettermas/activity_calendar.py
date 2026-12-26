@@ -282,6 +282,8 @@ STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("ys", "风之歌与花之名", "ys-windsong.jpg"),
     ("sr", "混沌回忆", "sr-moc.jpg"),
     ("sr", "异相仲裁", "sr-yixiang.jpg"),
+    ("sr", "乐园交响", "sr-enen-symphony.jpg"),
+    ("sr", "交错的旋律", "sr-jiaocuo-melody.jpg"),
     ("zzz", "满格音浪大作战", "zzz-mange.jpg"),
     ("zzz", "星途赴约", "zzz-xingtu.jpg"),
     ("zzz", "「嗯呢」从天降", "zzz-enen.jpg"),
@@ -324,6 +326,12 @@ STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("end", "分拣吧", "end-guanli.jpg"),
 )
 STATIC_ACTIVITY_COVER_DIR = Path("ui") / "assets" / "activity"
+# 实在找不到单活动海报时的最后兜底：当前游戏版本的官方宣传图。
+GAME_VERSION_FALLBACK_COVERS = {
+    "sr": "sr-version-promo.jpg",
+    "azurlane": "azurlane-version-promo.jpg",
+}
+GENERIC_FALLBACK_COVER = "generic-fallback.jpg"
 
 _STATUS_ORDER = {"ending": 0, "ongoing": 0, "upcoming": 1, "ended": 2}
 _SYNC_FETCH_TIMEOUT = SRA_TIMEOUT_SECONDS
@@ -462,7 +470,7 @@ def parse_sra_payload(
                 "startAt": iso(start_at) if start_at is not None else None,
                 "endAt": iso(end_at),
                 "cover": own_cover,
-                "coverFallback": False,
+                "coverFallback": bool(entry.get("coverFallback")),
             }
         )
     return out
@@ -2274,9 +2282,6 @@ AZUR_LANE_WIKI_HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9",
     "Referer": "https://wiki.biligame.com/blhx/",
 }
-AZUR_LANE_DEFAULT_COVER = (
-    "https://i0.hdslb.com/bfs/new_dyn/7be0c3be64a99903ee5f13d41236121e233114659.jpg"
-)
 AZUR_LANE_WORLD_COVER = (
     "https://i0.hdslb.com/bfs/new_dyn/67bf8f9d99263e6aef28c0682903ae2f233114659.png"
 )
@@ -2504,9 +2509,16 @@ def _azurlane_cover_score(
 ) -> float:
     width = int(candidate.get("width") or 0)
     height = int(candidate.get("height") or 0)
+    title = str(candidate.get("title") or "")
     if width < 80 or height < 80 or candidate.get("mime") == "image/svg+xml":
         return -9999.0
-    title = str(candidate.get("title") or "")
+    # 道具 / 头像 / 折扣券等小图标不是活动海报；宁可缺图，也不把图标当封面。
+    if width < 300 or height < 150:
+        return -9999.0
+    if any(word in title for word in _AZUR_LANE_ICON_WORDS):
+        return -9999.0
+    if any(word in title for word in _AZUR_LANE_VIDEO_WORDS):
+        return -9999.0
     haystack = _azurlane_norm(f"{title} {candidate.get('url') or ''}")
     name_norm = _azurlane_norm(_azurlane_strip_suffix(name))
     aspect = width / height if height else 0.0
@@ -2559,15 +2571,9 @@ def _azurlane_cover_score(
             score -= 55
         if not matched_tokens and not (name_norm and name_norm in haystack):
             score -= 8
-    elif source == "date" and matched_tokens == 0:
-        if any(word in title for word in ("纪念图", "公告图", "实装")):
-            return -9999.0
-        if not any(word in title for word in ("预告图", "活动福利", "活动图")):
-            score -= 22
-    if any(word in title for word in _AZUR_LANE_VIDEO_WORDS):
-        score -= 130
-    if any(word in title for word in _AZUR_LANE_ICON_WORDS):
-        score -= 65
+    elif source == "date" and matched_tokens == 0 and not (name_norm and name_norm in haystack):
+        # 日期前缀图池混有当天其它活动的预告图 / 纪念图，标题对不上活动名时不能借用。
+        return -9999.0
     if candidate.get("mime") == "image/gif":
         score -= 8
     if aspect < 0.9:
@@ -2579,8 +2585,60 @@ def _azurlane_cover_score(
     return score
 
 
+def _azurlane_version_cover(
+    base_page: str,
+    date_files: Mapping[str, list[dict[str, Any]]],
+    page_images: Mapping[str, list[dict[str, Any]]],
+) -> str:
+    """从活动所在版本更新页挑一张大型宣传图作为版本兜底封面。"""
+    best_url = ""
+    best_score = -1e9
+    for source, pool in (
+        ("date", date_files.get(base_page, [])),
+        ("page", page_images.get(base_page, [])),
+    ):
+        for candidate in pool:
+            url = str(candidate.get("url") or "")
+            width = int(candidate.get("width") or 0)
+            height = int(candidate.get("height") or 0)
+            title = str(candidate.get("title") or "")
+            if not url or width < 300 or height < 150 or candidate.get("mime") == "image/svg+xml":
+                continue
+            aspect = width / max(1, height)
+            if aspect < 1.15:
+                continue
+            if any(word in title for word in _AZUR_LANE_ICON_WORDS):
+                continue
+            if any(word in title for word in _AZUR_LANE_VIDEO_WORDS):
+                continue
+            score = 0.0
+            if any(
+                word in title
+                for word in ("预告图", "主视觉", "活动图", "活动福利", "海报", "宣传图", "头图", "banner")
+            ):
+                score += 60
+            if any(word in title for word in ("纪念图", "实装", "公告图")):
+                score -= 40
+            score += 20 if source == "date" else 8
+            if width >= 1600:
+                score += 30
+            elif width >= 1000:
+                score += 20
+            elif width >= 700:
+                score += 10
+            if aspect >= 1.6:
+                score += 20
+            elif aspect >= 1.4:
+                score += 10
+            if score > best_score:
+                best_score = score
+                best_url = url
+    return best_url
+
+
 def _azurlane_resolve_covers(
     rows: list[dict[str, Any]],
+    fallback_indices: set[int] | None = None,
 ) -> list[str]:
     """为每条碧蓝航线活动找一张独立的 WIKI 官方配图。
 
@@ -2679,12 +2737,18 @@ def _azurlane_resolve_covers(
             if score <= -9000:
                 continue
             candidate_url = str(candidate.get("url") or "")
-            if candidate_url:
+            if candidate_url and not used.get(candidate_url):
                 url = candidate_url
                 used[candidate_url] = used.get(candidate_url, 0) + 1
                 break
-        selected[index] = url or AZUR_LANE_DEFAULT_COVER
-    return [selected.get(index, AZUR_LANE_DEFAULT_COVER) for index in range(len(rows))]
+        # 找不到独立海报时用所在版本更新页的大型宣传图兜底，不再留空或拿图标冒充。
+        if not url:
+            base_page = str(row["page"]).split("#", 1)[0]
+            url = _azurlane_version_cover(base_page, date_files, page_images)
+            if url and fallback_indices is not None:
+                fallback_indices.add(index)
+        selected[index] = url
+    return [selected.get(index, "") for index in range(len(rows))]
 
 
 def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any]:
@@ -2756,13 +2820,14 @@ def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any
         )
     if not raw_rows:
         raise ValueError("碧蓝航线活动日历没有可用活动")
+    fallback_indexes: set[int] = set()
     try:
-        covers = _azurlane_resolve_covers(raw_rows)
-    except Exception:  # noqa: BLE001 - 封面解析失败时退回固定图，不影响时间同步
+        covers = _azurlane_resolve_covers(raw_rows, fallback_indexes)
+    except Exception:  # noqa: BLE001 - 封面解析失败时留空，不影响时间同步
         covers = [
             AZUR_LANE_WORLD_COVER
             if "世界巡游" in str(row.get("name") or "")
-            else AZUR_LANE_DEFAULT_COVER
+            else ""
             for row in raw_rows
         ]
     out = [
@@ -2771,7 +2836,8 @@ def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any
             "kind": "活动",
             "startTime": row["startTime"],
             "endTime": row["endTime"],
-            "cover": covers[index] or AZUR_LANE_DEFAULT_COVER,
+            "cover": covers[index],
+            "coverFallback": index in fallback_indexes,
         }
         for index, row in enumerate(raw_rows)
     ]
@@ -2783,8 +2849,11 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
     """按游戏路由到最全的活动源，任何官方源异常都回退 SRA 公共接口。"""
     if code in ("ys", "sr"):
         base: list[dict[str, Any]] = []
+        version_cover = ""
         try:
-            base = (await fetch_sra_activities(code)).get("activities", []) or []
+            raw_sra = await fetch_sra_activities(code)
+            base = raw_sra.get("activities", []) or []
+            version_cover = activity_cover(raw_sra.get("cover"))
         except Exception:  # noqa: BLE001 - 仍可依赖 Wiki / 官方公告
             base = []
         wiki: list[dict[str, Any]] = []
@@ -2803,12 +2872,18 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
             official = []
         merged = _merge_source_activities((base, 2), (wiki, 1), (official, 3))
         if merged:
-            return {"activities": merged}
+            payload = {"activities": merged}
+            if version_cover:
+                payload["versionCover"] = version_cover
+            return payload
         raise ValueError("活动数据源暂不可用")
     elif code == "nte":
         base = []
+        version_cover = ""
         try:
-            base = (await fetch_sra_activities(code)).get("activities", []) or []
+            raw_sra = await fetch_sra_activities(code)
+            base = raw_sra.get("activities", []) or []
+            version_cover = activity_cover(raw_sra.get("cover"))
         except Exception:  # noqa: BLE001
             base = []
         nodwiki: list[dict[str, Any]] = []
@@ -2820,12 +2895,18 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
             nodwiki = []
         merged = _merge_source_activities((base, 1), (nodwiki, 2))
         if merged:
-            return {"activities": merged}
+            payload = {"activities": merged}
+            if version_cover:
+                payload["versionCover"] = version_cover
+            return payload
         raise ValueError("活动数据源暂不可用")
     elif code == "ww":
         base = []
+        version_cover = ""
         try:
-            base = (await fetch_sra_activities(code)).get("activities", []) or []
+            raw_sra = await fetch_sra_activities(code)
+            base = raw_sra.get("activities", []) or []
+            version_cover = activity_cover(raw_sra.get("cover"))
         except Exception:  # noqa: BLE001
             base = []
         taptap: list[dict[str, Any]] = []
@@ -2837,7 +2918,10 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
             taptap = []
         merged = _merge_source_activities((base, 1), (taptap, 3))
         if merged:
-            return {"activities": merged}
+            payload = {"activities": merged}
+            if version_cover:
+                payload["versionCover"] = version_cover
+            return payload
         raise ValueError("活动数据源暂不可用")
     elif code == "ak":
         try:
@@ -3367,6 +3451,12 @@ async def sync_activities(
                 ):
                     return code, label, [], "活动数据格式无法识别"
                 entries = parse_sra_payload(payload, source=code, now=now)
+                version_cover = activity_cover(
+                    payload.get("versionCover") or payload.get("cover")
+                )
+                if version_cover:
+                    for entry in entries:
+                        entry["_versionCover"] = version_cover
                 return code, label, entries, ""
             except Exception as error:  # noqa: BLE001 - 单个游戏失败不影响其余游戏
                 reason = str(error) or type(error).__name__
@@ -3508,6 +3598,39 @@ async def sync_activities(
                 entry["coverCache"] = normalize_cover_cache(cached_static)
                 entry["coverFallback"] = False
 
+        # 单活动海报与精修静态图都找不到时，先使用当前游戏版本的官方宣传图兜底，
+        # 再借用同游戏其它活动的真实配图，最后还有通用兜底图；绝不留下空封面。
+        game_cover_pool: dict[str, list[str]] = {}
+        for entry in list(fresh.values()) + list(old_list):
+            if entry.get("coverFallback"):
+                continue
+            cover = activity_cover(entry.get("cover"))
+            if not cover:
+                continue
+            pool = game_cover_pool.setdefault(str(entry.get("game") or ""), [])
+            if cover not in pool:
+                pool.append(cover)
+        for entry in fresh.values():
+            version_cover = str(entry.pop("_versionCover", "") or "")
+            if entry.get("cover") or entry.get("coverCache"):
+                continue
+            if version_cover:
+                entry["cover"] = version_cover
+                entry["coverFallback"] = True
+                continue
+            game_pool = game_cover_pool.get(entry["game"], [])
+            if game_pool:
+                entry["cover"] = game_pool[0]
+                entry["coverFallback"] = True
+                continue
+            fallback_asset = (
+                GAME_VERSION_FALLBACK_COVERS.get(entry["game"]) or GENERIC_FALLBACK_COVER
+            )
+            cached_fallback = await cache_static_cover(fallback_asset, cache_dir)
+            if cached_fallback:
+                entry["coverCache"] = normalize_cover_cache(cached_fallback)
+                entry["coverFallback"] = True
+
         url_entries = [
             entry
             for entry in fresh.values()
@@ -3536,6 +3659,19 @@ async def sync_activities(
                 entry["coverCache"] = normalize_cover_cache(
                     by_url.get(entry["cover"], "")
                 )
+
+        # 极端情况下外链下载 / 缓存失败或仍未写入本地缓存时，再补一张本地兜底图，
+        # 保证 coverCache 始终可用（即使 cover 外链仍在，前端也能加载本地兜底）。
+        for entry in fresh.values():
+            if entry.get("coverCache"):
+                continue
+            fallback_asset = (
+                GAME_VERSION_FALLBACK_COVERS.get(entry["game"]) or GENERIC_FALLBACK_COVER
+            )
+            cached_fallback = await cache_static_cover(fallback_asset, cache_dir)
+            if cached_fallback:
+                entry["coverCache"] = normalize_cover_cache(cached_fallback)
+                entry["coverFallback"] = True
 
     old_by_key = {entry["externalKey"]: entry for entry in old_list}
     done_set = set(done)
