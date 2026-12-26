@@ -5638,7 +5638,7 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button .bettermas-expand-icon {
   transform: rotate(-90deg);
   transform-origin: 50% 50%;
-  transition: transform var(--bm-dur-short) var(--bm-ease-move);
+  transition: transform var(--bm-dur-short) var(--bm-ease-standard);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button[aria-expanded='true'] .bettermas-expand-icon {

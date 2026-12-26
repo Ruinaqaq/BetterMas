@@ -14,13 +14,86 @@ BetterMas 先启用、官方 SignFlow 后启用，冲突会转移到官方插件
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 OFFICIAL_SIGNFLOW_PLUGIN = "signflow"
+PLUGIN_NAME_FALLBACK = "bettermas"
 
 logger = logging.getLogger("bettermas")
+
+
+def _official_signflow_installed() -> bool:
+    """环境中是否已安装官方 ``signflow`` 包（不导入包本体）。"""
+
+    try:
+        return importlib.util.find_spec(OFFICIAL_SIGNFLOW_PLUGIN) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def official_signflow_available(
+    plugin_registry: Iterable[Any] | None = None,
+    *,
+    installed: bool | None = None,
+) -> bool:
+    """官方 SignFlow 是否存在。
+
+    主进程可以看插件注册表；worker 子执行器的配置没有 ``plugin_registry``，
+    只能按运行环境里是否安装了官方 ``signflow`` 包判断。任一来源为真即视为
+    官方存在，由官方独占 ``signflow.*`` 服务。
+    """
+
+    for record in tuple(plugin_registry or ()):
+        info = getattr(record, "info", None)
+        if str(getattr(info, "plugin_name", "") or "") == OFFICIAL_SIGNFLOW_PLUGIN:
+            return True
+    if installed is None:
+        installed = _official_signflow_installed()
+    return bool(installed)
+
+
+def initial_provided_services(
+    declared: Mapping[str, str],
+    plugin_registry: Iterable[Any] | None = None,
+    *,
+    official_installed: bool | None = None,
+) -> dict[str, str]:
+    """决定插件类级 ``provides_services`` 是否向宿主声明。
+
+    宿主在主进程收集 worker 的服务插件时读的是**类属性**而不是实例属性，
+    因此官方 SignFlow 存在时必须在类级就不再声明 ``signflow.*``；否则
+    ``collect_service_plugins()`` 可能把 BetterMas 选成服务提供者，worker
+    内又会与官方插件争抢同名服务。
+    """
+
+    available = dict(declared)
+    if not available:
+        return available
+    if not official_signflow_available(
+        plugin_registry, installed=official_installed
+    ):
+        return available
+    return {
+        service_name: method_name
+        for service_name, method_name in available.items()
+        if not service_name.startswith("signflow.")
+    }
+
+
+def plugin_name_or_default(
+    plugin: Any, default: str = PLUGIN_NAME_FALLBACK
+) -> str:
+    """安全读取插件名；worker 中未传 record 时宿主属性会抛 RuntimeError。"""
+
+    try:
+        name = getattr(plugin, "plugin_name", "")
+    except Exception:  # noqa: BLE001 - 无 record 的 worker 实例没有可用插件名
+        return default
+    text = str(name or "").strip()
+    return text or default
 
 
 def resolve_provided_services(

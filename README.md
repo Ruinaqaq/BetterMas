@@ -210,7 +210,7 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 
 - 如果另一个插件（例如「前置环境层」）已接管任务入口，本插件会拒绝重复挂接并在卡片内显示冲突提示，避免双重锁输入法 / 双重追加启动参数。
 - 完全未挂接且发生冲突时，下次启用仍会按 journal 恢复上次异常留下的分辨率记录，但会跳过输入法恢复并保留 `pendingInput`，避免把接管插件正锁定的英文切走；若本插件先挂接，对方同类护航会自动让位。
-- 在 AUTO-MAS 5.10+ 中，只要插件注册表里已安装官方 `signflow` 插件，`signflow.skland.roles` / `signflow.skland.progression` 就由官方 SignFlow 独占提供（与双方启用顺序无关）；BetterMas 仅在未安装官方 SignFlow 的旧环境中兼容提供这两个服务。停用或重载官方 SignFlow 时，这两个服务随官方插件一起注销/恢复，BetterMas 不会抢占注册。
+- 在 AUTO-MAS 5.10+ 中，只要插件注册表里已安装官方 `signflow` 插件（或运行环境已安装官方 `signflow` 包），`signflow.skland.roles` / `signflow.skland.progression` 就由官方 SignFlow 独占提供（与双方启用顺序无关）；BetterMas 仅在未安装官方 SignFlow 的旧环境中兼容提供这两个服务。宿主收集主进程与 worker 子执行器的服务提供者时读取类级 `provides_services`，BetterMas 在官方存在时直接让出类级声明，因此主进程不会把 BetterMas 选成 worker 的服务提供者，worker 内即使 BetterMas 先于官方装配也不会注册同名服务。停用或重载官方 SignFlow 时，这两个服务随官方插件一起注销/恢复，BetterMas 不会抢占注册。
 
 ---
 
