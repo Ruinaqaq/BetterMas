@@ -54,7 +54,7 @@
   "plugins.bettermas.config.settings.helpEnable": "开启后，下次注销或重启时 Windows 会自动登录。修改后需要点「保存并应用」。",
   "plugins.bettermas.config.settings.passwordRequired": "更换账户后需要重新输入密码",
   "plugins.bettermas.config.settings.inline.userRequired": "请填写 Windows 登录用户名，例如 admin 或 DOMAIN\\user",
-  "plugins.bettermas.config.settings.inline.userSpace": "用户名不能包含空格，请检查是否多打了空格",
+  "plugins.bettermas.config.settings.inline.userSpace": "用户名首尾不能有空格，请检查是否多打了空格",
   "plugins.bettermas.config.settings.inline.userSlash": "用户名里不能填斜杠 /，域账户请写成 DOMAIN\\user",
   "plugins.bettermas.config.settings.inline.userFormat": "用户名格式不正确，域和用户名之间用单个反斜杠连接（例如 DOMAIN\\user）",
   "plugins.bettermas.config.settings.inline.domainSpace": "域名不能包含空格，请检查是否多打了空格",

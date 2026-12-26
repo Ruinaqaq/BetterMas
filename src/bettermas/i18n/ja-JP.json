@@ -54,7 +54,7 @@
   "plugins.bettermas.config.settings.helpEnable": "有効にすると、次回のサインアウトまたは再起動時に Windows が自動サインインします。「保存して適用」をクリックして反映してください。",
   "plugins.bettermas.config.settings.passwordRequired": "アカウントを変更した場合はパスワードを再入力してください",
   "plugins.bettermas.config.settings.inline.userRequired": "Windows のユーザー名を入力してください（例: admin または DOMAIN\\user）",
-  "plugins.bettermas.config.settings.inline.userSpace": "ユーザー名に空白は使えません。余分な空白がないか確認してください",
+  "plugins.bettermas.config.settings.inline.userSpace": "ユーザー名の先頭と末尾に空白は使えません。余分な空白がないか確認してください",
   "plugins.bettermas.config.settings.inline.userSlash": "ユーザー名にスラッシュ / は使えません。ドメインアカウントは DOMAIN\\user と入力してください",
   "plugins.bettermas.config.settings.inline.userFormat": "ユーザー名の形式が正しくありません。ドメインとユーザー名はバックスラッシュ 1 つで区切ってください（例: DOMAIN\\user）",
   "plugins.bettermas.config.settings.inline.domainSpace": "ドメインに空白は使えません。余分な空白がないか確認してください",

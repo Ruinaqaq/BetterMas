@@ -359,9 +359,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function validateInlineUserName(value) {
         if (!form.enabled) return null
-        const user = String(value || '').trim()
+        const raw = String(value ?? '')
+        const user = raw.trim()
         if (!user) return t('settings.inline.userRequired')
-        if (/\s/.test(user)) return t('settings.inline.userSpace')
+        // 与后端 _normalize_account 对齐：允许用户名内部含空格，仅拦截首尾多余空白。
+        if (raw !== user) return t('settings.inline.userSpace')
         if (user.includes('/')) return t('settings.inline.userSlash')
         const slash = user.indexOf('\\')
         if (slash !== -1) {
@@ -762,6 +764,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       // 自动补同步一次，避免选择完游戏后总览只显示上一次同步过的游戏。
       let activityCoverageTimer = null
       let activityCoverageSyncKey = ''
+      let disposed = false
       function cancelActivityCoverageSync() {
         if (activityCoverageTimer) {
           window.clearTimeout(activityCoverageTimer)
@@ -785,13 +788,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
       function scheduleActivityCoverageSync() {
         cancelActivityCoverageSync()
-        if (!activityNeedsCoverageSync()) return
+        // 卸载后仍可能有在途的保存 / 加载回调，禁止再次安排补同步。
+        if (disposed || !activityNeedsCoverageSync()) return
         const key = activitySelectedGamesKey()
         if (!key || activityCoverageSyncKey === key) return
         activityCoverageSyncKey = key
         activityCoverageTimer = window.setTimeout(() => {
           activityCoverageTimer = null
-          if (activity.loading || activity.syncing) {
+          if (disposed || activity.loading || activity.syncing) {
             activityCoverageSyncKey = ''
             return
           }
@@ -1884,7 +1888,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           // 待撤销的账号删除在 6 秒后才真正落库；保存前先结算，避免同名校验通过后
           // 被后端以「已存在同名账号」打回。只有账号删除的撤销条目才需要在这里提前提交。
           if (pendingUndoEntry?.kind === 'account') {
-            await flushPendingUndoDelete('save')
+            const undone = await flushPendingUndoDelete('save')
+            if (!undone) return
             if (signflow.editor !== editor) return
           }
           const name = String(editor.name || '').trim()
@@ -3283,7 +3288,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           showUnsavedWarning(false)
           return false
         }
-        if (hasPendingUndo) await flushPendingUndoDelete('leave')
+        if (hasPendingUndo) {
+          const undone = await flushPendingUndoDelete('leave')
+          if (!undone) {
+            showUnsavedWarning(true)
+            return false
+          }
+        }
         if (!behaviorNeedsFlush()) return !pendingUndoEntry
         const ok = await flushBehaviorAutoSave()
         if (ok && !anyDirty.value) return true
@@ -3328,8 +3339,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         void (async () => {
           let ok = false
           try {
-            if (pendingUndoEntry) await flushPendingUndoDelete('leave')
-            ok = await flushBehaviorAutoSave()
+            let undone = true
+            if (pendingUndoEntry) undone = await flushPendingUndoDelete('leave')
+            ok = undone && (await flushBehaviorAutoSave())
           } finally {
             autoNavBusy = false
           }
@@ -3859,6 +3871,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         startSignflowPolling()
       })
       onBeforeUnmount(() => {
+        disposed = true
         if (disposeSmoothWheelScroll) {
           disposeSmoothWheelScroll()
           disposeSmoothWheelScroll = null

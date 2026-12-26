@@ -54,7 +54,7 @@
   "plugins.bettermas.config.settings.helpEnable": "When enabled, Windows signs in automatically after the next sign-out or restart. Click “Save and apply” to apply changes.",
   "plugins.bettermas.config.settings.passwordRequired": "Changing the account requires entering the password again",
   "plugins.bettermas.config.settings.inline.userRequired": "Enter the Windows user name, for example admin or DOMAIN\\user",
-  "plugins.bettermas.config.settings.inline.userSpace": "The user name cannot contain spaces — check for extra spaces",
+  "plugins.bettermas.config.settings.inline.userSpace": "The user name cannot start or end with a space — check for extra spaces",
   "plugins.bettermas.config.settings.inline.userSlash": "Do not use a forward slash / in the user name; for a domain account write DOMAIN\\user",
   "plugins.bettermas.config.settings.inline.userFormat": "Invalid user name format — connect the domain and user name with a single backslash (for example DOMAIN\\user)",
   "plugins.bettermas.config.settings.inline.domainSpace": "The domain cannot contain spaces — check for extra spaces",
