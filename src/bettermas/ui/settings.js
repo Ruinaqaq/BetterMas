@@ -3478,7 +3478,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const OWNED_SCROLL_SELECTOR = [
           ".mas-plugin-root[data-plugin-id='bettermas']",
           '.bettermas-settings-page',
-          '[data-mas-popup-host]',
+          '.mas-plugin-popup-host[data-mas-popup-host]',
           '.bettermas-modal',
           '.bettermas-popconfirm',
           '.bettermas-help-popover',

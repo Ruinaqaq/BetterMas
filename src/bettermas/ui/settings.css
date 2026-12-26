@@ -5759,3 +5759,59 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
 .bettermas-undo-snackbar {
   will-change: transform, opacity;
 }
+
+/* 无障碍：系统开启“减弱动态效果”时，关闭 BetterMas 自身及所属弹层的位移/缩放动画与过渡 */
+@media (prefers-reduced-motion: reduce) {
+  /* 覆盖带 !important 的弹层动画时长（其声明为 var(--bm-dur-*)），保留 --bm-dur-large 供滚动逻辑识别 */
+  :root {
+    --bm-dur-micro: 0.01ms;
+    --bm-dur-short: 0.01ms;
+    --bm-dur-component: 0.01ms;
+    --bm-dur-overlay-in: 0.01ms;
+    --bm-dur-overlay-out: 0.01ms;
+  }
+
+  .mas-plugin-root[data-plugin-id='bettermas'],
+  .mas-plugin-root[data-plugin-id='bettermas'] *,
+  .mas-plugin-root[data-plugin-id='bettermas'] *::before,
+  .mas-plugin-root[data-plugin-id='bettermas'] *::after,
+  .bettermas-modal,
+  .bettermas-modal *,
+  .bettermas-modal *::before,
+  .bettermas-modal *::after,
+  .bettermas-popconfirm,
+  .bettermas-popconfirm *,
+  .bettermas-popconfirm *::before,
+  .bettermas-popconfirm *::after,
+  .bettermas-help-popover,
+  .bettermas-help-popover *,
+  .bettermas-help-popover *::before,
+  .bettermas-help-popover *::after,
+  .bettermas-help-tooltip,
+  .bettermas-help-tooltip *,
+  .bettermas-help-tooltip *::before,
+  .bettermas-help-tooltip *::after,
+  .bettermas-undo-snackbar,
+  .bettermas-undo-snackbar *,
+  .bettermas-undo-snackbar *::before,
+  .bettermas-undo-snackbar *::after,
+  .bettermas-verify-toast,
+  .bettermas-verify-toast *,
+  .bettermas-verify-toast *::before,
+  .bettermas-verify-toast *::after,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown *,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown *::before,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown *::after,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal *,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal *::before,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal *::after,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+}
