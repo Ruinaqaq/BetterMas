@@ -38,10 +38,32 @@ from pydantic import Field, model_validator
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
 from .runtime import RuntimeController, RuntimeSettings
+from .service_compat import (
+    initial_provided_services,
+    plugin_name_or_default,
+    resolve_provided_services,
+)
 from .signflow import SignError, SignFlowBusyError, SignFlowService, SignFlowSettings
 from .signflow.cleanup import assess_cleanup
 
 logger = logging.getLogger("bettermas")
+
+
+def _plugin_registry_records() -> tuple[Any, ...]:
+    """读取主进程插件注册表；worker 子执行器没有该表时返回空元组。"""
+
+    try:
+        from auto_mas_core import Config
+
+        registry = getattr(Config, "plugin_registry", None)
+        return tuple(registry.values()) if registry is not None else ()
+    except Exception:
+        logger.warning(
+            "bettermas: 读取插件注册表失败，回退到运行时服务占用检查",
+            exc_info=True,
+        )
+        return ()
+
 
 WINLOGON_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 POLICY_GET_PRIVATE_INFORMATION = 0x00000004
@@ -630,6 +652,22 @@ class BetterMasPlugin(BasePlugin):
 
     async def on_enable(self) -> None:
         """启用时挂接任务入口，并恢复上次异常中断留下的分辨率 / 输入法改动。"""
+        # 新版官方 signflow 插件是 signflow.skland.* 的标准提供者。注册表里
+        # 存在官方插件时由它独占（与启用顺序无关），避免同名服务注册冲突。
+        # worker 子执行器没有 plugin_registry，且构造实例时不会传 record，
+        # 因此这里同时依赖官方包检测，并安全读取插件名（无 record 时回退）。
+        records = _plugin_registry_records()
+        declared = initial_provided_services(_DECLARED_SERVICES, records)
+        resolved = resolve_provided_services(
+            declared,
+            getattr(self, "services", None),
+            records,
+            plugin_name=plugin_name_or_default(self),
+        )
+        self.provides_services = resolved
+        # 宿主 collect_service_plugins() 读的是类属性，同步写回确保它按
+        # 当前环境选择官方 SignFlow，而不是继续把 BetterMas 当作服务提供者。
+        type(self).provides_services = dict(resolved)
         try:
             runtime = self._get_runtime()
             runtime.attach()
@@ -1979,5 +2017,14 @@ class BetterMasPlugin(BasePlugin):
             "data": {"exePath": str(exe)},
         }
 
+
+# 类级声明在导入时按环境裁剪：官方 SignFlow 已存在时，宿主收集 worker
+# 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的兼容声明。
+# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方 SignFlow，
+# 需重载 BetterMas 或重启宿主才会重新计算类级声明。
+_DECLARED_SERVICES = dict(BetterMasPlugin.provides_services)
+BetterMasPlugin.provides_services = initial_provided_services(
+    _DECLARED_SERVICES, _plugin_registry_records()
+)
 
 __all__ = ["BetterMasPlugin"]

@@ -7751,8 +7751,13 @@ if (visibleRows.length) {
           ui.SectionCard,
           {
             variant: 'card',
-            class: ['bettermas-settings-card', 'bettermas-behavior-card'],
+            class: [
+              'bettermas-settings-card',
+              'bettermas-behavior-card',
+              { 'is-expanded': behaviorExpanded[key] },
+            ],
             'data-bettermas-behavior': key,
+            'data-expanded': behaviorExpanded[key] ? 'true' : 'false',
           },
           {
             title: () =>
@@ -8200,7 +8205,12 @@ if (visibleRows.length) {
           ui.SectionCard,
           {
             variant: 'card',
-            class: ['bettermas-settings-card', 'bettermas-behavior-card'],
+            class: [
+              'bettermas-settings-card',
+              'bettermas-behavior-card',
+              { 'is-expanded': expanded.value },
+            ],
+            'data-expanded': expanded.value ? 'true' : 'false',
           },
           {
             title: () =>
