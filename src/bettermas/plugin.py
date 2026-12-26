@@ -38,6 +38,7 @@ from pydantic import Field, model_validator
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
 from .runtime import RuntimeController, RuntimeSettings
+from .service_compat import resolve_provided_services
 from .signflow import SignError, SignFlowBusyError, SignFlowService, SignFlowSettings
 from .signflow.cleanup import assess_cleanup
 
@@ -630,22 +631,26 @@ class BetterMasPlugin(BasePlugin):
 
     async def on_enable(self) -> None:
         """启用时挂接任务入口，并恢复上次异常中断留下的分辨率 / 输入法改动。"""
-        # 新版官方 signflow 插件也会提供森空岛查询服务；已被占用时让出，
-        # 避免同一服务重复注册导致 BetterMas 无法启用。
+        # 新版官方 signflow 插件是 signflow.skland.* 的标准提供者。注册表里
+        # 存在官方插件时由它独占（与启用顺序无关），避免同名服务注册冲突。
+        declared = type(self).provides_services
         try:
-            resolver = getattr(self, "services", None)
-            if resolver is not None:
-                available = {}
-                for service_name, method_name in type(self).provides_services.items():
-                    try:
-                        occupied = resolver.get(service_name) is not None
-                    except Exception:
-                        occupied = False
-                    if not occupied:
-                        available[service_name] = method_name
-                self.provides_services = available
+            from auto_mas_core import Config
+
+            registry = getattr(Config, "plugin_registry", None)
+            records = tuple(registry.values()) if registry is not None else ()
         except Exception:
-            logger.debug("bettermas: 检查已注册的 signflow 服务失败", exc_info=True)
+            logger.warning(
+                "bettermas: 读取插件注册表失败，回退到运行时服务占用检查",
+                exc_info=True,
+            )
+            records = ()
+        self.provides_services = resolve_provided_services(
+            declared,
+            getattr(self, "services", None),
+            records,
+            plugin_name=self.plugin_name,
+        )
         try:
             runtime = self._get_runtime()
             runtime.attach()

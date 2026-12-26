@@ -4011,9 +4011,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h(antd.Button, {
             size: 'small',
             class: 'bettermas-expand-button',
-            icon: h(icons.DownOutlined, {
-              class: ['bettermas-expand-icon', { 'is-expanded': expanded.value }],
-            }),
+            icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
             title: t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
             'aria-expanded': expanded.value,
@@ -7801,12 +7799,7 @@ if (visibleRows.length) {
                   h(antd.Button, {
                     size: 'small',
                     class: 'bettermas-expand-button',
-                    icon: h(icons.DownOutlined, {
-                      class: [
-                        'bettermas-expand-icon',
-                        { 'is-expanded': Boolean(behaviorExpanded[key]) },
-                      ],
-                    }),
+                    icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
                     title: t(
                       behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
                     ),

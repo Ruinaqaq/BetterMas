@@ -5637,7 +5637,8 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button .bettermas-expand-icon {
   transform: rotate(-90deg);
-  transition: transform var(--bm-dur-component) var(--bm-ease-standard);
+  transform-origin: 50% 50%;
+  transition: transform var(--bm-dur-short) var(--bm-ease-move);
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-expand-button[aria-expanded='true'] .bettermas-expand-icon {
@@ -5785,14 +5786,14 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page {
-  animation: bettermas-page-enter var(--bm-dur-component) var(--bm-ease-enter) both;
+  animation: bettermas-page-enter var(--bm-dur-component) var(--bm-ease-standard) both;
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-behavior-card {
   transition:
-    border-color var(--bm-dur-micro) var(--bm-ease-enter),
-    box-shadow var(--bm-dur-short) var(--bm-ease-enter),
-    transform var(--bm-dur-short) var(--bm-ease-move);
+    border-color var(--bm-dur-micro) var(--bm-ease-standard),
+    box-shadow var(--bm-dur-short) var(--bm-ease-standard),
+    transform var(--bm-dur-short) var(--bm-ease-standard);
 }
 
 /* 收起状态的卡片悬停轻抬，展开后保持稳定不晃动内容 */
@@ -5809,19 +5810,8 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
   transform: translateY(0);
 }
 
-.mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-expand-icon {
-  transition: transform var(--bm-dur-short) var(--bm-ease-move);
-  transform-origin: 50% 50%;
-}
-
-.mas-plugin-root[data-plugin-id='bettermas']
-  .bettermas-settings-page
-  .bettermas-expand-icon.is-expanded {
-  transform: rotate(180deg);
-}
-
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-empty-state {
-  animation: bettermas-empty-in var(--bm-dur-component) var(--bm-ease-enter) both;
+  animation: bettermas-empty-in var(--bm-dur-component) var(--bm-ease-standard) both;
 }
 
 /* 无障碍：系统开启“减弱动态效果”时，关闭 BetterMas 自身及所属弹层的位移/缩放动画与过渡 */
@@ -5877,5 +5867,14 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     transition-delay: 0s !important;
+  }
+
+  .mas-plugin-root[data-plugin-id='bettermas']
+    .bettermas-settings-page
+    > .bettermas-behavior-card:not(.is-expanded):hover,
+  .mas-plugin-root[data-plugin-id='bettermas']
+    .bettermas-settings-page
+    > .bettermas-behavior-card:not(.is-expanded):active {
+    transform: none !important;
   }
 }
