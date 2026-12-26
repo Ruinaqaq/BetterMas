@@ -91,6 +91,8 @@ class SignFlowSettings:
     auto_on_startup: bool = False
     auto_on_script_run: bool = False
     miyoushe_coin: bool = False
+    kuro_coin: bool = False
+    taygedo_coin: bool = False
 
     def normalized(self) -> "SignFlowSettings":
         auto_startup = bool(self.auto_on_startup)
@@ -104,6 +106,8 @@ class SignFlowSettings:
             auto_on_startup=auto_startup,
             auto_on_script_run=auto_script,
             miyoushe_coin=bool(self.miyoushe_coin),
+            kuro_coin=bool(self.kuro_coin),
+            taygedo_coin=bool(self.taygedo_coin),
         )
 
 
@@ -1094,6 +1098,8 @@ class SignFlowEngine:
                 "autoOnStartup": settings.auto_on_startup,
                 "autoOnScriptRun": settings.auto_on_script_run,
                 "miyousheCoin": settings.miyoushe_coin,
+                "kuroCoin": settings.kuro_coin,
+                "taygedoCoin": settings.taygedo_coin,
                 "updatedAt": self._store.get("updatedAt"),
                 "migrations": dict(self._store.get("migrations") or {}),
                 "providers": self.runner_names(),

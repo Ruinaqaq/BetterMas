@@ -169,6 +169,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         autoOnStartup: true,
         autoOnScriptRun: false,
         miyousheCoin: false,
+        kuroCoin: false,
+        taygedoCoin: false,
         notify: true,
         data: null,
         editor: null,
@@ -999,6 +1001,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           autoOnStartup: Boolean(signflow.autoOnStartup),
           autoOnScriptRun: Boolean(signflow.autoOnScriptRun),
           miyousheCoin: Boolean(signflow.miyousheCoin),
+          kuroCoin: Boolean(signflow.kuroCoin),
+          taygedoCoin: Boolean(signflow.taygedoCoin),
           notify: Boolean(signflow.notify),
         })
       }
@@ -1021,6 +1025,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.autoOnScriptRun = source.autoOnScriptRun !== undefined ? Boolean(source.autoOnScriptRun) : false
         if (signflow.autoOnStartup && signflow.autoOnScriptRun) signflow.autoOnScriptRun = false
         signflow.miyousheCoin = Boolean(source.miyousheCoin)
+        signflow.kuroCoin = Boolean(source.kuroCoin)
+        signflow.taygedoCoin = Boolean(source.taygedoCoin)
         signflow.notify = source.notify !== undefined ? Boolean(source.notify) : true
         behaviorBaseline.signflow = signflowSnapshot()
         behaviorLeaveAlert.signflow = false
@@ -1089,6 +1095,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               { group: 'SignFlow', field: 'AutoOnStartup', value: Boolean(signflow.autoOnStartup) },
               { group: 'SignFlow', field: 'AutoOnScriptRun', value: Boolean(signflow.autoOnScriptRun) },
               { group: 'SignFlow', field: 'MiyousheCoin', value: Boolean(signflow.miyousheCoin) },
+              { group: 'SignFlow', field: 'KuroCoin', value: Boolean(signflow.kuroCoin) },
+              { group: 'SignFlow', field: 'TaygedoCoin', value: Boolean(signflow.taygedoCoin) },
               { group: 'SignFlow', field: 'Notify', value: Boolean(signflow.notify) },
             ],
             'commit'
@@ -1936,14 +1944,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      function handleSignflowCoinToggle(checked) {
+      function handleSignflowCoinToggle(field, checked) {
+        const key =
+          field === 'kuroCoin' || field === 'taygedoCoin' ? field : 'miyousheCoin'
         if (!checked) {
-          runOptimisticBehaviorToggle('signflow', 'miyousheCoin', () => {
-            signflow.miyousheCoin = false
+          runOptimisticBehaviorToggle('signflow', key, () => {
+            signflow[key] = false
           })
           return
         }
-        if (signflow.miyousheCoin || behaviorSwitchBusy('signflow')) return
+        if (signflow[key] || behaviorSwitchBusy('signflow')) return
         if (antd.Modal && typeof antd.Modal.confirm === 'function') {
           const triggerEl =
             document.activeElement && document.activeElement.nodeType === 1
@@ -1957,18 +1967,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             maskClosable: false,
             wrapClassName:
               'bettermas-modal bettermas-sf-confirm-modal bettermas-sf-confirm-modal--danger',
-            title: t('settings.signflow.miyousheCoinRiskTitle'),
-            content: t('settings.signflow.miyousheCoinRiskContent'),
-            okText: t('settings.signflow.miyousheCoinConfirm'),
-            cancelText: t('settings.signflow.miyousheCoinCancel'),
+            title: t(`settings.signflow.${key}RiskTitle`),
+            content: t(`settings.signflow.${key}RiskContent`),
+            okText: t(`settings.signflow.${key}Confirm`),
+            cancelText: t(`settings.signflow.${key}Cancel`),
             okType: 'danger',
             onOk: () => {
-              runOptimisticBehaviorToggle('signflow', 'miyousheCoin', () => {
-                signflow.miyousheCoin = true
+              runOptimisticBehaviorToggle('signflow', key, () => {
+                signflow[key] = true
               })
             },
             onCancel: () => {
-              signflow.miyousheCoin = false
+              signflow[key] = false
             },
             afterClose: () => {
               restoreElementFocus(triggerEl)
@@ -2278,6 +2288,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.autoOnScriptRun = signflowValues.AutoOnScriptRun === true
         if (signflow.autoOnStartup && signflow.autoOnScriptRun) signflow.autoOnScriptRun = false
         signflow.miyousheCoin = signflowValues.MiyousheCoin === true
+        signflow.kuroCoin = signflowValues.KuroCoin === true
+        signflow.taygedoCoin = signflowValues.TaygedoCoin === true
         signflow.notify = signflowValues.Notify !== false
         signflow.editor = null
         signflow.editorError = ''
@@ -2968,6 +2980,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           autoOnStartup: signflow.autoOnStartup,
           autoOnScriptRun: signflow.autoOnScriptRun,
           miyousheCoin: signflow.miyousheCoin,
+          kuroCoin: signflow.kuroCoin,
+          taygedoCoin: signflow.taygedoCoin,
           notify: signflow.notify,
         }
       }
@@ -3001,6 +3015,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.autoOnStartup = snapshot.autoOnStartup
         signflow.autoOnScriptRun = snapshot.autoOnScriptRun
         signflow.miyousheCoin = snapshot.miyousheCoin
+        signflow.kuroCoin = snapshot.kuroCoin
+        signflow.taygedoCoin = snapshot.taygedoCoin
         signflow.notify = snapshot.notify
       }
 
@@ -6802,12 +6818,38 @@ if (visibleRows.length) {
             'settings.signflow.miyousheCoinDesc',
             Boolean(signflow.miyousheCoin),
             value => {
-              handleSignflowCoinToggle(Boolean(value))
+              handleSignflowCoinToggle('miyousheCoin', Boolean(value))
             },
             behaviorSwitchBusy('signflow'),
             {
               pending: behaviorSwitchPending('signflow', 'miyousheCoin'),
               error: behaviorSwitchError('signflow', 'miyousheCoin'),
+            }
+          ),
+          switchRow(
+            'settings.signflow.kuroCoin',
+            'settings.signflow.kuroCoinDesc',
+            Boolean(signflow.kuroCoin),
+            value => {
+              handleSignflowCoinToggle('kuroCoin', Boolean(value))
+            },
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'kuroCoin'),
+              error: behaviorSwitchError('signflow', 'kuroCoin'),
+            }
+          ),
+          switchRow(
+            'settings.signflow.taygedoCoin',
+            'settings.signflow.taygedoCoinDesc',
+            Boolean(signflow.taygedoCoin),
+            value => {
+              handleSignflowCoinToggle('taygedoCoin', Boolean(value))
+            },
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'taygedoCoin'),
+              error: behaviorSwitchError('signflow', 'taygedoCoin'),
             }
           ),
         ])

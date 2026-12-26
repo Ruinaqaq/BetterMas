@@ -256,8 +256,56 @@ def test_taygedo_sms_login_flow(sf):
     user_center_request = next(
         request for path, request, _ in seen if path.endswith("/usercenter/api/login")
     )
-    assert user_center_request.headers.get("uid") == "10100300"
-    assert user_center_request.headers.get("appversion") == "1.1.0"
+    # 当前客户端协议：1.2.5 + ds + uid=0 + debug-uid=3 + deviceId（驼峰）
+    assert user_center_request.headers.get("uid") == "0"
+    assert user_center_request.headers.get("appVersion") == sf.taygedo.NATIVE_VERSION
+    assert user_center_request.headers.get("debug-uid") == "3"
+    assert user_center_request.headers.get("deviceId") == "device-a"
+    assert user_center_request.headers.get("ds")
+
+
+def test_taygedo_user_center_login_compat_fallback(sf):
+    """当前协议返回 code=1 系统错误时，回退旧版 1.1.0 头重试一次。"""
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(200, json={"code": 1, "msg": "系统错误"})
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "msg": "ok",
+                "data": {
+                    "accessToken": "acc-2",
+                    "refreshToken": "ref-2",
+                    "uid": "10002",
+                },
+            },
+        )
+
+    provider = sf.taygedo.TaygedoProvider(transport=httpx.MockTransport(handler))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._user_center_login(
+                client, "laohu", "8888", "device-b"
+            )
+
+    # 用同一 provider 的 MockTransport 会被 client 参数覆盖，这里直接让 handler 计数。
+    result = asyncio.run(run())
+    assert result == {
+        "accessToken": "acc-2",
+        "refreshToken": "ref-2",
+        "uid": "10002",
+    }
+    assert len(seen) == 2
+    assert seen[0].headers.get("appVersion") == sf.taygedo.NATIVE_VERSION
+    assert seen[0].headers.get("ds")
+    assert seen[1].headers.get("appversion") == "1.1.0"
+    assert seen[1].headers.get("uid") == "10000000"
 
 
 # ── 云原神复用米游社凭据 ──────────────────────────────────────────────────────

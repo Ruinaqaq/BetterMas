@@ -147,8 +147,12 @@ class SignFlowService:
             try:
                 runtime_settings = self._settings_provider()
                 coin_enabled = bool(getattr(runtime_settings, "miyoushe_coin", False))
+                kuro_coin_enabled = bool(getattr(runtime_settings, "kuro_coin", False))
+                taygedo_coin_enabled = bool(getattr(runtime_settings, "taygedo_coin", False))
             except Exception:
                 coin_enabled = False
+                kuro_coin_enabled = False
+                taygedo_coin_enabled = False
             ctx = ProviderContext(
                 provider=provider.name,
                 account=account,
@@ -157,6 +161,8 @@ class SignFlowService:
                 update_name=update_name,
                 mark_coin_blocked=mark_coin_blocked,
                 coin_enabled=coin_enabled,
+                kuro_coin_enabled=kuro_coin_enabled,
+                taygedo_coin_enabled=taygedo_coin_enabled,
             )
             result = provider.sign(ctx)
             if hasattr(result, "__await__"):

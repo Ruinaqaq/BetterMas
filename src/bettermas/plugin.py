@@ -585,6 +585,14 @@ class SignFlowFields(ConfigGroup):
         default=False,
         description="米游币讨论区签到开关：开启可能触发米游社人机验证 / 风控，需确认风险后再启用",
     )
+    KuroCoin: bool = Field(
+        default=False,
+        description="库洛币任务开关：开启会在库街区执行浏览/点赞/分享等社区任务，可能触发风控，需确认风险后再启用",
+    )
+    TaygedoCoin: bool = Field(
+        default=False,
+        description="塔塔币任务开关：开启会在塔吉多执行浏览/点赞/分享等社区任务，可能触发风控，需确认风险后再启用",
+    )
     Notify: bool = Field(
         default=True,
         description="随通知附送：签到结束后通过 AUTO-MAS 通知渠道通告签到结果",
@@ -1256,6 +1264,8 @@ class BetterMasPlugin(BasePlugin):
             auto_on_startup=auto_startup,
             auto_on_script_run=auto_script,
             miyoushe_coin=bool(getattr(cfg, "MiyousheCoin", False)),
+            kuro_coin=bool(getattr(cfg, "KuroCoin", False)),
+            taygedo_coin=bool(getattr(cfg, "TaygedoCoin", False)),
         )
 
     def _get_signflow(self) -> SignFlowService:
