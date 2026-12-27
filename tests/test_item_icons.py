@@ -142,3 +142,56 @@ def test_parse_schale_currency_adds_credit_alias(item_icons):
     assert items["信用点"] == items["信用积分"]
     assert items["信用点"].endswith("/images/item/icon/currency_icon_gold.webp")
     assert items["青辉石"].endswith("/images/item/icon/currency_icon_gem.webp")
+
+
+def test_wiki_slug_short_aliases_require_token_boundaries(item_icons):
+    assert item_icons._wiki_slug("snap") == ""
+    assert item_icons._wiki_slug("analysis") == ""
+    assert item_icons._wiki_slug("database") == ""
+    assert item_icons._wiki_slug("myh") == ""
+    assert item_icons._wiki_slug("ap") == "ap"
+    assert item_icons._wiki_slug("yh") == "yh"
+    assert item_icons._wiki_slug("okap 蓝色星原") == "ap"
+    assert item_icons._wiki_slug("oknte 异环") == "yh"
+
+
+@pytest.mark.parametrize("slug", ["sr", "ba", "zmd"])
+def test_opaque_legacy_wiki_cache_is_rejected(item_icons, tmp_path, slug):
+    from PIL import Image
+
+    path = item_icons._wiki_icon_path(tmp_path, "测试材料", slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 64), (200, 40, 40)).save(path, format="PNG")
+    assert item_icons._valid_icon_for_wiki(path, slug) is False
+    assert item_icons._valid_icon_for_wiki(path, "wutheringwaves") is True
+    assert item_icons.icon_path(tmp_path, "测试材料", wiki=slug) is None
+
+
+def test_opaque_legacy_wiki_cache_triggers_transparent_refetch(
+    item_icons, tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    slug = "sr"
+    name = "星琼"
+    raw = item_icons._wiki_icon_path(tmp_path, name, slug)
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 64), (200, 40, 40)).save(raw, format="PNG")
+
+    calls = []
+
+    def fake_fetch(target, requested_name, requested_slug, **kwargs):
+        calls.append((requested_name, requested_slug))
+        rgba = Image.new("RGBA", (48, 64), (0, 0, 0, 0))
+        for x in range(24):
+            for y in range(64):
+                rgba.putpixel((x, y), (80, 160, 255, 255))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        rgba.save(target, format="PNG")
+        return "ok"
+
+    monkeypatch.setattr(item_icons, "_fetch_wiki_icon", fake_fetch)
+    resolved = item_icons.ensure_icon(tmp_path, name, wiki=slug)
+    assert resolved == raw
+    assert calls == [(name, slug)]
+    assert item_icons._image_transparency_ok(raw) is True

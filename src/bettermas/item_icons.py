@@ -139,6 +139,12 @@ _GAME_WIKIS: dict[str, str] = {
 _GAME_WIKI_ITEMS = tuple(
     sorted(_GAME_WIKIS.items(), key=lambda item: -len(item[0]))
 )
+# 纯 ASCII 别名按词边界匹配，避免 ap / yh / ys / sr / ba 等短别名误命中 snap / analysis 等单词
+_GAME_WIKI_ASCII_PATTERNS = {
+    alias: re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])")
+    for alias, _ in _GAME_WIKI_ITEMS
+    if alias.isascii()
+}
 _GENERIC_WIKI_SKIP = ("maafw", "通用")
 # 没有游戏提示时依次尝试的 BWIKI 分站
 _FALLBACK_WIKIS = (
@@ -254,7 +260,11 @@ def _wiki_slug(hint: str) -> str:
     if not text or any(token in text for token in _GENERIC_WIKI_SKIP):
         return ""
     for alias, slug in _GAME_WIKI_ITEMS:
-        if alias in text:
+        pattern = _GAME_WIKI_ASCII_PATTERNS.get(alias)
+        if pattern is not None:
+            if pattern.search(text):
+                return slug
+        elif alias in text:
             return slug
     return ""
 
@@ -279,7 +289,7 @@ def _image_transparency_ok(source: Any) -> bool:
     """判断原图是否为「透明底图标」：至少有 5% 采样像素是透明/半透明。
 
     BWIKI 物品页面首图是带稀有度底色的 220×220 不透明卡面图，和透明底物品图标混用会显得
-    图标类型不统一，因此原神图标只接受透明底图片。``source`` 可以是路径或文件对象。
+    图标类型不统一，因此要求透明底图标的分站只接受透明底图片。``source`` 可以是路径或文件对象。
     """
     try:
         from PIL import Image  # type: ignore
@@ -345,8 +355,11 @@ def _valid_icon_file(path: Path | None, *, transparent: bool = False) -> bool:
 
 
 def _valid_icon_for_wiki(path: Path | None, slug: str) -> bool:
-    # 原神（ys）图标统一要求透明底；其他分站沿用原有宽松校验
-    return _valid_icon_file(path, transparent=(slug == "ys"))
+    # 原神（ys）与 sr / ba / zmd 统一要求透明底；旧版本缓存的不透明卡面图读取时也会被拒绝并重新抓取
+    return _valid_icon_file(
+        path,
+        transparent=(slug == "ys" or slug in _INDEX_REQUIRE_TRANSPARENT_SLUGS),
+    )
 
 
 def _builtin_icon_path(icon_id: str) -> Path | None:

@@ -639,6 +639,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
       }
 
+      function fieldHintNode(key, message) {
+        if (!message) return null
+        return h(
+          'div',
+          {
+            class: 'bettermas-field-hint',
+            id: `bettermas-inline-${key}-hint`,
+          },
+          message
+        )
+      }
+
       function focusInlineField(key) {
         const target = inlineFieldRefs[key]
         if (!target) return
@@ -2044,7 +2056,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           inlineValidation.signflowName.touched = true
           inlineValidation.signflowName.typing = false
           if (inlineSignflowName.value.state === 'invalid') {
-            focusInlineField('signflowName')
+            if (Number(editor.step) !== 0) {
+              editor.step = 0
+              // 切回名称步骤后等输入框重新挂载、editorSaving 复位再聚焦，避免静默失败
+              void nextTick(() => focusInlineField('signflowName'))
+            } else {
+              focusInlineField('signflowName')
+            }
             return
           }
           const tokens = {}
@@ -8470,7 +8488,7 @@ if (visibleRows.length) {
           'aria-describedby':
             passwordValidation.state === 'invalid'
               ? 'bettermas-inline-password-message'
-              : undefined,
+              : 'bettermas-inline-password-hint',
           'onUpdate:value': value => {
             form.password = value
             inlineValidation.password.serverMessage = ''
@@ -8499,7 +8517,7 @@ if (visibleRows.length) {
           'aria-describedby':
             userNameValidation.state === 'invalid'
               ? 'bettermas-inline-userName-message'
-              : undefined,
+              : 'bettermas-inline-userName-hint',
           'onUpdate:value': value => {
             form.userName = value
             inlineValidation.userName.serverMessage = ''
@@ -8528,7 +8546,7 @@ if (visibleRows.length) {
           'aria-describedby':
             domainValidation.state === 'invalid'
               ? 'bettermas-inline-domain-message'
-              : undefined,
+              : 'bettermas-inline-domain-hint',
           'onUpdate:value': value => {
             form.domain = value
             inlineValidation.password.serverMessage = ''
@@ -8560,6 +8578,9 @@ if (visibleRows.length) {
                   ? inlineMessageNode('userName', userNameValidation.message)
                   : null,
               ]),
+              userNameValidation.state === 'invalid'
+                ? null
+                : fieldHintNode('userName', t('settings.userPlaceholder')),
             ]),
             h('div', { class: 'bettermas-field' }, [
               h('div', { class: inlineControlClass(domainValidation.state) }, [
@@ -8575,6 +8596,9 @@ if (visibleRows.length) {
                   ? inlineMessageNode('domain', domainValidation.message)
                   : null,
               ]),
+              domainValidation.state === 'invalid'
+                ? null
+                : fieldHintNode('domain', t('settings.domainPlaceholder')),
             ]),
             h('div', { class: 'bettermas-field' }, [
               h('div', {
@@ -8595,6 +8619,16 @@ if (visibleRows.length) {
                   ? inlineMessageNode('password', passwordValidation.message)
                   : null,
               ]),
+              passwordValidation.state === 'invalid'
+                ? null
+                : fieldHintNode(
+                    'password',
+                    t(
+                      status.value?.secretSaved
+                        ? 'settings.passwordKeep'
+                        : 'settings.passwordPlaceholder'
+                    )
+                  ),
             ]),
           ]),
         ])
