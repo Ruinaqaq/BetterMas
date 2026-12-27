@@ -1,0 +1,501 @@
+"""内置失败录屏：自动清理策略与随通知附送回归测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import logging
+import os
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def recorder_modules(monkeypatch):
+    pytest.importorskip("cv2")
+    fake = types.ModuleType("auto_mas_core")
+    fake.__path__ = []
+
+    host_mod = types.ModuleType("auto_mas_core.host")
+    host_mod.__path__ = []
+    utils_mod = types.ModuleType("auto_mas_core.host.utils")
+
+    class ProcessRunner:
+        pass
+
+    utils_mod.ProcessRunner = ProcessRunner
+    utils_mod.get_logger = lambda name: logging.getLogger(name)
+    utils_mod.is_remote_request = lambda: False
+    utils_mod.process_platform = types.SimpleNamespace(
+        platform_process=types.SimpleNamespace(open_protocol=lambda *_a, **_k: None)
+    )
+    host_mod.utils = utils_mod
+    exec_mod = types.ModuleType("auto_mas_core.execution_session")
+    exec_mod.is_worker = lambda: False
+    fake.host = host_mod
+    fake.execution_session = exec_mod
+
+    monkeypatch.setitem(sys.modules, "auto_mas_core", fake)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.host", host_mod)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.host.utils", utils_mod)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.execution_session", exec_mod)
+    monkeypatch.syspath_prepend(str(ROOT / "src"))
+    existing = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "bettermas" or name.startswith("bettermas.")
+    }
+    for name in list(existing):
+        sys.modules.pop(name, None)
+    package = types.ModuleType("bettermas")
+    package.__path__ = [str(ROOT / "src" / "bettermas")]
+    sys.modules["bettermas"] = package
+    try:
+        recorder = importlib.import_module("bettermas.recorder")
+        control = importlib.import_module("bettermas.recorder_control")
+        yield recorder, control
+    finally:
+        for name in list(sys.modules):
+            if name == "bettermas" or name.startswith("bettermas."):
+                sys.modules.pop(name, None)
+        sys.modules.update(existing)
+
+
+def _recording(path: Path, size: int, mtime: float) -> Path:
+    path.write_bytes(b"x" * size)
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _plugin_config(tmp_path: Path, **overrides):
+    replay_dir = tmp_path / "replays"
+    recorder_values = {
+        "Enabled": False,
+        "Resolution": "original",
+        "Fps": 30,
+        "BufferSeconds": 30,
+        "SegmentSeconds": 8,
+        "ShowCursor": True,
+        "HardwareEncoding": True,
+        "AttachToNotification": False,
+        "SaveDir": str(replay_dir),
+        "AutoCleanMode": "off",
+        "AutoCleanDays": 0,
+        "AutoCleanSizeGB": 5.0,
+    }
+    recorder_values.update(overrides)
+    plugin = types.SimpleNamespace(
+        config=types.SimpleNamespace(
+            Recorder=types.SimpleNamespace(**recorder_values),
+            LogSummary=types.SimpleNamespace(Days=7),
+        )
+    )
+    return plugin, replay_dir
+
+
+def test_prune_recordings_time_mode_keeps_recent_and_unrelated_files(
+    recorder_modules, tmp_path
+):
+    recorder, _control = recorder_modules
+    now = 1_800_000_000.0
+    old_ts = now - 10 * 86400
+    new_ts = now - 2 * 86400
+    replay_old = _recording(tmp_path / "replay_old.mp4", 20, old_ts)
+    test_old = _recording(tmp_path / "test_old.mp4", 20, old_ts)
+    replay_new = _recording(tmp_path / "replay_new.mp4", 20, new_ts)
+    unrelated = _recording(tmp_path / "vacation.mp4", 20, old_ts)
+    text = tmp_path / "notes.txt"
+    text.write_text("keep", encoding="utf-8")
+    os.utime(text, (old_ts, old_ts))
+
+    deleted = recorder.prune_recordings(
+        tmp_path,
+        mode="time",
+        retention_days=7,
+        now=now,
+    )
+
+    assert {path.name for path in deleted} == {"replay_old.mp4", "test_old.mp4"}
+    assert not replay_old.exists()
+    assert not test_old.exists()
+    assert replay_new.exists()
+    assert unrelated.exists()
+    assert text.exists()
+
+
+def test_prune_recordings_size_mode_deletes_oldest_first_and_keeps_latest(
+    recorder_modules, tmp_path
+):
+    recorder, _control = recorder_modules
+    now = 1_800_000_000.0
+    old = _recording(tmp_path / "replay_old.mp4", 60, now - 300)
+    middle = _recording(tmp_path / "test_middle.mp4", 60, now - 200)
+    newest = _recording(tmp_path / "replay_new.mp4", 60, now - 100)
+    unrelated = _recording(tmp_path / "other.mp4", 500, now - 500)
+
+    deleted = recorder.prune_recordings(
+        tmp_path,
+        mode="size",
+        max_bytes=100,
+        protected=(newest,),
+    )
+
+    assert [path.name for path in deleted] == ["replay_old.mp4", "test_middle.mp4"]
+    assert not old.exists()
+    assert not middle.exists()
+    # 受保护的本次保存文件不会被删除，且不会误删外部视频。
+    assert newest.exists()
+    assert unrelated.exists()
+
+
+def test_prune_recordings_size_mode_stops_once_below_limit(recorder_modules, tmp_path):
+    recorder, _control = recorder_modules
+    now = 1_800_000_000.0
+    first = _recording(tmp_path / "replay_1.mp4", 60, now - 300)
+    second = _recording(tmp_path / "replay_2.mp4", 60, now - 200)
+    third = _recording(tmp_path / "replay_3.mp4", 60, now - 100)
+
+    deleted = recorder.prune_recordings(tmp_path, mode="size", max_bytes=130, now=now)
+
+    assert [path.name for path in deleted] == ["replay_1.mp4"]
+    assert not first.exists()
+    assert second.exists() and third.exists()
+
+
+def test_controller_uses_log_summary_days_and_exposes_cleanup_snapshot(
+    recorder_modules, tmp_path
+):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(
+        tmp_path,
+        AttachToNotification=True,
+        AutoCleanMode="time",
+        AutoCleanSizeGB=2.5,
+    )
+    plugin.config.LogSummary.Days = 14
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    snapshot = controller.snapshot()
+
+    assert snapshot["attachToNotification"] is True
+    assert snapshot["autoCleanMode"] == "time"
+    assert snapshot["autoCleanDays"] == 0
+    assert snapshot["autoCleanSizeGB"] == 2.5
+    assert snapshot["cleanupDays"] == 14
+    assert snapshot["effectiveSaveDir"] == str(replay_dir)
+
+
+def test_controller_uses_configured_cleanup_days_over_log_summary(
+    recorder_modules, tmp_path
+):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(
+        tmp_path,
+        AutoCleanMode="time",
+        AutoCleanDays=3,
+    )
+    plugin.config.LogSummary.Days = 14
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    snapshot = controller.snapshot()
+
+    assert snapshot["autoCleanDays"] == 3
+    assert snapshot["cleanupDays"] == 3
+
+    replay_dir.mkdir(parents=True)
+    now = time.time()
+    old = _recording(replay_dir / "replay_old.mp4", 32, now - 5 * 86400)
+    fresh = _recording(replay_dir / "replay_fresh.mp4", 32, now - 1 * 86400)
+    deleted = asyncio.run(controller.cleanup_cache(protected=(fresh,)))
+
+    assert [path.name for path in deleted] == ["replay_old.mp4"]
+    assert not old.exists()
+    assert fresh.exists()
+
+
+def test_controller_clamps_configured_cleanup_days(recorder_modules, tmp_path):
+    _recorder, control = recorder_modules
+    plugin, _replay_dir = _plugin_config(tmp_path, AutoCleanMode="time", AutoCleanDays=99)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    assert controller.configured_clean_days() == 30
+    assert controller.cleanup_settings()[1] == 30
+
+
+def test_controller_cleanup_cache_deletes_expired_recordings(recorder_modules, tmp_path):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(tmp_path, AutoCleanMode="time")
+    replay_dir.mkdir(parents=True)
+    now = time.time()
+    old = _recording(replay_dir / "replay_old.mp4", 32, now - 10 * 86400)
+    fresh = _recording(replay_dir / "replay_fresh.mp4", 32, now)
+    plugin.config.LogSummary.Days = 7
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    deleted = asyncio.run(controller.cleanup_cache(protected=(fresh,)))
+
+    assert [path.name for path in deleted] == ["replay_old.mp4"]
+    assert not old.exists()
+    assert fresh.exists()
+
+
+def test_controller_size_mode_cleanup_uses_gb_limit(recorder_modules, tmp_path):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(
+        tmp_path, AutoCleanMode="size", AutoCleanSizeGB=0.1
+    )
+    replay_dir.mkdir(parents=True)
+    # 0.1 GB 上限下，构造三个远小于上限的录像不会被误删。
+    now = time.time()
+    files = [
+        _recording(replay_dir / f"replay_{index}.mp4", 64, now - (3 - index) * 10)
+        for index in range(3)
+    ]
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    assert asyncio.run(controller.cleanup_cache()) == []
+    assert all(path.exists() for path in files)
+
+
+def test_attach_to_notification_sends_replay_info(recorder_modules, monkeypatch, tmp_path):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(tmp_path, AttachToNotification=True)
+    replay_dir.mkdir(parents=True)
+    replay = _recording(replay_dir / "replay_demo.mp4", 2 * 1024 * 1024, time.time())
+    calls = []
+
+    class _NotifyPayload:
+        def __init__(self, *, title, text, **kwargs):
+            self.title = title
+            self.text = text
+            self.kwargs = kwargs
+
+    class _Notify:
+        @staticmethod
+        async def send_global(payload, **options):
+            calls.append((payload, options))
+            return types.SimpleNamespace(succeeded=["test"], attempted=1, failed=[])
+
+    notify_mod = types.ModuleType("auto_mas_core.notify")
+    notify_mod.Notify = _Notify
+    notify_mod.NotifyPayload = _NotifyPayload
+    monkeypatch.setitem(sys.modules, "auto_mas_core.notify", notify_mod)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._notify_replay_saved(replay))
+
+    assert len(calls) == 1
+    payload, options = calls[0]
+    assert payload.title == "失败回放已保存 · BetterMas"
+    assert "replay_demo.mp4" in payload.text
+    assert "2.0 MB" in payload.text
+    assert options["include_system"] is False
+    assert options["attempts"] == 1
+
+
+def test_attach_to_notification_disabled_skips_dispatch(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(tmp_path, AttachToNotification=False)
+    replay_dir.mkdir(parents=True)
+    replay = _recording(replay_dir / "replay_demo.mp4", 10, time.time())
+    calls = []
+
+    class _Notify:
+        @staticmethod
+        async def send_global(payload, **options):
+            calls.append(payload)
+
+    notify_mod = types.ModuleType("auto_mas_core.notify")
+    notify_mod.Notify = _Notify
+    notify_mod.NotifyPayload = lambda **kwargs: kwargs
+    monkeypatch.setitem(sys.modules, "auto_mas_core.notify", notify_mod)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._notify_replay_saved(replay))
+
+    assert calls == []
+
+
+class _FakeDaemonRecorder:
+    instances: list["_FakeDaemonRecorder"] = []
+
+    def __init__(self, data_dir: Path, options, **kwargs):
+        self.data_dir = Path(data_dir)
+        self.options = options
+        self.buffer_dir = kwargs.get("buffer_dir")
+        self.started = False
+        self.running = False
+        self.stopped = False
+        type(self).instances.append(self)
+
+    async def start(self) -> None:
+        self.started = True
+        self.running = True
+
+    def is_alive(self) -> bool:
+        return self.started and not self.stopped
+
+    def consume_error(self) -> str:
+        return ""
+
+    async def stop(self) -> None:
+        self.stopped = True
+        self.running = False
+
+    async def save_replay(self, output_dir: Path) -> Path:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        path = output_dir / "replay_fake.mp4"
+        path.write_bytes(b"fake")
+        return path
+
+
+def _install_fake_daemon(monkeypatch, control):
+    control._FakeDaemonRecorder = None
+    _FakeDaemonRecorder.instances = []
+    monkeypatch.setattr(control, "DaemonRecorder", _FakeDaemonRecorder)
+    return _FakeDaemonRecorder
+
+
+def test_controller_stays_standby_without_game_or_task(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [])
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "standby"
+    assert snapshot["messageKey"] == "standby"
+    assert fake_daemon.instances == []
+    assert controller._runtime is None
+
+
+def test_controller_starts_when_supported_game_is_running(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    process = control.RunningSupportedProcess("BetterGI.exe", 1234, 1)
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [process])
+    monkeypatch.setattr(control, "current_process_session_id", lambda: 1)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "running"
+    assert snapshot["messageKey"] == "buffering"
+    assert len(fake_daemon.instances) == 1
+    assert fake_daemon.instances[0].started is True
+
+
+def test_controller_does_not_record_main_desktop_for_child_session_game(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    process = control.RunningSupportedProcess("BetterGI.exe", 1234, 7)
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [process])
+    monkeypatch.setattr(control, "current_process_session_id", lambda: 1)
+    monkeypatch.setattr(control.RecorderController, "_child_session_id", staticmethod(lambda: 7))
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "running"
+    assert snapshot["messageKey"] == "sessionRecording"
+    assert fake_daemon.instances == []
+    assert controller._remote_active is True
+
+
+def test_controller_uses_remote_mode_when_task_runs_in_desktop_session(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    plugin._runtime = types.SimpleNamespace(
+        active_task_info=lambda: {"active": True, "executionSession": "child_session"}
+    )
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [])
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "running"
+    assert snapshot["messageKey"] == "sessionRecording"
+    assert fake_daemon.instances == []
+
+
+def test_controller_stops_after_idle_grace_and_returns_to_standby(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    process = control.RunningSupportedProcess("BetterGI.exe", 1234, 1)
+    running = {"processes": [process]}
+    monkeypatch.setattr(
+        control, "scan_running_supported_processes", lambda: list(running["processes"])
+    )
+    monkeypatch.setattr(control, "current_process_session_id", lambda: 1)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+    runtime = fake_daemon.instances[0]
+    assert controller.snapshot()["state"] == "running"
+
+    # 进程刚退出：宽限期内保持缓冲，随后无触发源时卸载录屏进程并进入待命。
+    running["processes"] = []
+    controller._next_trigger_scan = 0.0
+    controller._idle_since = time.monotonic()
+    asyncio.run(controller._tick())
+    assert runtime.stopped is False
+    assert controller.snapshot()["state"] == "running"
+
+    controller._next_trigger_scan = 0.0
+    controller._idle_since = time.monotonic() - control.STANDBY_GRACE_SECONDS - 1.0
+    asyncio.run(controller._tick())
+    assert runtime.stopped is True
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "standby"
+    assert snapshot["messageKey"] == "standby"
+    assert controller._runtime is None
+
+
+def test_worker_controller_starts_and_saves_replay_locally(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, replay_dir = _plugin_config(tmp_path, Enabled=True)
+    controller = control.RecorderController(
+        plugin, tmp_path / "recorder", worker=True
+    )
+
+    asyncio.run(controller._tick())
+    assert controller.snapshot()["state"] == "running"
+    assert len(fake_daemon.instances) == 1
+
+    result = asyncio.run(controller.save_replay(notify=True))
+
+    assert result is not None
+    assert result.path == replay_dir / "replay_fake.mp4"
+    assert result.archive_mode == "move"
+    assert result.path.exists()
+
+

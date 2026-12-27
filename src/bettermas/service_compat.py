@@ -20,6 +20,10 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 OFFICIAL_SIGNFLOW_PLUGIN = "signflow"
+# 旧版独立「失败录屏」插件已并入 BetterMas：其本地目录记录在停用后仍留在
+# 注册表中，不再允许它挡住 BetterMas 的 obs.save_replay；若它仍在运行并
+# 占用服务，下面查询服务解析器时仍会让出。
+LEGACY_RECORDER_PLUGIN = "light_recorder"
 PLUGIN_NAME_FALLBACK = "bettermas"
 
 logger = logging.getLogger("bettermas")
@@ -130,6 +134,8 @@ def resolve_provided_services(
             for service_name in list(available):
                 if service_name.startswith("signflow."):
                     available.pop(service_name, None)
+            continue
+        if other_name == LEGACY_RECORDER_PLUGIN:
             continue
         other_cls = getattr(record, "_plugin_cls", None)
         other_provides = getattr(other_cls, "provides_services", None) or ()

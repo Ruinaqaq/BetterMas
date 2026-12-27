@@ -1,0 +1,897 @@
+"""BetterMas 内置失败录屏控制器。
+
+复用随 BetterMas 分发的轻录屏无界面源码：后台维持最近一段时间的分段缓冲，
+任务失败时通过 ``obs.save_replay`` 服务合并并保存回放。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from auto_mas_core.execution_session import is_worker
+from auto_mas_core.host.utils import (
+    ProcessRunner,
+    get_logger,
+    is_remote_request,
+    process_platform,
+)
+
+from .log_summary import DEFAULT_DAYS as LOG_DEFAULT_DAYS
+from .log_summary import MAX_DAYS as LOG_MAX_DAYS
+from .recorder import (
+    DaemonRecorder,
+    RecorderError,
+    RecorderOptions,
+    ReplayResult,
+    ensure_executable,
+    prune_recordings,
+    record_once,
+)
+
+logger = get_logger("BetterMas")
+
+# 主进程里等待支持的游戏/模拟器或任务启动时，不启动后台录屏进程。
+# 进程扫描间隔用于降低空闲轮询开销；停止前保留很短宽限期，避免启动器/脚本切换时反复启停。
+TRIGGER_SCAN_INTERVAL = 1.5
+STANDBY_GRACE_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class RunningSupportedProcess:
+    """扫描到的受支持游戏/模拟器进程及其 Windows 会话。"""
+
+    name: str
+    pid: int
+    session_id: int | None = None
+
+
+def supported_process_names() -> set[str]:
+    """脚本预设与当前已配置托管涉及的进程名（均为小写文件名）。"""
+    names: set[str] = set()
+    try:
+        from .catalog import GAME_PRESETS, _configured_scripts
+    except Exception:
+        return names
+    for preset in GAME_PRESETS:
+        for raw in preset.get("processes") or ():
+            name = os.path.basename(str(raw).strip()).lower()
+            if name:
+                names.add(name)
+    try:
+        scripts = _configured_scripts()
+    except Exception:
+        scripts = []
+    for script in scripts:
+        raw = str(script.get("process") or "").strip()
+        if raw:
+            names.add(os.path.basename(raw).lower())
+    return names
+
+
+def _process_session_id(pid: int) -> int | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        session_id = ctypes.c_ulong(0)
+        if ctypes.windll.kernel32.ProcessIdToSessionId(
+            ctypes.c_ulong(int(pid)), ctypes.byref(session_id)
+        ):
+            return int(session_id.value)
+    except Exception:
+        pass
+    return None
+
+
+def current_process_session_id() -> int | None:
+    return _process_session_id(os.getpid())
+
+
+def scan_running_supported_processes(
+    names: set[str] | None = None,
+) -> list[RunningSupportedProcess]:
+    """只返回受支持的游戏/模拟器进程，附带会话号以区分主桌面与桌面分身。"""
+    known = supported_process_names() if names is None else names
+    if not known:
+        return []
+    try:
+        import psutil  # type: ignore
+    except Exception:
+        return []
+    found: list[RunningSupportedProcess] = []
+    try:
+        iterator = psutil.process_iter(["pid", "name"])
+    except Exception:
+        return []
+    for proc in iterator:
+        try:
+            info = proc.info
+            name = str(info.get("name") or "")
+            if not name or name.lower() not in known:
+                continue
+            pid = int(info.get("pid") or 0)
+            if pid <= 0:
+                continue
+            found.append(
+                RunningSupportedProcess(
+                    name=name,
+                    pid=pid,
+                    session_id=_process_session_id(pid),
+                )
+            )
+        except Exception:
+            continue
+    return found
+
+
+def _topmost_explorer_window(hwnd: int) -> bool:
+    """把资源管理器窗口提到最前并置顶，避免被 AUTO-MAS 主窗口挡住。"""
+    if not hwnd:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    SW_RESTORE = 9
+    SW_SHOW = 5
+    SWP_NOSIZE = 0x0001
+    SWP_NOMOVE = 0x0002
+    SWP_SHOWWINDOW = 0x0040
+    hwnd_value = wintypes.HWND(hwnd)
+    if user32.IsIconic(hwnd_value):
+        user32.ShowWindow(hwnd_value, SW_RESTORE)
+    else:
+        user32.ShowWindow(hwnd_value, SW_SHOW)
+    # HWND_TOPMOST 为 -1，必须按指针宽度传参，否则 Win64 上 SetWindowPos 会失败。
+    topmost = wintypes.HWND(ctypes.c_void_p(-1).value)
+    placed = bool(
+        user32.SetWindowPos(
+            hwnd_value,
+            topmost,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        )
+    )
+    user32.SetForegroundWindow(hwnd_value)
+    user32.BringWindowToTop(hwnd_value)
+    return placed
+
+
+def _explorer_window_for_folder(folder: Path) -> int | None:
+    """通过 Shell.Application 找到打开指定文件夹的资源管理器窗口句柄。"""
+    import win32com.client  # type: ignore[import-not-found]
+
+    target = os.path.normcase(os.path.abspath(str(folder)))
+    try:
+        windows = win32com.client.Dispatch("Shell.Application").Windows()
+        candidates = list(windows)
+    except Exception:
+        candidates = []
+    for window in candidates:
+        try:
+            hwnd = int(window.HWND or 0)
+            if not hwnd:
+                continue
+            self_item = getattr(getattr(window.Document, "Folder", None), "Self", None)
+            current = str(getattr(self_item, "Path", "") or "")
+            if current and os.path.normcase(os.path.abspath(current)) == target:
+                return hwnd
+        except Exception:
+            continue
+    return None
+
+
+def _find_explorer_by_title(folder: Path) -> int | None:
+    """兜底：按窗口标题查找刚打开的资源管理器窗口。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    target = folder.name.casefold()
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _callback(hwnd, _lparam):
+        try:
+            class_name = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, class_name, 64)
+            if class_name.value not in {"CabinetWClass", "ExploreWClass"}:
+                return True
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            title = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, title, 512)
+            if target and target in str(title.value).casefold():
+                found.append(int(hwnd))
+                return False
+        except Exception:
+            pass
+        return True
+
+    user32.EnumWindows(_callback, 0)
+    return found[0] if found else None
+
+
+def _select_in_explorer(path: Path) -> None:
+    import pythoncom  # type: ignore[import-not-found]
+    from win32com.shell import shell  # type: ignore[import-not-found]
+
+    pythoncom.CoInitialize()
+    try:
+        item, _ = shell.SHParseDisplayName(str(path), 0)
+        shell.SHOpenFolderAndSelectItems(item, [], 0)
+    finally:
+        pythoncom.CoUninitialize()
+
+    folder = path.parent
+    deadline = time.monotonic() + 2.0
+    hwnd: int | None = None
+    while time.monotonic() < deadline:
+        hwnd = _explorer_window_for_folder(folder) or _find_explorer_by_title(folder)
+        if hwnd:
+            break
+        time.sleep(0.1)
+    if hwnd:
+        _topmost_explorer_window(hwnd)
+
+
+async def _reveal(path: Path) -> None:
+    if sys.platform == "win32":
+        await asyncio.to_thread(_select_in_explorer, path)
+        return
+    if sys.platform == "darwin":
+        result = await ProcessRunner.run_process("/usr/bin/open", "-R", str(path))
+        if result.returncode:
+            raise OSError("无法打开文件位置")
+        return
+    if sys.platform == "linux" and Path("/usr/bin/gdbus").is_file():
+        result = await ProcessRunner.run_process(
+            "/usr/bin/gdbus",
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+            f"['{path.as_uri()}']",
+            "",
+            timeout=5,
+        )
+        if result.returncode == 0:
+            return
+    await process_platform.platform_process.open_protocol(str(path.parent))
+
+
+class RecorderController:
+    """管理内置录屏后台进程与回放保存生命周期。"""
+
+    def __init__(
+        self, plugin: Any, data_dir: Path, *, worker: bool | None = None
+    ) -> None:
+        self._plugin = plugin
+        self.data_dir = Path(data_dir)
+        self._worker = is_worker() if worker is None else bool(worker)
+        self._runtime: DaemonRecorder | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._lock: asyncio.Lock | None = None
+        self._retry_after = 0.0
+        self._shutting_down = False
+        self._state = "stopped"
+        self._error = ""
+        self._message_key = "idle"
+        self._message_detail = ""
+        self._last_path: Path | None = None
+        self._last_failed = False
+        self._testing = False
+        self._saving_replay = False
+        self._cleanup_signature: tuple[str, int, float] | None = None
+        self._next_cleanup_at = 0.0
+        self._idle_since: float | None = None
+        self._next_trigger_scan = 0.0
+        self._cached_processes: list[RunningSupportedProcess] = []
+        self._remote_active = False
+
+    # ── 配置映射 ────────────────────────────────────────────────────────────
+
+    def _group(self) -> Any:
+        cfg = getattr(self._plugin, "config", None)
+        return getattr(cfg, "Recorder", None)
+
+    def enabled(self) -> bool:
+        return bool(getattr(self._group(), "Enabled", False))
+
+    def options(self) -> RecorderOptions:
+        group = self._group()
+        buffer_seconds = int(getattr(group, "BufferSeconds", 30) or 30)
+        segment_seconds = int(getattr(group, "SegmentSeconds", 8) or 8)
+        return RecorderOptions(
+            buffer_seconds=buffer_seconds,
+            segment_seconds=max(2, min(segment_seconds, buffer_seconds)),
+            fps=int(getattr(group, "Fps", 30) or 30),
+            resolution=str(getattr(group, "Resolution", "original") or "original"),
+            show_cursor=bool(getattr(group, "ShowCursor", True)),
+            hardware_encoding=bool(getattr(group, "HardwareEncoding", True)),
+        )
+
+    def configured_save_dir(self) -> str:
+        group = self._group()
+        return str(getattr(group, "SaveDir", "") or "").strip().strip('"')
+
+    def replays_dir(self) -> Path:
+        raw = self.configured_save_dir()
+        if not raw:
+            return self.data_dir / "replays"
+        path = Path(os.path.expandvars(raw)).expanduser()
+        if not path.is_absolute():
+            path = self.data_dir / path
+        path = Path(os.path.abspath(str(path)))
+        if path.exists() and not path.is_dir():
+            raise RecorderError(f"保存位置不是文件夹：{path}")
+        return path
+
+    def attach_to_notification(self) -> bool:
+        return bool(getattr(self._group(), "AttachToNotification", False))
+
+    def configured_clean_days(self) -> int:
+        """自动清理单独设置的保留天数；0 表示跟随日志汇总天数。"""
+        group = self._group()
+        try:
+            days = int(getattr(group, "AutoCleanDays", 0) or 0)
+        except (TypeError, ValueError):
+            days = 0
+        return max(0, min(LOG_MAX_DAYS, days))
+
+    def cleanup_settings(self) -> tuple[str, int, float]:
+        """返回 (清理模式, 实际保留天数, 容量上限 GB)；保留天数未单独设置时跟随日志汇总。"""
+        group = self._group()
+        mode = str(getattr(group, "AutoCleanMode", "off") or "off").strip().lower()
+        if mode not in {"off", "time", "size"}:
+            mode = "off"
+        try:
+            size_gb = float(getattr(group, "AutoCleanSizeGB", 5.0) or 5.0)
+        except (TypeError, ValueError):
+            size_gb = 5.0
+        size_gb = max(0.1, min(500.0, size_gb))
+        configured_days = self.configured_clean_days()
+        if configured_days > 0:
+            days = configured_days
+        else:
+            log_group = getattr(getattr(self._plugin, "config", None), "LogSummary", None)
+            try:
+                days = int(getattr(log_group, "Days", LOG_DEFAULT_DAYS) or LOG_DEFAULT_DAYS)
+            except (TypeError, ValueError):
+                days = LOG_DEFAULT_DAYS
+            days = max(1, min(LOG_MAX_DAYS, days))
+        return mode, days, size_gb
+
+    # ── 按需启停判据 ────────────────────────────────────────────────────────
+
+    def _active_task_info(self) -> dict[str, Any]:
+        runtime = getattr(self._plugin, "_runtime", None)
+        if runtime is not None and hasattr(runtime, "active_task_info"):
+            try:
+                info = runtime.active_task_info()
+            except Exception:
+                info = None
+            if isinstance(info, dict) and info.get("active"):
+                return info
+        return {"active": False, "executionSession": "main"}
+
+    @staticmethod
+    def _child_session_id() -> int | None:
+        try:
+            from app.execution_session import child_provider
+
+            if not child_provider.is_active():
+                return None
+            session = child_provider.session
+            sid = getattr(session, "session_id", None) if session is not None else None
+            return int(sid) if sid is not None else None
+        except Exception:
+            return None
+
+    def _trigger_state(self) -> tuple[bool, bool, str]:
+        """返回 (是否需要录屏, 是否由目标会话内录制器接管, 原因/目标)。
+
+        主进程只负责主桌面：检测到 BetterMas 任务或受支持的游戏/模拟器进程时才加载
+        录屏进程；任务/进程运行在桌面分身等独立会话时，录制由会话内 worker 接管，
+        主进程不重复启动本地录屏。
+        """
+        info = self._active_task_info()
+        if info.get("active"):
+            kind = str(info.get("executionSession") or "main").strip().lower() or "main"
+            if kind != "main":
+                return True, True, kind
+            return True, False, "task"
+        now = time.monotonic()
+        if now >= self._next_trigger_scan:
+            try:
+                self._cached_processes = scan_running_supported_processes()
+            except Exception:
+                self._cached_processes = []
+            self._next_trigger_scan = now + TRIGGER_SCAN_INTERVAL
+        processes = self._cached_processes
+        if not processes:
+            return False, False, ""
+        child_sid = self._child_session_id()
+        main_sid = current_process_session_id()
+        for proc in processes:
+            sid = proc.session_id
+            if child_sid is not None and sid == child_sid:
+                return True, True, "child_session"
+            if main_sid is None or sid is None or sid == main_sid:
+                return True, False, "game"
+        # 受支持的游戏跑在主进程不可见的其他会话：不误录主桌面，也不在待命态空占资源。
+        return True, True, "session"
+
+    async def _stop_runtime_locked(self) -> None:
+        runtime = self._runtime
+        if runtime is not None:
+            self._runtime = None
+            await runtime.stop()
+
+    def _create_runtime(self, options: RecorderOptions) -> DaemonRecorder:
+        """主进程使用共享缓冲目录；执行器 worker 使用独立缓冲目录，避免与主桌面录制器的分段/控制文件互相覆盖。"""
+        if self._worker:
+            return DaemonRecorder(
+                self.data_dir,
+                options,
+                buffer_dir=self.data_dir / "buffer-workers" / str(os.getpid()),
+            )
+        return DaemonRecorder(self.data_dir, options)
+
+    # ── 生命周期 ────────────────────────────────────────────────────────────
+
+    def _ensure_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def start(self) -> None:
+        # worker 只在桌面分身/本地多用户等独立执行会话中运行，它本身就位于目标会话内，
+        # 由 worker 内的录制器捕获该会话画面，主进程只负责主桌面。
+        if sys.platform != "win32":
+            return
+        self._ensure_lock()
+        self._shutting_down = False
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(
+                self._supervise(), name="bettermas-recorder-supervisor"
+            )
+
+    async def stop(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        task = self._task
+        self._task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        lock = self._lock
+        if lock is not None:
+            async with lock:
+                if self._runtime is not None:
+                    await self._runtime.stop()
+                    self._runtime = None
+        elif self._runtime is not None:
+            await self._runtime.stop()
+            self._runtime = None
+        self._retry_after = 0.0
+        self._idle_since = None
+        self._remote_active = False
+        self._state = "stopped"
+        self._error = ""
+        self._message_key = "idle"
+        self._message_detail = ""
+        self._last_failed = False
+
+    async def _supervise(self) -> None:
+        while True:
+            try:
+                await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("bettermas: 录屏后台巡检异常", exc_info=True)
+            await asyncio.sleep(0.3)
+
+    def _set_state(self, state: str, error: str = "") -> None:
+        previous = self._state
+        self._state = state
+        self._error = error
+        if state == "starting":
+            self._message_key = "starting"
+            self._message_detail = ""
+            self._last_failed = False
+        elif state == "running":
+            if previous != "running" or self._message_key in {
+                "starting",
+                "enabledWaiting",
+                "runtimeFailed",
+                "idle",
+                "standby",
+                "sessionRecording",
+            }:
+                self._message_key = "buffering"
+                self._message_detail = ""
+                self._last_failed = False
+        elif state == "standby":
+            if previous != "standby":
+                self._message_key = "standby"
+                self._message_detail = ""
+                self._last_failed = False
+        elif state == "error":
+            self._message_key = "runtimeFailed"
+            self._message_detail = error
+            self._last_failed = True
+        elif state == "stopped":
+            self._message_key = "idle"
+            self._message_detail = ""
+            self._last_failed = False
+
+    async def _tick(self) -> None:
+        await self._maybe_cleanup_cache()
+        if not self.enabled():
+            if self._runtime is not None:
+                await self._runtime.stop()
+                self._runtime = None
+            self._retry_after = 0.0
+            self._idle_since = None
+            self._remote_active = False
+            self._set_state("stopped")
+            return
+        try:
+            options = self.options()
+        except Exception as exc:  # pragma: no cover - 防御非法配置
+            detail = str(exc) or type(exc).__name__
+            if self._runtime is not None:
+                await self._runtime.stop()
+                self._runtime = None
+            self._set_state("error", detail)
+            return
+        loop = asyncio.get_running_loop()
+        if self._worker:
+            triggered, remote, reason = True, False, "worker"
+        else:
+            triggered, remote, reason = self._trigger_state()
+        lock = self._ensure_lock()
+        async with lock:
+            if not self.enabled():
+                return
+            if remote:
+                # 任务运行在桌面分身/本地多用户等独立会话：由会话内 worker 的录制器捕获，
+                # 主进程不启动本地 LightRecorderCli，避免录到主桌面和重复占用资源。
+                await self._stop_runtime_locked()
+                self._idle_since = None
+                self._retry_after = 0.0
+                self._remote_active = True
+                self._set_state("running")
+                if self._message_key != "sessionRecording":
+                    self._message_key = "sessionRecording"
+                    self._message_detail = reason
+                return
+            self._remote_active = False
+            if not triggered:
+                if self._runtime is None:
+                    self._idle_since = None
+                    self._set_state("standby")
+                    return
+                if self._idle_since is None:
+                    self._idle_since = loop.time()
+                elif loop.time() - self._idle_since >= STANDBY_GRACE_SECONDS:
+                    await self._stop_runtime_locked()
+                    self._idle_since = None
+                    self._retry_after = 0.0
+                    self._set_state("standby")
+                    return
+            else:
+                self._idle_since = None
+            runtime = self._runtime
+            if runtime is not None and runtime.options == options:
+                if runtime.running:
+                    self._set_state("running")
+                    return
+                if runtime.is_alive():
+                    self._set_state("starting")
+                    return
+                detail = runtime.consume_error()
+                await runtime.stop()
+                self._runtime = None
+                self._retry_after = loop.time() + 3.0
+                self._set_state("error", detail)
+                return
+            if loop.time() < self._retry_after:
+                return
+            if runtime is not None:
+                await runtime.stop()
+                self._runtime = None
+            self._set_state("starting")
+            new_runtime = self._create_runtime(options)
+            self._runtime = new_runtime
+            try:
+                await new_runtime.start()
+            except asyncio.CancelledError:
+                await asyncio.shield(new_runtime.stop())
+                if self._runtime is new_runtime:
+                    self._runtime = None
+                raise
+            except Exception as exc:
+                detail = str(exc) or type(exc).__name__
+                logger.warning("bettermas: 失败录屏启动失败: %s", detail)
+                await new_runtime.stop()
+                if self._runtime is new_runtime:
+                    self._runtime = None
+                self._retry_after = loop.time() + 3.0
+                self._set_state("error", detail)
+                return
+            self._retry_after = 0.0
+            self._set_state("running")
+
+    async def cleanup_cache(self, protected: tuple[Path, ...] = ()) -> list[Path]:
+        """按当前配置清理最老的录像文件；返回本次删除的文件列表。"""
+        mode, days, size_gb = self.cleanup_settings()
+        if mode == "off":
+            return []
+        try:
+            directory = self.replays_dir()
+        except RecorderError:
+            return []
+        if not directory.is_dir():
+            return []
+        try:
+            return await asyncio.to_thread(
+                prune_recordings,
+                directory,
+                mode=mode,
+                retention_days=days if mode == "time" else None,
+                max_bytes=int(size_gb * 1024**3) if mode == "size" else None,
+                protected=tuple(Path(item) for item in protected),
+            )
+        except Exception:
+            logger.debug("bettermas: 清理视频缓存失败", exc_info=True)
+            return []
+
+    async def _maybe_cleanup_cache(self) -> None:
+        """后台巡检时定期清理；清理配置变化后立即执行一次。"""
+        try:
+            signature = self.cleanup_settings()
+        except Exception:
+            return
+        mode = signature[0]
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if signature != self._cleanup_signature:
+            self._cleanup_signature = signature
+            self._next_cleanup_at = 0.0
+        if mode == "off" or now < self._next_cleanup_at:
+            return
+        self._next_cleanup_at = now + 60.0
+        await self.cleanup_cache()
+
+    # ── 状态快照 ────────────────────────────────────────────────────────────
+
+    def snapshot(self) -> dict[str, Any]:
+        enabled = self.enabled()
+        state = self._state if enabled else "stopped"
+        if not enabled:
+            message_key = "idle"
+            message_detail = ""
+        else:
+            message_key = self._message_key
+            message_detail = self._message_detail
+        group = self._group()
+        save_dir_error = ""
+        effective_save_dir = ""
+        try:
+            effective_save_dir = str(self.replays_dir())
+        except RecorderError as exc:
+            save_dir_error = str(exc)
+        local_ui = not is_worker() and not is_remote_request()
+        clean_mode, clean_days, clean_size_gb = self.cleanup_settings()
+        return {
+            "enabled": enabled,
+            "state": state,
+            "error": self._error if enabled and state == "error" else "",
+            "messageKey": message_key,
+            "messageDetail": message_detail,
+            "lastFailed": bool(self._last_failed) if enabled else False,
+            "lastPath": str(self._last_path) if local_ui and self._last_path else "",
+            "testing": self._testing,
+            "savingReplay": self._saving_replay,
+            "resolution": str(getattr(group, "Resolution", "original") or "original"),
+            "fps": int(getattr(group, "Fps", 30) or 30),
+            "bufferSeconds": int(getattr(group, "BufferSeconds", 30) or 30),
+            "segmentSeconds": int(getattr(group, "SegmentSeconds", 8) or 8),
+            "showCursor": bool(getattr(group, "ShowCursor", True)),
+            "hardwareEncoding": bool(getattr(group, "HardwareEncoding", True)),
+            "attachToNotification": self.attach_to_notification(),
+            "saveDir": self.configured_save_dir(),
+            "effectiveSaveDir": effective_save_dir,
+            "saveDirError": save_dir_error,
+            "autoCleanMode": clean_mode,
+            "autoCleanDays": self.configured_clean_days(),
+            "autoCleanSizeGB": clean_size_gb,
+            "cleanupDays": clean_days,
+        }
+
+    # ── 操作 ────────────────────────────────────────────────────────────────
+
+    async def test_recording(self) -> Path:
+        if sys.platform != "win32":
+            raise RecorderError("内置录屏仅支持 Windows")
+        if self._testing:
+            raise RecorderError("正在测试录制，请稍候")
+        self._testing = True
+        try:
+            options = self.options()
+            output_dir = self.replays_dir()
+            output_dir.mkdir(parents=True, exist_ok=True)
+            output = output_dir / (
+                time.strftime("test_%Y%m%d-%H%M%S")
+                + f"-{int(time.time() * 1000) % 1000:03d}.mp4"
+            )
+            seconds = float(min(3, max(1, options.buffer_seconds)))
+            executable = await ensure_executable(self.data_dir)
+            await record_once(
+                executable,
+                output,
+                seconds=seconds,
+                fps=options.fps,
+                resolution=options.resolution,
+                show_cursor=options.show_cursor,
+                hardware_encoding=options.hardware_encoding,
+            )
+        except Exception as exc:
+            detail = str(exc) or type(exc).__name__
+            logger.warning("bettermas: 内置录屏测试录制失败: %s", detail)
+            self._last_path = None
+            self._last_failed = True
+            self._message_key = "testFailed"
+            self._message_detail = detail
+            raise RecorderError(detail) from exc
+        finally:
+            self._testing = False
+        self._last_path = output
+        self._last_failed = False
+        self._message_key = "testSaved"
+        self._message_detail = str(output)
+        await self.cleanup_cache(protected=(output,))
+        return output
+
+    async def save_replay(self, *, notify: bool = True) -> ReplayResult | None:
+        if sys.platform != "win32":
+            return None
+        if not self.enabled():
+            return None
+        lock = self._ensure_lock()
+        async with lock:
+            runtime = self._runtime
+            if runtime is not None and runtime.is_alive() and not runtime.running:
+                # 桌面分身 worker 刚启动就失败时，给后台录屏进程一点就绪时间
+                for _ in range(25):
+                    if runtime.running or not runtime.is_alive():
+                        break
+                    await asyncio.sleep(0.2)
+            if runtime is None or not runtime.running:
+                detail = (
+                    runtime.consume_error()
+                    if runtime is not None
+                    else "内置录屏尚未就绪"
+                )
+                logger.warning("bettermas: 失败录屏不可用: %s", detail)
+                self._last_failed = True
+                self._message_key = "saveFailed"
+                self._message_detail = detail
+                self._last_path = None
+                return None
+            self._saving_replay = True
+            try:
+                path = await runtime.save_replay(self.replays_dir())
+            except Exception as exc:
+                detail = str(exc) or type(exc).__name__
+                logger.warning("bettermas: 保存失败录屏失败: %s", detail)
+                self._last_failed = True
+                self._message_key = "saveFailed"
+                self._message_detail = detail
+                self._last_path = None
+                return None
+            finally:
+                self._saving_replay = False
+            self._last_failed = False
+            self._message_key = "failureSaved"
+            self._message_detail = str(path)
+            self._last_path = path
+            await self.cleanup_cache(protected=(path,))
+            if notify and not self._worker:
+                await self._notify_replay_saved(path)
+            return ReplayResult(path=path, archive_mode="move")
+
+    async def _notify_replay_saved(self, path: Path) -> None:
+        """随通知附送：把失败回放文件信息发送到 AUTO-MAS 全局通知渠道。"""
+        if not self.attach_to_notification():
+            return
+        try:
+            from auto_mas_core.notify import Notify, NotifyPayload
+        except Exception as exc:  # pragma: no cover - 宿主外独立运行
+            logger.debug("bettermas: 随通知附送不可用: %s", exc)
+            return
+        try:
+            size_bytes = int(path.stat().st_size)
+        except OSError:
+            size_bytes = 0
+        size_text = f"{size_bytes / (1024 * 1024):.1f} MB" if size_bytes else ""
+        detail = f"{path.name}（{size_text}）" if size_text else path.name
+        text = f"已保存失败回放：{detail}\n保存位置：{path}"
+        try:
+            dispatch = await Notify.send_global(
+                NotifyPayload(title="失败回放已保存 · BetterMas", text=text),
+                include_system=False,
+                empty_policy="skip",
+                attempts=1,
+                retry_delay=0,
+            )
+            logger.info(
+                "bettermas: 随通知附送失败回放信息 %s/%s",
+                len(dispatch.succeeded),
+                int(dispatch.attempted),
+            )
+        except Exception:
+            logger.warning("bettermas: 随通知附送失败回放信息失败", exc_info=True)
+
+    async def open_location(self) -> None:
+        path = self._last_path
+        if path is None:
+            raise RecorderError("请先录制或保存一次回放")
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError as exc:
+            self._last_path = None
+            self._last_failed = True
+            self._message_key = "moved"
+            self._message_detail = ""
+            raise RecorderError("录制文件已被移动或删除") from exc
+        if (
+            not resolved.is_file()
+            or resolved.suffix.lower() not in {".mp4", ".mkv", ".mov", ".ts"}
+            or resolved != path.resolve()
+        ):
+            self._last_path = None
+            self._last_failed = True
+            self._message_key = "moved"
+            self._message_detail = ""
+            raise RecorderError("录制文件已被移动或删除")
+        try:
+            await _reveal(resolved)
+        except Exception as exc:
+            raise RecorderError("无法打开文件位置") from exc

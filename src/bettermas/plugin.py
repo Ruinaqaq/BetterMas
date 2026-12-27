@@ -22,7 +22,7 @@ import time
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from auto_mas_core import (
     ConfigGroup,
@@ -39,6 +39,8 @@ from pydantic import Field, model_validator
 
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
+from .recorder import RecorderError, ReplayResult
+from .recorder_control import RecorderController
 from .runtime import RuntimeController, RuntimeSettings
 from .service_compat import (
     initial_provided_services,
@@ -601,8 +603,69 @@ class SignFlowFields(ConfigGroup):
     )
 
 
+class RecorderFields(ConfigGroup):
+    """内置失败录屏：后台分段缓冲，失败时通过 obs.save_replay 保存回放。"""
+
+    Enabled: bool = Field(
+        default=False,
+        description="启用失败录屏：后台持续录制最近一段画面，任务失败时保存回放",
+    )
+    Resolution: Literal["original", "1440p", "1080p", "720p", "480p"] = Field(
+        default="original",
+        description="录制分辨率（原始分辨率或按高度等比缩放）",
+    )
+    Fps: Literal[15, 24, 30, 60] = Field(
+        default=30,
+        description="录制帧率",
+    )
+    BufferSeconds: int = Field(
+        default=30,
+        ge=5,
+        le=60,
+        description="回放缓冲时长（秒）",
+    )
+    SegmentSeconds: int = Field(
+        default=8,
+        ge=3,
+        le=30,
+        description="分段录制时长（秒）",
+    )
+    ShowCursor: bool = Field(
+        default=True,
+        description="录制鼠标指针",
+    )
+    HardwareEncoding: bool = Field(
+        default=True,
+        description="允许硬件编码",
+    )
+    AttachToNotification: bool = Field(
+        default=False,
+        description="随通知附送：保存失败回放后，通过 AUTO-MAS 通知渠道发送回放信息",
+    )
+    SaveDir: str = Field(
+        default="",
+        description="回放保存位置：留空使用插件数据目录，支持绝对路径与环境变量",
+    )
+    AutoCleanMode: Literal["off", "time", "size"] = Field(
+        default="off",
+        description="自动清理视频缓存模式：off 关闭，time 按保留天数，size 按总容量 GB",
+    )
+    AutoCleanDays: int = Field(
+        default=0,
+        ge=0,
+        le=30,
+        description="自动清理时间模式的保留天数；0 表示跟随日志汇总天数，1-30 为单独指定天数",
+    )
+    AutoCleanSizeGB: float = Field(
+        default=5.0,
+        ge=0.1,
+        le=500.0,
+        description="视频缓存容量上限（GB）；超过后自动删除最老的录像文件",
+    )
+
+
 class BetterMasConfig(PluginConfig):
-    """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历 + 内置签到。"""
+    """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历 + 内置签到 + 失败录屏。"""
 
     Status: SettingHintFields = Field(
         default_factory=SettingHintFields,
@@ -628,6 +691,10 @@ class BetterMasConfig(PluginConfig):
         default_factory=SignFlowFields,
         description="内置签到（signflow）",
     )
+    Recorder: RecorderFields = Field(
+        default_factory=RecorderFields,
+        description="内置失败录屏",
+    )
 
 
 BetterMasConfig.model_rebuild()
@@ -646,11 +713,13 @@ class BetterMasPlugin(ToolPlugin):
     provides_services = {
         "signflow.skland.roles": "skland_roles",
         "signflow.skland.progression": "skland_progression",
+        "obs.save_replay": "save_replay",
     }
 
     def __init__(self, config: Any = None, record: Any = None) -> None:
         super().__init__(config=config, record=record)
         self._runtime: RuntimeController | None = None
+        self._recorder: RecorderController | None = None
         self._activity_task: asyncio.Task[None] | None = None
         self._activity_lock = asyncio.Lock()
         self._activity_startup_sync_done = False
@@ -705,6 +774,7 @@ class BetterMasPlugin(ToolPlugin):
             logger.exception("bettermas: signflow 启动同步失败")
         self._start_signflow_loop()
         self._schedule_signflow_trigger("startup")
+        self._recorder_controller().start()
 
     async def on_disable(self) -> None:
         """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
@@ -719,11 +789,92 @@ class BetterMasPlugin(ToolPlugin):
         self._signflow_cleanup_task = None
         await self._stop_signflow_loop()
         self._stop_activity_loop()
+        if self._recorder is not None:
+            try:
+                await self._recorder.stop()
+            except Exception:
+                logger.exception("bettermas: 停止失败录屏失败")
         if self._runtime is not None:
             try:
                 self._runtime.detach()
             except Exception:
                 logger.exception("bettermas: 停用任务期护航失败")
+
+    async def on_teardown(self) -> None:
+        if self._recorder is not None:
+            try:
+                await self._recorder.stop()
+            except Exception:
+                logger.exception("bettermas: 退出时停止失败录屏失败")
+
+    async def on_fail_cleanup(
+        self, during: Any = None, lifecycle_context: Any = None, exc: Any = None
+    ) -> None:
+        if self._recorder is not None:
+            try:
+                await self._recorder.stop()
+            except Exception:
+                logger.exception("bettermas: 生命周期失败清理录屏异常")
+
+    def _recorder_dir(self) -> Path:
+        """录屏目录：执行器子进程也尽量复用主数据目录，便于共用编译缓存与默认保存位置。"""
+        try:
+            from auto_mas_core.execution_session import is_worker
+
+            worker = bool(is_worker())
+        except Exception:
+            worker = False
+        if worker:
+            try:
+                from auto_mas_core import Config
+
+                candidate = Path(str(Config.work_path)) / "data" / "bettermas" / "recorder"
+                candidate.mkdir(parents=True, exist_ok=True)
+                probe = candidate / f".worker-probe-{os.getpid()}"
+                probe.write_bytes(b"")
+                probe.unlink()
+                return candidate
+            except Exception:
+                logger.debug(
+                    "bettermas: 无法写入主录屏目录，回退到执行器数据目录", exc_info=True
+                )
+        return self._data_dir() / "recorder"
+
+    def _recorder_controller(self) -> RecorderController:
+        if self._recorder is None:
+            self._recorder = RecorderController(self, self._recorder_dir())
+        return self._recorder
+
+    def _recorder_snapshot(self) -> dict[str, Any]:
+        try:
+            return self._recorder_controller().snapshot()
+        except Exception as exc:
+            logger.exception("bettermas: 读取失败录屏状态失败")
+            return {
+                "enabled": bool(getattr(getattr(getattr(self, "config", None), "Recorder", None), "Enabled", False)),
+                "state": "error",
+                "error": str(exc),
+                "messageKey": "runtimeFailed",
+                "messageDetail": str(exc),
+                "lastFailed": True,
+                "lastPath": "",
+                "testing": False,
+                "savingReplay": False,
+                "resolution": "original",
+                "fps": 30,
+                "bufferSeconds": 30,
+                "segmentSeconds": 8,
+                "showCursor": True,
+                "hardwareEncoding": True,
+                "attachToNotification": False,
+                "saveDir": "",
+                "effectiveSaveDir": "",
+                "saveDirError": "",
+                "autoCleanMode": "off",
+                "autoCleanDays": 0,
+                "autoCleanSizeGB": 5.0,
+                "cleanupDays": log_summary.DEFAULT_DAYS,
+            }
 
     def _get_runtime(self) -> RuntimeController:
         if self._runtime is None:
@@ -943,6 +1094,81 @@ class BetterMasPlugin(ToolPlugin):
         data = _status_payload()
         data["runtime"] = self._runtime_status()
         return {"code": 200, "status": "success", "data": data}
+
+    async def save_replay(self) -> ReplayResult | None:
+        """宿主失败回放服务 obs.save_replay：保存最近一段录屏并交给宿主归档。"""
+        return await self._recorder_controller().save_replay()
+
+    @plugin_route("/recorder")
+    async def recorder_state(self) -> dict[str, Any]:
+        """读取内置失败录屏状态、当前配置与最近保存结果。"""
+        return {
+            "code": 200,
+            "status": "success",
+            "data": self._recorder_snapshot(),
+        }
+
+    @plugin_route("/recorder/test", methods=["POST"])
+    async def recorder_test(self, request: Any) -> dict[str, Any]:
+        """按当前配置录制一段短测试视频。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权测试录屏"}
+        controller = self._recorder_controller()
+        try:
+            await controller.test_recording()
+        except RecorderError as exc:
+            snapshot = self._recorder_snapshot()
+            return {
+                "code": 500,
+                "status": "error",
+                "message": str(exc),
+                "data": snapshot,
+            }
+        except Exception as exc:
+            logger.exception("bettermas: 测试录屏失败")
+            return {
+                "code": 500,
+                "status": "error",
+                "message": str(exc) or type(exc).__name__,
+                "data": self._recorder_snapshot(),
+            }
+        snapshot = self._recorder_snapshot()
+        return {
+            "code": 200,
+            "status": "success",
+            "message": str(snapshot.get("lastPath") or ""),
+            "data": snapshot,
+        }
+
+    @plugin_route("/recorder/open_location", methods=["POST"])
+    async def recorder_open_location(self, request: Any) -> dict[str, Any]:
+        """在资源管理器中定位最近一次录屏文件。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权打开录屏位置"}
+        controller = self._recorder_controller()
+        try:
+            await controller.open_location()
+        except RecorderError as exc:
+            return {
+                "code": 400,
+                "status": "error",
+                "message": str(exc),
+                "data": self._recorder_snapshot(),
+            }
+        except Exception as exc:
+            logger.exception("bettermas: 打开录屏位置失败")
+            return {
+                "code": 500,
+                "status": "error",
+                "message": str(exc) or type(exc).__name__,
+                "data": self._recorder_snapshot(),
+            }
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已打开文件位置",
+            "data": self._recorder_snapshot(),
+        }
 
     def _settings_record_uid(self) -> str:
         """当前插件在宿主注册表中的记录 uid，供工具页跳转到插件设置页。"""
@@ -1220,6 +1446,29 @@ class BetterMasPlugin(ToolPlugin):
             mark_failed("signflow")
             logger.exception("bettermas: 读取内置签到总览失败")
 
+        recorder_view: dict[str, Any] = {
+            "enabled": False,
+            "state": "stopped",
+            "messageKey": "idle",
+            "messageDetail": "",
+            "lastFailed": False,
+            "lastPath": "",
+            "resolution": "original",
+            "fps": 30,
+            "bufferSeconds": 30,
+            "segmentSeconds": 8,
+            "showCursor": True,
+            "hardwareEncoding": True,
+            "saveDir": "",
+            "effectiveSaveDir": "",
+            "saveDirError": "",
+        }
+        try:
+            recorder_view = self._recorder_snapshot()
+        except Exception:
+            mark_failed("recorder")
+            logger.exception("bettermas: 读取失败录屏总览失败")
+
         return {
             "version": _plugin_version(),
             "settingsRecordUid": self._settings_record_uid(),
@@ -1230,6 +1479,7 @@ class BetterMasPlugin(ToolPlugin):
             "activity": activity_view,
             "log": log_view,
             "signflow": signflow_view,
+            "recorder": recorder_view,
         }
 
     @plugin_route("/overview")

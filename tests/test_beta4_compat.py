@@ -19,6 +19,7 @@ DECLARED = {
     "signflow.skland.roles": "skland_roles",
     "signflow.skland.progression": "skland_progression",
 }
+RECORDER = {"obs.save_replay": "save_replay"}
 
 
 @pytest.fixture(scope="module")
@@ -83,6 +84,22 @@ def _register_all(
 ) -> None:
     for service_name in mapping:
         services.register(service_name, object(), owner=owner)
+
+
+def test_legacy_light_recorder_record_does_not_block_obs_service(compat):
+    """旧独立录屏停用后仍留在注册表，但不应挡住 BetterMas 接管回放服务。"""
+    records = [
+        _record("bettermas"),
+        _record("light_recorder", enabled=False, provides=RECORDER),
+    ]
+    services = _FakeServiceRegistry()
+    assert (
+        compat.resolve_provided_services(RECORDER, services, records)
+        == RECORDER
+    )
+    # 旧插件仍在运行并占用服务时，BetterMas 仍然让出，避免注册冲突。
+    services.register("obs.save_replay", object(), owner="light_recorder")
+    assert compat.resolve_provided_services(RECORDER, services, records) == {}
 
 
 def test_signflow_enabled_first_then_bettermas(compat):
@@ -389,7 +406,28 @@ def plugin_module(monkeypatch):
     fake.UiVisibility = UiVisibility
     fake.plugin_route = plugin_route
     fake.ui = ui
+    fake.__path__ = []
 
+    host_mod = types.ModuleType("auto_mas_core.host")
+    host_mod.__path__ = []
+    utils_mod = types.ModuleType("auto_mas_core.host.utils")
+
+    class ProcessRunner:
+        pass
+
+    utils_mod.ProcessRunner = ProcessRunner
+    utils_mod.get_logger = lambda name: logging.getLogger(name)
+    utils_mod.is_remote_request = lambda: False
+    utils_mod.process_platform = lambda: "windows"
+    host_mod.utils = utils_mod
+    exec_mod = types.ModuleType("auto_mas_core.execution_session")
+    exec_mod.is_worker = lambda: False
+    fake.host = host_mod
+    fake.execution_session = exec_mod
+
+    monkeypatch.setitem(sys.modules, "auto_mas_core.host", host_mod)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.host.utils", utils_mod)
+    monkeypatch.setitem(sys.modules, "auto_mas_core.execution_session", exec_mod)
     monkeypatch.setitem(sys.modules, "auto_mas_core", fake)
     monkeypatch.syspath_prepend(str(ROOT / "src"))
     existing = {
@@ -461,7 +499,7 @@ def test_bettermas_plugin_no_record_worker_on_enable(
     legacy = BetterMasPlugin(config=None, record=None)
     _patch_plugin_startup(legacy)
     asyncio.run(legacy.on_enable())
-    assert legacy.provides_services == DECLARED
+    assert legacy.provides_services == {**DECLARED, **RECORDER}
 
     # 新版 worker：没有 plugin_registry，但官方包存在，直接让出且先装配也不冲突。
     services = _FakeServiceRegistry()
@@ -471,8 +509,8 @@ def test_bettermas_plugin_no_record_worker_on_enable(
     _patch_plugin_startup(modern)
     # 复刻 worker_entry：先装配 BetterMas，再装配官方 SignFlow。
     _worker_enable_stub("bettermas", modern, services)
-    assert modern.provides_services == {}
-    assert BetterMasPlugin.provides_services == {}
+    assert modern.provides_services == RECORDER
+    assert BetterMasPlugin.provides_services == RECORDER
 
     class _OfficialSignflowPlugin:
         provides_services = dict(DECLARED)
@@ -493,6 +531,7 @@ def test_bettermas_plugin_no_record_worker_on_enable(
     assert services._owners == {
         "signflow.skland.roles": "signflow",
         "signflow.skland.progression": "signflow",
+        "obs.save_replay": "bettermas",
     }
 
 
