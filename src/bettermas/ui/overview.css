@@ -1,46 +1,879 @@
+/* 工具页只读信息总览：简洁的纯信息展示，无配置与操作入口。 */
+body.is-bmt-kb-dragging {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@keyframes bmt-kb-settle {
+  0% {
+    transform: scale(1.035);
+    box-shadow:
+      0 2px 4px rgba(16, 17, 26, 0.04),
+      0 14px 24px -14px rgba(16, 17, 26, 0.28);
+  }
+  55% {
+    transform: scale(0.992);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 1px 2px rgba(16, 17, 26, 0.03);
+  }
+}
+
 @scope (.mas-plugin-root[data-plugin-id='bettermas']) {
-  .bettermas-tool {
+  .bettermas-tools-page {
+    --bmt-bg: var(--ant-color-bg-container);
+    --bmt-border: var(--ant-color-border-secondary);
+    --bmt-text: var(--ant-color-text);
+    --bmt-muted: var(--ant-color-text-secondary);
+    --bmt-faint: var(--ant-color-text-tertiary);
+    --bmt-fill: var(--ant-color-fill-quaternary);
+    --bmt-primary: var(--ant-color-primary);
+    --bmt-ok: var(--ant-color-success, #16a34a);
+    --bmt-warn: var(--ant-color-warning, #d97706);
+    --bmt-error: var(--ant-color-error, #dc2626);
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding-bottom: 8px;
+    color: var(--bmt-text);
   }
 
-  .bettermas-summary {
+  .bettermas-tools-page *,
+  .bettermas-tools-page *::before,
+  .bettermas-tools-page *::after {
+    box-sizing: border-box;
+  }
+
+  .bettermas-tools-page .bmt-state {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-  }
-
-  .bettermas-summary-text {
-    color: var(--ant-color-text-secondary);
+    justify-content: center;
+    gap: 8px;
+    min-height: 160px;
+    color: var(--bmt-muted);
     font-size: 13px;
   }
 
-  .bettermas-rows {
-    display: flex;
-    flex-direction: column;
-    border-top: 1px solid var(--ant-color-border-secondary);
+  .bettermas-tools-page .bmt-state-alert.ant-alert {
+    border-radius: 10px;
   }
 
-  .bettermas-value {
-    color: var(--ant-color-text);
+  /* ── 页头 ────────────────────────────────────────────────── */
+  .bettermas-tools-page .bmt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+
+  .bettermas-tools-page .bmt-head-main {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .bettermas-tools-page .bmt-title {
+    margin: 0;
+    color: var(--bmt-text);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .bettermas-tools-page .bmt-version {
+    color: var(--bmt-faint);
+    font-size: 12px;
+    line-height: 1.4;
     font-variant-numeric: tabular-nums;
   }
 
-  .bettermas-alert {
-    margin-top: 12px;
-  }
-
-  .bettermas-loading {
+  .bettermas-tools-page .bmt-head-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 0;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-left: auto;
   }
 
-  .bettermas-loading-text {
-    color: var(--ant-color-text-secondary);
+  .bettermas-tools-page .bmt-updated {
+    color: var(--bmt-faint);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── 卡片 ────────────────────────────────────────────────── */
+  .bettermas-tools-page .bmt-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: stretch;
+  }
+
+  .bettermas-tools-page .bmt-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 15px 18px 10px;
+    border: 1px solid var(--bmt-border);
+    border-radius: 12px;
+    background: var(--bmt-bg);
+    box-shadow: 0 1px 2px rgba(16, 17, 26, 0.02);
+  }
+
+  .bettermas-tools-page .bmt-card--wide {
+    grid-column: 1 / -1;
+  }
+
+  .bettermas-tools-page .bmt-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    margin-bottom: 4px;
+  }
+
+  .bettermas-tools-page .bmt-card-title {
+    margin: 0;
+    min-width: 0;
+    color: var(--bmt-text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .bettermas-tools-page .bmt-status {
+    flex: none;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .bettermas-tools-page .bmt-status--success {
+    color: var(--bmt-ok);
+  }
+
+  .bettermas-tools-page .bmt-status--active {
+    color: var(--bmt-primary);
+  }
+
+  .bettermas-tools-page .bmt-status--warning {
+    color: var(--bmt-warn);
+  }
+
+  .bettermas-tools-page .bmt-status--muted {
+    color: var(--bmt-faint);
+  }
+
+  .bettermas-tools-page .bmt-card-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* ── 信息行 ──────────────────────────────────────────────── */
+  .bettermas-tools-page .bmt-rows {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .bettermas-tools-page .bmt-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    min-width: 0;
+    padding: 7px 0;
+    border-top: 1px solid var(--bmt-border);
+  }
+
+  .bettermas-tools-page .bmt-rows > .bmt-row:first-child {
+    border-top: 0;
+  }
+
+  .bettermas-tools-page .bmt-row-label {
+    flex: none;
+    color: var(--bmt-muted);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .bettermas-tools-page .bmt-row-value {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    min-width: 0;
+    color: var(--bmt-text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.5;
+    text-align: right;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── 活动日历：紧凑数字栏 ────────────────────────────────── */
+  .bettermas-tools-page .bmt-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    padding: 6px 0 12px;
+  }
+
+  .bettermas-tools-page .bmt-metric {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .bettermas-tools-page .bmt-metric-value {
+    color: var(--bmt-text);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-tools-page .bmt-metric-label {
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--bmt-muted);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .bettermas-tools-page .bmt-inline {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+
+  .bettermas-tools-page .bmt-sync-state {
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .bettermas-tools-page .bmt-sync-state.is-ok {
+    color: var(--bmt-ok);
+  }
+
+  .bettermas-tools-page .bmt-sync-state.is-warn {
+    color: var(--bmt-warn);
+  }
+
+  /* ── 日志汇总：材料简列 ──────────────────────────────────── */
+  .bettermas-tools-page .bmt-materials {
+    margin: 2px 0 0;
+    padding: 9px 0 2px;
+    border-top: 1px solid var(--bmt-border);
+    color: var(--bmt-faint);
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  /* ── 卡片内提示 ──────────────────────────────────────────── */
+  .bettermas-tools-page .bmt-alerts {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 0 2px;
+  }
+
+  .bettermas-tools-page .bmt-top-alerts {
+    margin: 0;
+  }
+
+  .bettermas-tools-page .bmt-alert.ant-alert {
+    align-items: flex-start;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12.5px;
+  }
+
+  .bettermas-tools-page .bmt-alert .ant-alert-message {
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .bettermas-tools-page .bmt-alert .ant-alert-description {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .bettermas-tools-page .bmt-alert-list {
+    margin: 2px 0 0;
+    padding-left: 16px;
+    list-style: disc;
+  }
+
+  /* ── 游戏社区签到：进度 + 信息行 ─────────────────────────── */
+  .bettermas-tools-page .bmt-sf-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+    padding: 4px 0 2px;
+  }
+
+  .bettermas-tools-page .bmt-sf-progress {
+    min-width: 0;
+    padding-top: 2px;
+  }
+
+  .bettermas-tools-page .bmt-progress-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+
+  .bettermas-tools-page .bmt-progress-title {
+    color: var(--bmt-muted);
+    font-size: 13px;
+  }
+
+  .bettermas-tools-page .bmt-progress-count {
+    color: var(--bmt-text);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-tools-page .bmt-progress {
+    display: flex;
+    gap: 2px;
+    height: 8px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--bmt-fill);
+  }
+
+  .bettermas-tools-page .bmt-progress-empty {
+    flex: 1;
+    background: var(--bmt-fill);
+  }
+
+  .bettermas-tools-page .bmt-progress-seg {
+    flex-basis: 0;
+    min-width: 4px;
+    border-radius: 999px;
+  }
+
+  .bettermas-tools-page .bmt-progress-seg--done {
+    background: #22c55e;
+  }
+
+  .bettermas-tools-page .bmt-progress-seg--running {
+    background: #3b82f6;
+  }
+
+  .bettermas-tools-page .bmt-progress-seg--waiting {
+    background: #8b5cf6;
+  }
+
+  .bettermas-tools-page .bmt-progress-seg--failed {
+    background: #ef4444;
+  }
+
+  .bettermas-tools-page .bmt-progress-seg--blocked {
+    background: #f59e0b;
+  }
+
+  .bettermas-tools-page .bmt-progress-seg--pending {
+    background: #94a3b8;
+  }
+
+  .bettermas-tools-page .bmt-progress-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin-top: 10px;
+  }
+
+  .bettermas-tools-page .bmt-summary-item {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .bettermas-tools-page .bmt-summary-label {
+    color: var(--bmt-muted);
+  }
+
+  .bettermas-tools-page .bmt-summary-count {
+    color: var(--bmt-text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bettermas-tools-page .bmt-summary-item--done .bmt-summary-count {
+    color: var(--bmt-ok);
+  }
+
+  .bettermas-tools-page .bmt-summary-item--failed .bmt-summary-count {
+    color: var(--bmt-error);
+  }
+
+  .bettermas-tools-page .bmt-summary-item--blocked .bmt-summary-count {
+    color: var(--bmt-warn);
+  }
+
+  .bettermas-tools-page .bmt-sf-facts .bmt-row:first-child {
+    padding-top: 0;
+  }
+
+  /* ── 任务看板 ────────────────────────────────────────────── */
+  .bettermas-tools-page .bmt-kb-wrap-card {
+    padding: 15px 18px 14px;
+  }
+
+  .bettermas-tools-page .bmt-kb-head {
+    margin-bottom: 10px;
+  }
+
+  .bettermas-tools-page .bmt-kb-head-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    min-width: 0;
+  }
+
+  .bettermas-tools-page .bmt-kb-hint {
+    color: var(--bmt-faint);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .bettermas-tools-page .bmt-kb-reset {
+    flex: none;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--bmt-border);
+    border-radius: 7px;
+    background: var(--bmt-bg);
+    color: var(--bmt-muted);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+  }
+
+  .bettermas-tools-page .bmt-kb-reset:hover {
+    color: var(--bmt-text);
+    border-color: var(--bmt-primary);
+  }
+
+  .bettermas-tools-page .bmt-kb-reset:focus-visible {
+    outline: 2px solid var(--bmt-primary);
+    outline-offset: 2px;
+  }
+
+  .bettermas-tools-page .bmt-kb-board {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+
+  .bettermas-tools-page .bmt-kb-col {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 8px;
+    border-radius: 12px;
+    background: var(--bmt-fill);
+    outline: 1.5px dashed transparent;
+    outline-offset: 2px;
+    transition: background 0.18s ease, outline-color 0.18s ease;
+  }
+
+  .bettermas-tools-page .bmt-kb-col.is-drop-target {
+    background: var(--bmt-fill);
+    background: color-mix(in srgb, var(--bmt-kb-accent, var(--bmt-primary)) 8%, var(--bmt-fill));
+    outline-color: var(--bmt-kb-accent, var(--bmt-primary));
+    outline-color: color-mix(in srgb, var(--bmt-kb-accent, var(--bmt-primary)) 72%, transparent);
+  }
+
+  .bettermas-tools-page .bmt-kb-col-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 1px 4px 8px;
+  }
+
+  .bettermas-tools-page .bmt-kb-col-head h4 {
+    flex: 1 1 auto;
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--bmt-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color 0.18s ease;
+  }
+
+  .bettermas-tools-page .bmt-kb-col.is-drop-target .bmt-kb-col-head h4 {
+    color: var(--bmt-kb-accent, var(--bmt-primary));
+  }
+
+  .bettermas-tools-page .bmt-kb-rename {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 20px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--bmt-faint);
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.72;
+    transition: color 0.16s ease, background 0.16s ease, opacity 0.16s ease;
+  }
+
+  .bettermas-tools-page .bmt-kb-col:hover .bmt-kb-rename,
+  .bettermas-tools-page .bmt-kb-rename:focus-visible {
+    opacity: 1;
+  }
+
+  .bettermas-tools-page .bmt-kb-rename:hover {
+    color: var(--bmt-primary);
+    background: var(--bmt-bg);
+  }
+
+  .bettermas-tools-page .bmt-kb-rename:focus-visible {
+    outline: 2px solid var(--bmt-primary);
+    outline-offset: 1px;
+  }
+
+  .bettermas-tools-page .bmt-kb-col-rename-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--bmt-primary);
+    border-radius: 6px;
+    background: var(--bmt-bg);
+    color: var(--bmt-text);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    outline: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--bmt-primary) 16%, transparent);
+  }
+
+  .bettermas-tools-page .bmt-kb-rename[hidden],
+  .bettermas-tools-page .bmt-kb-col-head h4[hidden] {
+    display: none;
+  }
+
+  .bettermas-tools-page .bmt-kb-list {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    gap: 8px;
+    min-height: 0;
+    border-radius: 9px;
+  }
+
+  .bettermas-tools-page .bmt-kb-list:empty {
+    justify-content: center;
+    align-items: center;
+  }
+
+  .bettermas-tools-page .bmt-kb-list:empty::after {
+    content: attr(data-empty);
+    padding: 16px 8px;
+    color: var(--bmt-faint);
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .bettermas-tools-page .bmt-kb-card {
+    position: relative;
+    flex: none;
+    padding: 10px 11px 9px;
+    border: 1px solid var(--bmt-border);
+    border-radius: 10px;
+    background: var(--bmt-bg);
+    box-shadow: 0 1px 2px rgba(16, 17, 26, 0.03);
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+    transition:
+      transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 0.18s ease,
+      border-color 0.18s ease;
+  }
+
+  .bettermas-tools-page .bmt-kb-card:focus-visible {
+    outline: 2px solid var(--bmt-primary);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .bettermas-tools-page .bmt-kb-card:hover {
+      transform: translateY(-1px);
+      border-color: var(--bmt-primary);
+      border-color: color-mix(in srgb, var(--bmt-primary) 28%, var(--bmt-border));
+      box-shadow: 0 6px 14px -8px rgba(16, 17, 26, 0.18);
+    }
+  }
+
+  .bettermas-tools-page .bmt-kb-card.is-pressing {
+    transform: scale(0.985);
+    border-color: var(--bmt-primary);
+    border-color: color-mix(in srgb, var(--bmt-primary) 30%, var(--bmt-border));
+  }
+
+  .bettermas-tools-page .bmt-kb-card.is-landing {
+    animation: bmt-kb-settle 0.44s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    border-color: var(--bmt-primary);
+    border-color: color-mix(in srgb, var(--bmt-primary) 26%, var(--bmt-border));
+  }
+
+  .bettermas-tools-page .bmt-kb-card.is-placeholder,
+  .bettermas-tools-page .bmt-kb-card.is-placeholder:hover {
+    transform: none;
+    border: 1.5px dashed var(--bmt-kb-accent, var(--bmt-primary));
+    border-color: color-mix(in srgb, var(--bmt-kb-accent, var(--bmt-primary)) 45%, transparent);
+    background: var(--bmt-bg);
+    background: color-mix(in srgb, var(--bmt-kb-accent, var(--bmt-primary)) 7%, transparent);
+    box-shadow: inset 0 2px 6px rgba(16, 17, 26, 0.04);
+    cursor: grabbing;
+    animation: none;
+  }
+
+  .bettermas-tools-page .bmt-kb-card.is-placeholder .bmt-kb-card-title,
+  .bettermas-tools-page .bmt-kb-card.is-placeholder .bmt-kb-card-foot {
+    visibility: hidden;
+  }
+
+  .bettermas-tools-page .bmt-kb-card-title {
+    margin: 0;
+    color: var(--bmt-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .bettermas-tools-page .bmt-kb-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .bettermas-tools-page .bmt-kb-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .bettermas-tools-page .bmt-kb-tag {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    height: 20px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    transition: transform 0.16s ease, filter 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .bettermas-tools-page .bmt-kb-tag:hover {
+    filter: brightness(0.96);
+    transform: translateY(-1px);
+  }
+
+  .bettermas-tools-page .bmt-kb-tag:active {
+    transform: translateY(0);
+  }
+
+  .bettermas-tools-page .bmt-kb-tag:focus-visible {
+    outline: 2px solid var(--bmt-primary);
+    outline-offset: 1px;
+  }
+
+  .bettermas-tools-page .bmt-kb-tag--indigo { background: #eef2ff; color: #4f46e5; }
+  .bettermas-tools-page .bmt-kb-tag--violet { background: #f3f0ff; color: #7c3aed; }
+  .bettermas-tools-page .bmt-kb-tag--sky { background: #e0f2fe; color: #0284c7; }
+  .bettermas-tools-page .bmt-kb-tag--emerald { background: #dcfce7; color: #059669; }
+  .bettermas-tools-page .bmt-kb-tag--amber { background: #fef3c7; color: #b45309; }
+  .bettermas-tools-page .bmt-kb-tag--rose { background: #ffe4e6; color: #e11d48; }
+  .bettermas-tools-page .bmt-kb-tag--slate { background: #f1f5f9; color: #475569; }
+
+  /* 跟随指针的浮起卡片（挂载在工具页根节点内，复用主题变量） */
+  .bettermas-tools-page .bmt-kb-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 1100;
+    pointer-events: none;
+    will-change: transform;
+    transform-origin: center;
+  }
+
+  .bettermas-tools-page .bmt-kb-overlay-inner {
+    width: 100%;
+    border-radius: 10px;
+    transform: scale(1) rotate(0deg);
+    transform-origin: 50% 50%;
+    will-change: transform;
+    transition:
+      transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 0.16s ease;
+    box-shadow: 0 6px 14px -10px rgba(16, 17, 26, 0.2);
+  }
+
+  .bettermas-tools-page .bmt-kb-overlay-inner.is-lifted {
+    transform: scale(1.03) rotate(var(--bmt-kb-tilt, 2.8deg));
+    box-shadow:
+      0 26px 44px -14px rgba(15, 23, 42, 0.34),
+      0 12px 20px -14px rgba(15, 23, 42, 0.24);
+  }
+
+  .bettermas-tools-page .bmt-kb-overlay .bmt-kb-card,
+  .bettermas-tools-page .bmt-kb-overlay .bmt-kb-card:hover {
+    width: 100%;
+    margin: 0;
+    cursor: grabbing;
+    border-color: var(--bmt-primary);
+    border-color: color-mix(in srgb, var(--bmt-primary) 30%, var(--bmt-border));
+    box-shadow: none;
+    transform: none !important;
+    animation: none !important;
+    pointer-events: none;
+  }
+
+  .bettermas-tools-page .bmt-kb-live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* ── 页脚说明 ────────────────────────────────────────────── */
+  .bettermas-tools-page .bmt-footnote {
+    margin: 0;
+    color: var(--bmt-faint);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: center;
+  }
+
+  @media (max-width: 860px) {
+    .bettermas-tools-page .bmt-grid,
+    .bettermas-tools-page .bmt-sf-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .bettermas-tools-page .bmt-sf-grid {
+      gap: 14px;
+    }
+
+    .bettermas-tools-page .bmt-sf-facts .bmt-row:first-child {
+      padding-top: 7px;
+      border-top: 1px solid var(--bmt-border);
+    }
+  }
+
+  @media (max-width: 620px) {
+    .bettermas-tools-page .bmt-card {
+      padding: 14px 14px 8px;
+    }
+
+    .bettermas-tools-page .bmt-metrics {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .bettermas-tools-page .bmt-kb-board {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 4px 4px 8px;
+      margin: -4px -4px -8px;
+      scroll-snap-type: x proximity;
+      scrollbar-width: thin;
+    }
+
+    .bettermas-tools-page .bmt-kb-col {
+      flex: 0 0 min(76vw, 250px);
+      scroll-snap-align: start;
+    }
+  }
+
+  @media (max-width: 620px) {
+    .bettermas-tools-page .bmt-kb-wrap-card {
+      padding: 14px 14px 12px;
+    }
+
+    .bettermas-tools-page .bmt-kb-hint {
+      display: none;
+    }
   }
 }

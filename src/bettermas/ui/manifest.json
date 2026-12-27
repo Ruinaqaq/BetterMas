@@ -3,9 +3,13 @@
   "pages": {
     "settings": {
       "web": { "entry": "settings.js", "panelApi": 2, "styles": ["settings.css"] }
+    },
+    "overview": {
+      "web": { "entry": "overview.js", "panelApi": 2, "styles": ["overview.css"] }
     }
   },
   "bindings": [
-    { "surface": "settings", "page": "settings" }
+    { "surface": "settings", "page": "settings" },
+    { "surface": "tools", "page": "overview" }
   ]
 }

@@ -5810,71 +5810,42 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
   transform: translateY(0);
 }
 
+@keyframes bettermas-focus-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+  }
+  18% {
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.3);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+  }
+}
+
+.mas-plugin-root[data-plugin-id='bettermas']
+  .bettermas-settings-page
+  .bettermas-behavior-card.is-focus-flash {
+  animation: bettermas-focus-flash 1.6s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-empty-state {
   animation: bettermas-empty-in var(--bm-dur-component) var(--bm-ease-standard) both;
 }
 
-/* 无障碍：系统开启“减弱动态效果”时，关闭 BetterMas 自身及所属弹层的位移/缩放动画与过渡 */
-@media (prefers-reduced-motion: reduce) {
-  /* 覆盖带 !important 的弹层动画时长（其声明为 var(--bm-dur-*)），保留 --bm-dur-large 供滚动逻辑识别 */
-  :root {
-    --bm-dur-micro: 0.01ms;
-    --bm-dur-short: 0.01ms;
-    --bm-dur-component: 0.01ms;
-    --bm-dur-overlay-in: 0.01ms;
-    --bm-dur-overlay-out: 0.01ms;
-  }
+/* BetterMas 设置页的展开 / 收起、箭头、弹层与列表动效是界面反馈的一部分：
+   不跟随系统“减弱动态效果”把时长压成 0，确保所有入口下都能看到完整动画。 */
 
-  .mas-plugin-root[data-plugin-id='bettermas'],
-  .mas-plugin-root[data-plugin-id='bettermas'] *,
-  .mas-plugin-root[data-plugin-id='bettermas'] *::before,
-  .mas-plugin-root[data-plugin-id='bettermas'] *::after,
-  .bettermas-modal,
-  .bettermas-modal *,
-  .bettermas-modal *::before,
-  .bettermas-modal *::after,
-  .bettermas-popconfirm,
-  .bettermas-popconfirm *,
-  .bettermas-popconfirm *::before,
-  .bettermas-popconfirm *::after,
-  .bettermas-help-popover,
-  .bettermas-help-popover *,
-  .bettermas-help-popover *::before,
-  .bettermas-help-popover *::after,
-  .bettermas-help-tooltip,
-  .bettermas-help-tooltip *,
-  .bettermas-help-tooltip *::before,
-  .bettermas-help-tooltip *::after,
-  .bettermas-undo-snackbar,
-  .bettermas-undo-snackbar *,
-  .bettermas-undo-snackbar *::before,
-  .bettermas-undo-snackbar *::after,
-  .bettermas-verify-toast,
-  .bettermas-verify-toast *,
-  .bettermas-verify-toast *::before,
-  .bettermas-verify-toast *::after,
-  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown,
-  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown *,
-  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown *::before,
-  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown *::after,
-  .ant-modal-root:has(.bettermas-modal) .ant-modal,
-  .ant-modal-root:has(.bettermas-modal) .ant-modal *,
-  .ant-modal-root:has(.bettermas-modal) .ant-modal *::before,
-  .ant-modal-root:has(.bettermas-modal) .ant-modal *::after,
-  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask {
-    animation-duration: 0.01ms !important;
-    animation-delay: 0s !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    transition-delay: 0s !important;
-  }
-
-  .mas-plugin-root[data-plugin-id='bettermas']
-    .bettermas-settings-page
-    > .bettermas-behavior-card:not(.is-expanded):hover,
-  .mas-plugin-root[data-plugin-id='bettermas']
-    .bettermas-settings-page
-    > .bettermas-behavior-card:not(.is-expanded):active {
-    transform: none !important;
-  }
+/* 看板跳转聚焦：即使系统开启“减弱动态效果”，也让目标卡片完整播放一次清晰的展开动画 */
+.mas-plugin-root[data-plugin-id='bettermas']
+  .bettermas-settings-page
+  .bettermas-behavior-card.is-focus-expanding
+  .bettermas-expand-content,
+.mas-plugin-root[data-plugin-id='bettermas']
+  .bettermas-settings-page
+  .bettermas-behavior-card.is-focus-expanding
+  .bettermas-expand-content[data-motion='enter'] {
+  transition-property: height, opacity !important;
+  transition-duration: 360ms, 260ms !important;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1), cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition-delay: 0s, 0s !important;
 }
