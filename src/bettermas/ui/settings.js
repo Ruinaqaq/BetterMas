@@ -194,6 +194,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const focusExpandingKey = ref('')
       let focusFlashTimer = null
       let focusExpandTimer = null
+      let focusExpandResolve = null
       // 活动日历：自动同步活动结束时间 + 同步活动的游戏 + 同步状态 / 间隔 + 聚合时效台账与未来 7 天时间线的日期轴日历
       const activity = reactive({
         loaded: false,
@@ -3974,9 +3975,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         // 先跳转并让收起的目标卡片稳定出现在视野中，再留出一段清晰的停顿后展开，
         // 确保用户能先看到目标卡片，再看到展开动画。此处不受“减弱动态效果”压缩，保证一次可见的展开。
         await new Promise(resolve => {
-          focusExpandTimer = window.setTimeout(resolve, 600)
+          focusExpandResolve = resolve
+          focusExpandTimer = window.setTimeout(() => {
+            focusExpandTimer = null
+            focusExpandResolve = null
+            resolve()
+          }, 600)
         })
-        focusExpandTimer = null
         if (disposed || !card.isConnected) return
         focusExpandingKey.value = key
         if (key === 'autoLogin') {
@@ -4040,6 +4045,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (focusExpandTimer) {
           window.clearTimeout(focusExpandTimer)
           focusExpandTimer = null
+        }
+        if (focusExpandResolve) {
+          const resolve = focusExpandResolve
+          focusExpandResolve = null
+          resolve()
         }
         if (disposeSmoothWheelScroll) {
           disposeSmoothWheelScroll()

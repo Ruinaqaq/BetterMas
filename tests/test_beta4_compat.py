@@ -563,6 +563,13 @@ def test_tools_overview_kanban_stays_clean_and_animated():
     assert "align-items: start;" in css
     # 游戏社区签到展示已启用社区。
     assert "sf.communities" in js and "tools.kanban.chip.noCommunity" in js
+    # 评审回归：输入法组词保护、触屏待定阶段不拦截滚动、拖拽边缘自动滚动。
+    assert "event.isComposing" in js and "event.keyCode === 229" in js
+    assert "待定阶段不调用 preventDefault" in js
+    assert "startAutoScroll" in js and "AUTO_SCROLL_EDGE" in js
+    assert "stopAutoScroll" in js
+    settings_js = (ui_dir / "settings.js").read_text(encoding="utf-8")
+    assert "focusExpandResolve" in settings_js
 
 
 def test_i18n_locales_share_the_same_keys():

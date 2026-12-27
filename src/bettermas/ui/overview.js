@@ -218,6 +218,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     const TOUCH_HOLD_MS = 200
     const MOUSE_THRESHOLD = 5
     const TOUCH_THRESHOLD = 8
+    const AUTO_SCROLL_EDGE = 56
+    const AUTO_SCROLL_MAX_STEP = 14
     const COLUMN_NAMES_KEY = 'bettermas.tools.kanban.columnNames.v1'
     const COLUMN_NAME_MAX = 20
     const state = { pending: null, drag: null, dropping: false }
@@ -228,6 +230,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     let destroyed = false
     let suppressClickUntil = 0
     let activeRenameCancel = null
+    let autoScrollRaf = 0
+    let autoScrollLast = 0
 
     try {
       const stored = JSON.parse(win.localStorage.getItem(COLUMN_NAMES_KEY) || '{}')
@@ -278,6 +282,102 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     function removeAllOverlays() {
       overlays.forEach(overlay => overlay.remove())
       overlays.clear()
+    }
+
+    /* ── 拖拽边缘自动滚动（窄屏横向看板 + 页面纵向滚动）────── */
+    function findVerticalScroller() {
+      let node = container.parentElement
+      while (node && node !== doc.body && node !== doc.documentElement) {
+        try {
+          const style = win.getComputedStyle(node)
+          if (/(auto|scroll|overlay)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) {
+            return node
+          }
+        } catch (error) {
+          /* 忽略单个节点的样式读取异常。 */
+        }
+        node = node.parentElement
+      }
+      return doc.scrollingElement || doc.documentElement
+    }
+
+    function edgeStep(distance) {
+      const ratio = clamp(distance / AUTO_SCROLL_EDGE, 0, 1)
+      return ratio <= 0 ? 0 : Math.max(1, Math.round(ratio * AUTO_SCROLL_MAX_STEP))
+    }
+
+    function stepAutoScroll(timestamp) {
+      autoScrollRaf = 0
+      const drag = state.drag
+      if (!drag || destroyed) return
+      const now = typeof timestamp === 'number' ? timestamp : clock()
+      const dt = autoScrollLast ? Math.min(48, Math.max(8, now - autoScrollLast)) : 16
+      autoScrollLast = now
+      const scale = dt / 16
+      const x = drag.pointerX
+      const y = drag.pointerY
+      const viewportWidth = win.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0
+      const viewportHeight = win.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 0
+      let moved = false
+
+      const scroller = findVerticalScroller()
+      let verticalStep = 0
+      if (scroller) {
+        const isRoot =
+          scroller === doc.scrollingElement || scroller === doc.documentElement || scroller === doc.body
+        const rect = isRoot ? null : scroller.getBoundingClientRect()
+        const top = Math.max(isRoot ? 0 : rect.top, 0)
+        const bottom = Math.min(isRoot ? viewportHeight : rect.bottom, viewportHeight || Infinity)
+        if (bottom - top > 80) {
+          if (y < top + AUTO_SCROLL_EDGE) {
+            verticalStep = -edgeStep(top + AUTO_SCROLL_EDGE - y)
+          } else if (y > bottom - AUTO_SCROLL_EDGE) {
+            verticalStep = edgeStep(y - (bottom - AUTO_SCROLL_EDGE))
+          }
+        }
+        if (verticalStep) {
+          const before = scroller.scrollTop
+          scroller.scrollTop = before + verticalStep * scale
+          if (Math.abs(scroller.scrollTop - before) > 0.01) moved = true
+        }
+      }
+
+      // 纵向滚动优先；只有指针位于看板高度范围内且不在纵向边缘时才横向滚动，
+      // 避免手机窄屏上从卡片起手向屏幕底部拖动时误触发横向滚动。
+      if (!verticalStep && container.scrollWidth > container.clientWidth + 1) {
+        const rect = container.getBoundingClientRect()
+        const left = Math.max(rect.left, 0)
+        const right = Math.min(rect.right, viewportWidth || rect.right)
+        if (right - left > 80 && y >= rect.top - 12 && y <= rect.bottom + 12) {
+          let horizontalStep = 0
+          if (x < left + AUTO_SCROLL_EDGE) {
+            horizontalStep = -edgeStep(left + AUTO_SCROLL_EDGE - x)
+          } else if (x > right - AUTO_SCROLL_EDGE) {
+            horizontalStep = edgeStep(x - (right - AUTO_SCROLL_EDGE))
+          }
+          if (horizontalStep) {
+            const before = container.scrollLeft
+            container.scrollLeft = before + horizontalStep * scale
+            if (Math.abs(container.scrollLeft - before) > 0.01) moved = true
+          }
+        }
+      }
+
+      if (moved) updateDropTarget(x, y)
+      if (state.drag === drag) autoScrollRaf = win.requestAnimationFrame(stepAutoScroll)
+    }
+
+    function startAutoScroll() {
+      if (autoScrollRaf || destroyed || typeof win.requestAnimationFrame !== 'function') return
+      autoScrollLast = 0
+      autoScrollRaf = win.requestAnimationFrame(stepAutoScroll)
+    }
+
+    function stopAutoScroll() {
+      if (!autoScrollRaf) return
+      if (typeof win.cancelAnimationFrame === 'function') win.cancelAnimationFrame(autoScrollRaf)
+      autoScrollRaf = 0
+      autoScrollLast = 0
     }
 
     function tagsMarkup(card) {
@@ -367,6 +467,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       activeRenameCancel = cancel
 
       input.addEventListener('keydown', event => {
+        // 中文/日文输入法组词期间，Enter 用于确认候选词，不能当作提交列名。
+        if (event.isComposing || event.keyCode === 229) return
         if (event.key === 'Enter') {
           event.preventDefault()
           event.stopPropagation()
@@ -472,6 +574,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       overlay.getBoundingClientRect()
       inner.classList.add('is-lifted')
 
+      const snapType = container.style.scrollSnapType
+      if (container.scrollWidth > container.clientWidth + 1) container.style.scrollSnapType = 'none'
+      startAutoScroll()
+
       const drag = {
         pointerId: pending.pointerId,
         pointerType: pending.pointerType,
@@ -481,6 +587,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         homeNext,
         overlay,
         inner,
+        snapType,
         offsetX: x - rect.left,
         offsetY: y - rect.top,
         overlayX: rect.left,
@@ -585,6 +692,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       if (!drag) return
       state.drag = null
       state.dropping = true
+      stopAutoScroll()
+      container.style.scrollSnapType = drag.snapType || ''
       suppressClickUntil = clock() + 400
 
       doc.body.classList.remove('is-bmt-kb-dragging')
@@ -619,6 +728,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const drag = state.drag
       if (!drag) return
       state.drag = null
+      stopAutoScroll()
+      container.style.scrollSnapType = drag.snapType || ''
       suppressClickUntil = clock() + 400
       doc.body.classList.remove('is-bmt-kb-dragging')
       container.querySelectorAll('.bmt-kb-col.is-drop-target').forEach(column => column.classList.remove('is-drop-target'))
@@ -740,10 +851,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       pending.lastY = touch.clientY
       const distance = Math.hypot(touch.clientX - pending.startX, touch.clientY - pending.startY)
       if (distance > TOUCH_THRESHOLD) {
+        // 手指移动超过阈值视为滚动意图，放弃长按并保持原生滚动。
         clearPending()
-        return
       }
-      if (event.cancelable) event.preventDefault()
+      // 待定阶段不调用 preventDefault：否则会锁死本次触摸的原生页面滚动。
     }
 
     function onTouchEnd(event) {
@@ -865,6 +976,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       destroyed = true
       clearPending()
       if (state.drag) cancelDrag()
+      stopAutoScroll()
       state.dropping = false
       timers.forEach(id => win.clearTimeout(id))
       timers.clear()
