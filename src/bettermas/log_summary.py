@@ -30,7 +30,7 @@ from .catalog import GAME_PRESETS
 STORE_FILE = "log_summary.json"
 STORE_SCHEMA = 1
 # 解析规则版本：升级后丢弃文件缓存并重新解析日志，让新规则立即生效。
-PARSER_VERSION = 5
+PARSER_VERSION = 6
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
 MAX_ENTRIES = 3000
@@ -694,6 +694,15 @@ _BETTERGI_PICKUP_IGNORE = {
     "战狂",
     "流放者",
 }
+# BetterGI 0.68+ 自动秘境 / 自动首领（含培养计划）开启「奖励识别」后，每轮领奖记录一行：
+# 「自动秘境：本轮奖励识别结果 摩拉 x2000, 大英雄的经验 x3, 幽雾化形 x2」。
+# 这些都是角色 / 武器培养材料，单独归入「培养材料」记录。
+_BETTERGI_REWARD_RE = re.compile(
+    r"本轮奖励识别结果\s*[:：]?\s*(?P<body>.+?)\s*$"
+)
+_BETTERGI_REWARD_ITEM_RE = re.compile(
+    r"^(?P<name>.+?)\s*[xX×*]\s*(?P<qty>\d+)\s*$"
+)
 
 
 def _normalize_date(text: str) -> str:
@@ -748,9 +757,29 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
     summary_records: list[dict[str, Any]] = []
     gain_records: list[dict[str, Any]] = []
     pickups: dict[str, int] = {}
+    rewards: dict[str, int] = {}
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
+            continue
+        if "本轮奖励识别结果" in line:
+            # 自动秘境 / 自动首领 / 培养计划的领奖识别结果，按文件汇总为「培养材料」。
+            # 跳过「本轮奖励识别结果为空」「…失败」等没有物品的提示行。
+            reward_match = _BETTERGI_REWARD_RE.search(line)
+            if reward_match:
+                body = _clean_pickup_name(reward_match.group("body"))
+                if body and body != "为空" and not body.startswith("为空"):
+                    for part in re.split(r"[,，;；]", body):
+                        part = part.strip()
+                        if not part:
+                            continue
+                        item_match = _BETTERGI_REWARD_ITEM_RE.match(part)
+                        if not item_match:
+                            continue
+                        name = _clean_pickup_name(item_match.group("name"))
+                        qty = int(item_match.group("qty"))
+                        if name and qty > 0 and name not in _NON_COLLECT_NAMES:
+                            rewards[name] = rewards.get(name, 0) + qty
             continue
         if "交互或拾取" in line:
             # 怪物掉落 / 采集物 / 食材等：BetterGI 每拾取一次记录一行「交互或拾取："名称"」，无数量字段。
@@ -848,6 +877,19 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
                 "items": [
                     {"name": name, "qty": qty}
                     for name, qty in sorted(pickups.items(), key=lambda pair: (-pair[1], pair[0]))
+                ],
+                "notes": [],
+            }
+        )
+    if rewards:
+        # 秘境 / 首领 / 培养计划奖励识别结果：按文件累计每种培养材料数量。
+        records.append(
+            {
+                "date": file_date,
+                "title": "培养材料",
+                "items": [
+                    {"name": name, "qty": qty}
+                    for name, qty in sorted(rewards.items(), key=lambda pair: (-pair[1], pair[0]))
                 ],
                 "notes": [],
             }

@@ -774,8 +774,8 @@ def test_expand_arrow_single_rule_and_reduced_motion():
         encoding="utf-8"
     )
     assert ".bettermas-expand-icon.is-expanded" not in css
-    assert "bettermas-page-enter var(--bm-dur-component) var(--bm-ease-standard)" in css
-    assert "bettermas-empty-in var(--bm-dur-component) var(--bm-ease-standard)" in css
+    assert "bettermas-page-enter var(--bm-dur-component) var(--bm-ease-enter)" in css
+    assert "bettermas-empty-in var(--bm-dur-component) var(--bm-ease-enter)" in css
     assert (
         "transition: transform var(--bm-dur-short) var(--bm-ease-standard);" in css
     )

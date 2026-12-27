@@ -161,6 +161,56 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const error = ref('')
       const status = ref(null)
       const runtime = ref(null)
+
+      // 首次加载骨架屏：按 6 张收起态卡片的真实布局摆占位块；数据到达后骨架交叉淡出
+      // （300ms exit），真实卡片 300ms 交错淡入（见 settings.css）。
+      const SETTINGS_SKELETON_TITLE_WIDTHS = [64, 112, 64, 80, 128, 96]
+      function settingsSkeletonNode(options = {}) {
+        return h(
+          'div',
+          {
+            class: [
+              'bettermas-settings-skeleton',
+              { 'is-overlay': Boolean(options.overlay), 'is-leaving': Boolean(options.leaving) },
+            ],
+            'aria-hidden': 'true',
+          },
+          SETTINGS_SKELETON_TITLE_WIDTHS.map((width, index) =>
+            h('div', { class: 'bettermas-skel-card', key: index }, [
+              h('span', {
+                class: 'bettermas-skel-block bettermas-skel-title',
+                style: { width: `${width}px` },
+              }),
+              h('span', { class: 'bettermas-skel-card-actions' }, [
+                h('span', { class: 'bettermas-skel-block bettermas-skel-switch' }),
+                h('span', { class: 'bettermas-skel-block bettermas-skel-chevron' }),
+              ]),
+            ])
+          )
+        )
+      }
+      const skeletonLeaving = ref(false)
+      const contentRevealing = ref(false)
+      let skeletonRevealTimer = null
+      watch(
+        () => loading.value && !status.value,
+        (pending, previous) => {
+          if (previous && !pending && status.value) {
+            skeletonLeaving.value = true
+            contentRevealing.value = true
+            if (skeletonRevealTimer) window.clearTimeout(skeletonRevealTimer)
+            skeletonRevealTimer = window.setTimeout(() => {
+              skeletonRevealTimer = null
+              skeletonLeaving.value = false
+              contentRevealing.value = false
+            }, 580)
+          }
+        }
+      )
+      onBeforeUnmount(() => {
+        if (skeletonRevealTimer) window.clearTimeout(skeletonRevealTimer)
+        skeletonRevealTimer = null
+      })
       const behavior = reactive({
         resolution: { enabled: false, restore: true, rules: [] },
         ime: { enabled: false, lock: false, restore: true },
@@ -565,6 +615,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return [
           'bettermas-field-control',
           'bettermas-inline-control',
+          'bettermas-float-host',
           `bettermas-inline-control--${state}`,
         ]
       }
@@ -1952,6 +2003,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               existingTokens,
               pendingTokens,
               gameSwitches,
+              step: 0,
             }
           : {
               mode: 'add',
@@ -1961,6 +2013,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               existingTokens,
               pendingTokens,
               gameSwitches,
+              step: 0,
             }
       }
 
@@ -2378,7 +2431,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.kuroCoin = signflowValues.KuroCoin === true
         signflow.taygedoCoin = signflowValues.TaygedoCoin === true
         signflow.notify = signflowValues.Notify !== false
-        signflow.editor = null
+        // 保留正在编辑的账号弹窗：步骤条最后一步的社区币开关会直接落库，
+        // 配置回写触发 applyBehavior 时不能因此把弹窗关掉、丢失正在编辑的内容。
         signflow.editorError = ''
         behaviorBaseline.resolution = resolutionSnapshot()
         behaviorBaseline.ime = imeSnapshot()
@@ -3592,6 +3646,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           '.bettermas-popconfirm',
           '.bettermas-help-popover',
           '.bettermas-help-tooltip',
+          '.bettermas-tooltip',
           '.bettermas-undo-snackbar',
         ].join(', ')
         const isOwnedWheelTarget = target => {
@@ -4138,34 +4193,118 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         )
 
-      // 展开内容里的小问号：悬停 / 聚焦显示轻量 Tooltip；卡片标题仍保留点击式 Popover（help）。
-      const inlineHelp = (titleKey, contentKey) =>
+      // 统一 Tooltip 规范：桌面悬停 350ms 后淡入，触屏首次点击 / 聚焦显示；深色底 #17171B，
+      // 深色主题下自动切换为白底 + 描边 + 投影的浅色变体；超过两行的长说明改用 Popover。
+      const prefersCoarsePointer = () => {
+        try {
+          return typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+        } catch {
+          return false
+        }
+      }
+      const tooltipProps = () =>
+        prefersCoarsePointer()
+          ? { trigger: ['click', 'focus'] }
+          : { trigger: ['hover', 'focus'], mouseEnterDelay: 0.35, mouseLeaveDelay: 0.08 }
+      const isLongTipText = text => {
+        const raw = String(text || '')
+        if (raw.includes('\n')) return true
+        let units = 0
+        for (const char of raw) {
+          units += /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(char) ? 1 : 0.56
+        }
+        return units > 40
+      }
+      const tooltipNode = (content, node, options = {}) =>
         h(
           antd.Tooltip,
           {
-            title: h('div', { class: 'bettermas-help-tooltip-content' }, t(contentKey)),
-            placement: 'top',
-            trigger: ['hover', 'focus'],
-            overlayClassName: 'bettermas-help-tooltip',
+            ...(options.key ? { key: options.key } : {}),
+            title: h('div', { class: 'bettermas-help-tooltip-content' }, content),
+            placement: options.placement || 'top',
+            arrow: true,
+            autoAdjustOverflow: true,
+            ...tooltipProps(),
+            overlayClassName: [
+              'bettermas-tooltip',
+              options.single ? 'bettermas-tooltip--single' : '',
+              options.className || '',
+            ]
+              .filter(Boolean)
+              .join(' '),
           },
-          {
-            default: () =>
-              h(
-                'span',
-                {
-                  class: 'bettermas-help-trigger',
-                  role: 'button',
-                  tabindex: 0,
-                  'aria-label': `${t(titleKey)}：${t(contentKey)}`,
-                },
-                h(icons.QuestionCircleOutlined)
-              ),
-          }
+          { default: () => node }
         )
+      // 超过两行的长说明改用 Popover（保留换行）；桌面悬停/聚焦，触屏点击。
+      const detailPopover = (content, node, options = {}) =>
+        h(
+          antd.Popover,
+          {
+            ...(options.key ? { key: options.key } : {}),
+            content: h(
+              'div',
+              {
+                class: ['bettermas-help-content', options.contentClass || '']
+                  .filter(Boolean)
+                  .join(' '),
+              },
+              content
+            ),
+            placement: options.placement || 'top',
+            arrow: true,
+            autoAdjustOverflow: true,
+            trigger: prefersCoarsePointer() ? 'click' : ['hover', 'focus'],
+            mouseEnterDelay: 0.35,
+            mouseLeaveDelay: 0.1,
+            overlayClassName: ['bettermas-help-popover', 'bettermas-detail-popover', options.className || '']
+              .filter(Boolean)
+              .join(' '),
+          },
+          { default: () => node }
+        )
+      const adaptiveTip = (content, node, options = {}) =>
+        isLongTipText(content) ? detailPopover(content, node, options) : tooltipNode(content, node, options)
 
-      const label = (textKey, helpTitleKey, helpContentKey) =>
-        h('span', { class: 'bettermas-field-label' }, [
-          h('span', {}, t(textKey)),
+      // 展开内容里的小问号：短说明用 Tooltip（悬停 / 聚焦）；超过两行改用 Popover（点击）。
+      const inlineHelp = (titleKey, contentKey) => {
+        const raw = t(contentKey)
+        const trigger = h(
+          'span',
+          {
+            class: 'bettermas-help-trigger',
+            role: 'button',
+            tabindex: 0,
+            'aria-label': `${t(titleKey)}：${raw}`,
+            onKeydown: event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                event.currentTarget.click()
+              }
+            },
+          },
+          h(icons.QuestionCircleOutlined)
+        )
+        if (isLongTipText(raw)) {
+          return h(
+            antd.Popover,
+            {
+              title: t(titleKey),
+              content: h('div', { class: 'bettermas-help-content' }, raw),
+              trigger: 'click',
+              placement: 'top',
+              arrow: true,
+              overlayClassName: 'bettermas-help-popover',
+            },
+            { default: () => trigger }
+          )
+        }
+        return tooltipNode(raw, trigger, { className: 'bettermas-tooltip--help' })
+      }
+
+      // 浮动标签输入：label 紧跟输入控件（input 或 affix wrapper），配合 CSS :placeholder-shown 上浮。
+      const floatLabel = (textKey, helpTitleKey, helpContentKey, fieldId) =>
+        h('label', { class: 'bettermas-float-label', for: fieldId }, [
+          h('span', { class: 'bettermas-float-label-text' }, t(textKey)),
           helpTitleKey && helpContentKey ? inlineHelp(helpTitleKey, helpContentKey) : null,
         ])
 
@@ -4188,17 +4327,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               form.enabled = value
             },
           }),
-          h(antd.Button, {
-            size: 'small',
-            class: 'bettermas-expand-button',
-            icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
-            title: t(expanded.value ? 'settings.collapse' : 'settings.expand'),
-            'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
-            'aria-expanded': expanded.value,
-            onClick: () => {
-              expanded.value = !expanded.value
-            },
-          }),
+          tooltipNode(
+            t(expanded.value ? 'settings.collapse' : 'settings.expand'),
+            h(antd.Button, {
+              size: 'small',
+              class: 'bettermas-expand-button',
+              icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
+              'aria-label': t(expanded.value ? 'settings.collapse' : 'settings.expand'),
+              'aria-expanded': expanded.value,
+              onClick: () => {
+                expanded.value = !expanded.value
+              },
+            }),
+            { single: true }
+          ),
         ])
 
       const optimisticSpinnerSlot = pending =>
@@ -4230,7 +4372,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         checked,
         onChange,
         disabled = false,
-        optimistic = {}
+        optimistic = {},
+        iconUrl = ''
       ) => {
         const pending = Boolean(optimistic?.pending)
         const error = String(optimistic?.error || '')
@@ -4248,6 +4391,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           [
             h('div', { class: 'bettermas-switch-text' }, [
               h('span', { class: 'bettermas-switch-title' }, [
+                iconUrl
+                  ? h('img', {
+                      class: 'bettermas-switch-icon',
+                      src: iconUrl,
+                      alt: '',
+                      draggable: false,
+                    })
+                  : null,
                 h('span', {}, t(titleKey)),
                 helpContentKey ? inlineHelp(titleKey, helpContentKey) : null,
               ]),
@@ -4448,7 +4599,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
       }
       const resOptionLabel = (text, iconUrl, kind = 'script') =>
-        h('span', { class: 'bettermas-res-option', title: text }, [
+        h('span', { class: 'bettermas-res-option' }, [
           resOptionIconNode(iconUrl, kind),
           h('span', { class: 'bettermas-res-option-text' }, text),
         ])
@@ -4859,15 +5010,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 row.mode = value
               },
             }),
-            h(antd.Button, {
-              type: 'text',
-              danger: true,
-              class: 'bettermas-rule-remove',
-              icon: h(icons.DeleteOutlined),
-              title: t('settings.resolution.remove'),
-              'aria-label': t('settings.resolution.remove'),
-              onClick: () => requestDeleteResolutionRule(row),
-            }),
+            tooltipNode(
+              t('settings.resolution.remove'),
+              h(antd.Button, {
+                type: 'text',
+                danger: true,
+                class: 'bettermas-rule-remove',
+                icon: h(icons.DeleteOutlined),
+                'aria-label': t('settings.resolution.remove'),
+                onClick: () => requestDeleteResolutionRule(row),
+              }),
+              { single: true }
+            ),
           ])
         ])
         )
@@ -5223,7 +5377,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             {
               class: 'bettermas-material-card',
               key: material.name,
-              title: Array.isArray(material.scripts) ? material.scripts.join(' · ') : '',
             },
             [
               material.icon
@@ -5383,13 +5536,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   ? h(
                       'div',
                       { class: 'bettermas-log-sources' },
-                      sources.map((source, index) =>
-                        h(
+                      sources.map((source, index) => {
+                        const sourceKey = `${source.name || 'source'}-${index}`
+                        const sourceDirs = Array.isArray(source.dirs)
+                          ? source.dirs.map(item => String(item || '').trim()).filter(Boolean)
+                          : []
+                        const sourceNode = h(
                           'div',
                           {
                             class: 'bettermas-log-source',
-                            key: `${source.name || 'source'}-${index}`,
-                            title: Array.isArray(source.dirs) ? source.dirs.join('\n') : '',
+                            key: sourceDirs.length ? undefined : sourceKey,
                           },
                           [
                             h('div', { class: 'bettermas-log-source-head' }, [
@@ -5410,7 +5566,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                               : t('settings.log.sourceNoFiles')),
                           ]
                         )
-                      )
+                        return sourceDirs.length
+                          ? adaptiveTip(sourceDirs.join('\n'), sourceNode, { key: sourceKey })
+                          : sourceNode
+                      })
                     )
                   : renderEmptyState({
                       kind: 'sources',
@@ -5598,27 +5757,34 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const compactGameIcons = selectedGameOptions
           .map(option => calGameIconUrl(calGameKey(String(option?.value || ''))))
           .filter(Boolean)
+        const selectedGameNames = selectedGameOptions
+          .map(option => String(option?.label || option?.value || ''))
+          .filter(Boolean)
+          .join('、')
         const gamePickerCompact = h(
           'div',
           { class: 'bettermas-activity-game-picker-compact' },
           [
             compactGameIcons.length
-              ? h(
-                  'span',
-                  {
-                    class: 'bettermas-activity-game-picker-icons',
-                    'aria-hidden': 'true',
-                    title: selectedGameOptions.map(option => String(option?.label || option?.value || '')).join('、'),
-                  },
-                  compactGameIcons.map((url, index) =>
-                    h('img', {
-                      key: `${url}-${index}`,
-                      class: 'bettermas-activity-game-picker-icon',
-                      src: url,
-                      alt: '',
-                      loading: 'lazy',
-                      draggable: false,
-                    })
+              ? adaptiveTip(
+                  selectedGameNames,
+                  h(
+                    'span',
+                    {
+                      class: 'bettermas-activity-game-picker-icons',
+                      tabindex: 0,
+                      'aria-label': selectedGameNames,
+                    },
+                    compactGameIcons.map((url, index) =>
+                      h('img', {
+                        key: `${url}-${index}`,
+                        class: 'bettermas-activity-game-picker-icon',
+                        src: url,
+                        alt: '',
+                        loading: 'lazy',
+                        draggable: false,
+                      })
+                    )
                   )
                 )
               : h(
@@ -5681,7 +5847,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                         .filter(Boolean)
                         .join(' '),
                       'aria-pressed': selected ? 'true' : 'false',
-                      title: label,
                       disabled: activity.loading || activity.syncing,
                       onClick: () => toggleGame(value),
                     },
@@ -5764,59 +5929,63 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const statusBanner = h('div', { class: 'bettermas-status-banner bettermas-activity-status-banner' }, [
           h('div', { class: 'bettermas-status-main' }, [
             h(ui.StatusChip, { tone: syncTone }, { default: () => syncChipText }),
-            h(
-              antd.Tag,
-              {
-                color: 'blue',
-                bordered: false,
-                class: 'bettermas-account-tag',
-                title: syncDetail,
-              },
-              {
-                default: () => [
-                  h(icons.CalendarOutlined, { class: 'bettermas-account-tag-icon' }),
-                  h(
-                    'span',
-                    {},
-                    t('settings.activity.statusTag', {
-                      total: Number(summary.total) || 0,
-                      ongoing: Number(summary.ongoing) || 0,
-                      ending: Number(summary.ending) || 0,
-                    })
-                  ),
-                ],
-              }
+            adaptiveTip(
+              syncDetail,
+              h(
+                antd.Tag,
+                {
+                  color: 'blue',
+                  bordered: false,
+                  class: 'bettermas-account-tag',
+                },
+                {
+                  default: () => [
+                    h(icons.CalendarOutlined, { class: 'bettermas-account-tag-icon' }),
+                    h(
+                      'span',
+                      {},
+                      t('settings.activity.statusTag', {
+                        total: Number(summary.total) || 0,
+                        ongoing: Number(summary.ongoing) || 0,
+                        ending: Number(summary.ending) || 0,
+                      })
+                    ),
+                  ],
+                }
+              )
             ),
           ]),
           h('div', { class: 'bettermas-status-actions' }, [
-            h(
-              antd.Tag,
-              {
-                color: !hasSync ? 'default' : sync.ok ? 'green' : 'orange',
-                bordered: false,
-                class: 'bettermas-account-tag',
-                title: syncDetail,
-              },
-              {
-                default: () => [
-                  h(icons.ClockCircleOutlined, { class: 'bettermas-account-tag-icon' }),
-                  h(
-                    'span',
-                    {},
-                    hasSync
-                      ? `${t('settings.activity.lastSyncAt', {
-                          time: formatActivityShort(sync.lastAt),
-                        })}${
-                          activity.syncCached
-                            ? ` · ${t('settings.activity.syncCachedTag', {
-                                minutes: activity.syncCooldownMinutes || 30,
-                              })}`
-                            : ''
-                        }`
-                      : t('settings.activity.neverSynced')
-                  ),
-                ],
-              }
+            adaptiveTip(
+              syncDetail,
+              h(
+                antd.Tag,
+                {
+                  color: !hasSync ? 'default' : sync.ok ? 'green' : 'orange',
+                  bordered: false,
+                  class: 'bettermas-account-tag',
+                },
+                {
+                  default: () => [
+                    h(icons.ClockCircleOutlined, { class: 'bettermas-account-tag-icon' }),
+                    h(
+                      'span',
+                      {},
+                      hasSync
+                        ? `${t('settings.activity.lastSyncAt', {
+                            time: formatActivityShort(sync.lastAt),
+                          })}${
+                            activity.syncCached
+                              ? ` · ${t('settings.activity.syncCachedTag', {
+                                  minutes: activity.syncCooldownMinutes || 30,
+                                })}`
+                              : ''
+                          }`
+                        : t('settings.activity.neverSynced')
+                    ),
+                  ],
+                }
+              )
             ),
             h(
               antd.Button,
@@ -6229,35 +6398,38 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     event.gameLabel || event.game || ''
                   } ${event.title || ''}`
                   const nodeGameIcon = calGameIconUrl(calGameKey(event.game))
-                  return h(
-                    'span',
-                    {
-                      class: [
-                        'bettermas-cal-node',
-                        event.kind === 'start'
-                          ? 'bettermas-cal-node--start'
-                          : 'bettermas-cal-node--end',
-                      ],
-                      key: event.id || `${event.date}-${event.time}-${event.title}`,
-                      title,
-                    },
-                    [
-                      h('span', { class: 'bettermas-cal-node-dot' }),
-                      h('span', { class: 'bettermas-cal-node-day' }, dayLabel),
-                      h('span', { class: 'bettermas-cal-node-time' }, event.time || ''),
-                      h('span', { class: 'bettermas-cal-node-kind' }, eventKindText(event.kind)),
-                      nodeGameIcon
-                        ? h('img', {
-                            class: 'bettermas-cal-node-game',
-                            src: nodeGameIcon,
-                            alt: '',
-                            'aria-hidden': 'true',
-                            draggable: false,
-                            loading: 'lazy',
-                          })
-                        : null,
-                      h('span', { class: 'bettermas-cal-node-title' }, event.title || ''),
-                    ]
+                  const eventKey = event.id || `${event.date}-${event.time}-${event.title}`
+                  return adaptiveTip(
+                    title,
+                    h(
+                      'span',
+                      {
+                        class: [
+                          'bettermas-cal-node',
+                          event.kind === 'start'
+                            ? 'bettermas-cal-node--start'
+                            : 'bettermas-cal-node--end',
+                        ],
+                      },
+                      [
+                        h('span', { class: 'bettermas-cal-node-dot' }),
+                        h('span', { class: 'bettermas-cal-node-day' }, dayLabel),
+                        h('span', { class: 'bettermas-cal-node-time' }, event.time || ''),
+                        h('span', { class: 'bettermas-cal-node-kind' }, eventKindText(event.kind)),
+                        nodeGameIcon
+                          ? h('img', {
+                              class: 'bettermas-cal-node-game',
+                              src: nodeGameIcon,
+                              alt: '',
+                              'aria-hidden': 'true',
+                              draggable: false,
+                              loading: 'lazy',
+                            })
+                          : null,
+                        h('span', { class: 'bettermas-cal-node-title' }, event.title || ''),
+                      ]
+                    ),
+                    { key: eventKey, single: true }
                   )
                 })
               )
@@ -6364,17 +6536,20 @@ if (visibleRows.length) {
                 cell.index === 0 || cell.isMonthStart
                   ? `${cell.parts.m}/${cell.parts.d}`
                   : String(cell.parts.d)
-              return h(
-                'div',
-                {
-                  class: [
-                    'bettermas-cal-ruler-cell',
-                    cell.isToday ? 'bettermas-cal-ruler-cell--today' : null,
-                  ],
-                  key: cell.serial,
-                  title: titleParts.join(' · '),
-                },
-                showDate ? dateLabel : ''
+              const rulerContent = titleParts.join(' · ')
+              return adaptiveTip(
+                rulerContent,
+                h(
+                  'div',
+                  {
+                    class: [
+                      'bettermas-cal-ruler-cell',
+                      cell.isToday ? 'bettermas-cal-ruler-cell--today' : null,
+                    ],
+                  },
+                  showDate ? dateLabel : ''
+                ),
+                { key: cell.serial }
               )
             })
           )
@@ -6429,8 +6604,10 @@ if (visibleRows.length) {
             )}${hint ? ` · ${hint.text}` : ''}`
             const rowKey = `${row.externalKey || row.name || 'activity'}-${index}`
             labelCells.push(
-              h('div', { class: 'bettermas-cal-label', key: rowKey, title: tooltip }, [
-                avatarIcon
+              adaptiveTip(
+                tooltip,
+                h('div', { class: 'bettermas-cal-label' }, [
+                  avatarIcon
                   ? h('img', {
                       class: [
                         'bettermas-cal-avatar',
@@ -6464,7 +6641,9 @@ if (visibleRows.length) {
                       hint.text
                     )
                   : null,
-              ])
+                ]),
+                { key: rowKey, contentClass: 'bettermas-cal-detail' }
+              )
             )
             const cover = calCoverUrl(row)
             const hasArt = Boolean(cover)
@@ -6531,20 +6710,20 @@ if (visibleRows.length) {
                 h('span', { class: 'bettermas-cal-time-tag' }, calStampText(row, clippedRight)),
               ])
             )
+            const barNode = h(
+                    'div',
+                    {
+                      class: 'bettermas-cal-bar',
+                      style: barStyle,
+                      'aria-label': tooltip.replace(/\n/g, ' · '),
+                    },
+                    barChildren
+                  )
             laneRows.push(
               h(
                 'div',
                 { class: 'bettermas-cal-lane-row', key: rowKey },
-                h(
-                  'div',
-                  {
-                    class: 'bettermas-cal-bar',
-                    style: barStyle,
-                    title: tooltip,
-                    'aria-label': tooltip.replace(/\n/g, ' · '),
-                  },
-                  barChildren
-                )
+                adaptiveTip(tooltip, barNode, { contentClass: 'bettermas-cal-detail' })
               )
             )
           })
@@ -6665,7 +6844,6 @@ if (visibleRows.length) {
                     ],
                     role: 'tab',
                     'aria-selected': filterGame === 'all',
-                    title: t('settings.activity.calendarAllGames'),
                     onClick: () => {
                       activityView.game = 'all'
                     },
@@ -6697,7 +6875,6 @@ if (visibleRows.length) {
                       ],
                       role: 'tab',
                       'aria-selected': active,
-                      title: tab.label,
                       onClick: () => {
                         activityView.game = tab.key
                       },
@@ -6905,6 +7082,13 @@ if (visibleRows.length) {
             String(item?.name || item?.key || '?').slice(0, 1)
           )
         }
+        const SF_COMMUNITY_ICON_FILES = {
+          miyoushe: 'community-miyoushe.webp',
+          kuro: 'community-kuro.webp',
+          taygedo: 'community-taygedo.webp',
+        }
+        const sfCommunityIconUrl = platform =>
+          sfAssetUrl(SF_COMMUNITY_ICON_FILES[String(platform || '')] || '')
         const busy = Boolean(signflow.accepting) || behaviorSaving.signflow
         const stateLabels = {}
         SIGNFLOW_STATE_KEYS.forEach(key => {
@@ -6977,46 +7161,7 @@ if (visibleRows.length) {
               error: behaviorSwitchError('signflow', 'notify'),
             }
           ),
-          switchRow(
-            'settings.signflow.miyousheCoin',
-            'settings.signflow.miyousheCoinDesc',
-            Boolean(signflow.miyousheCoin),
-            value => {
-              handleSignflowCoinToggle('miyousheCoin', Boolean(value))
-            },
-            behaviorSwitchBusy('signflow'),
-            {
-              pending: behaviorSwitchPending('signflow', 'miyousheCoin'),
-              error: behaviorSwitchError('signflow', 'miyousheCoin'),
-            }
-          ),
-          switchRow(
-            'settings.signflow.kuroCoin',
-            'settings.signflow.kuroCoinDesc',
-            Boolean(signflow.kuroCoin),
-            value => {
-              handleSignflowCoinToggle('kuroCoin', Boolean(value))
-            },
-            behaviorSwitchBusy('signflow'),
-            {
-              pending: behaviorSwitchPending('signflow', 'kuroCoin'),
-              error: behaviorSwitchError('signflow', 'kuroCoin'),
-            }
-          ),
-          switchRow(
-            'settings.signflow.taygedoCoin',
-            'settings.signflow.taygedoCoinDesc',
-            Boolean(signflow.taygedoCoin),
-            value => {
-              handleSignflowCoinToggle('taygedoCoin', Boolean(value))
-            },
-            behaviorSwitchBusy('signflow'),
-            {
-              pending: behaviorSwitchPending('signflow', 'taygedoCoin'),
-              error: behaviorSwitchError('signflow', 'taygedoCoin'),
-            }
-          ),
-        ])
+          ])
 
         // ── 状态总览区 ─────────────────────────────────────────────────────
         const summaryChips = SIGNFLOW_STATE_KEYS.map(key =>
@@ -7061,7 +7206,7 @@ if (visibleRows.length) {
               type: 'primary',
               icon: h(icons.SendOutlined),
               loading: signflow.accepting === 'all',
-              disabled: busy || !signflow.enabled || !targets.length,
+              disabled: busy || !targets.length,
               onClick: () => void runSignflow(),
             },
             { default: () => t('settings.signflow.runAll') }
@@ -7087,7 +7232,7 @@ if (visibleRows.length) {
                     danger: true,
                     icon: h(icons.ReloadOutlined),
                     loading: signflow.accepting === 'force-all',
-                    disabled: busy || !signflow.enabled || !targets.length,
+                    disabled: busy || !targets.length,
                   },
                   { default: () => t('settings.signflow.forceRunAll') }
                 ),
@@ -7109,27 +7254,14 @@ if (visibleRows.length) {
             .filter(game => switches[String(game.key || '')] !== false)
             .map(game => String(game.name || ''))
             .filter(Boolean)
-          return h(
-            antd.Tooltip,
-            {
-              key: item.field,
-              title: h(
-                'div',
-                { class: 'bettermas-help-tooltip-content' },
-                communityGames.length
-                  ? t('settings.signflow.gamesSummary', { names: communityGames.join('、') })
-                  : t('settings.signflow.gamesNone')
-              ),
-              placement: 'top',
-              trigger: ['hover', 'focus'],
-              overlayClassName: 'bettermas-help-tooltip',
-            },
-            {
-              default: () =>
-                h('span', { class: 'bettermas-sf-token bettermas-sf-token--set', tabindex: 0 }, [
-                  h('span', { class: 'bettermas-sf-token-label' }, t(item.labelKey)),
-                ]),
-            }
+          return tooltipNode(
+            communityGames.length
+              ? t('settings.signflow.gamesSummary', { names: communityGames.join('、') })
+              : t('settings.signflow.gamesNone'),
+            h('span', { class: 'bettermas-sf-token bettermas-sf-token--set', tabindex: 0 }, [
+              h('span', { class: 'bettermas-sf-token-label' }, t(item.labelKey)),
+            ]),
+            { key: item.field }
           )
         }
 
@@ -7247,7 +7379,7 @@ if (visibleRows.length) {
             centered: true,
             destroyOnClose: true,
             wrapClassName: 'bettermas-sf-editor-modal bettermas-modal',
-            maskClosable: !signflow.editorSaving,
+            maskClosable: false,
             keyboard: !signflow.editorSaving,
             afterClose: () => restoreModalFocus('editor'),
             onCancel: () => closeSignflowEditor(),
@@ -7270,15 +7402,137 @@ if (visibleRows.length) {
                 const credentialPlatform = SIGNFLOW_PROVIDER_CREDENTIAL[provider] || provider
                 return credentialPlatforms.has(credentialPlatform)
               }
+              // ── 步骤条（Stepper）：名称 → 凭据 → 游戏 → 社区币 ─────────────
+              const hasGameStep = gameOptions.length > 0
+              const stepDefs = hasGameStep
+                ? [
+                    { key: 'name', labelKey: 'settings.signflow.stepName' },
+                    { key: 'credentials', labelKey: 'settings.signflow.stepCredentials' },
+                    { key: 'games', labelKey: 'settings.signflow.stepGames' },
+                    { key: 'coins', labelKey: 'settings.signflow.stepCoins' },
+                  ]
+                : [
+                    { key: 'name', labelKey: 'settings.signflow.stepName' },
+                    { key: 'credentials', labelKey: 'settings.signflow.stepCredentials' },
+                    { key: 'coins', labelKey: 'settings.signflow.stepCoins' },
+                  ]
+              const gamesStepIndex = hasGameStep ? 2 : -1
+              const coinsStepIndex = stepDefs.length - 1
+              const lastStep = stepDefs.length - 1
+              const currentStep = Math.min(Math.max(Number(editor.step) || 0, 0), lastStep)
+              const isEditMode = editor.mode === 'edit'
+              const stepState = index => {
+                if (index === currentStep) return 'current'
+                // 编辑模式下各步骤均已有内容，其余步骤视为已完成；新建模式只有走过的步骤算已完成
+                if (isEditMode || index < currentStep) return 'done'
+                return 'upcoming'
+              }
+              const stepClickable = index =>
+                index !== currentStep && (isEditMode || index < currentStep)
+              const goStep = index => {
+                if (index < 0 || index > lastStep) return
+                if (!stepClickable(index)) return
+                editor.step = index
+              }
+              const goNext = () => {
+                if (currentStep >= lastStep) return
+                if (currentStep === 0) {
+                  inlineValidation.signflowName.touched = true
+                  inlineValidation.signflowName.typing = false
+                  if (inlineSignflowName.value.state === 'invalid') {
+                    focusInlineField('signflowName')
+                    return
+                  }
+                }
+                editor.step = currentStep + 1
+              }
+              const goPrev = () => {
+                if (currentStep > 0) editor.step = currentStep - 1
+              }
+              const stepperNode = h('div', {
+                class: ['bettermas-stepper', { 'is-complete': isEditMode }],
+                'data-step': currentStep + 1,
+              }, [
+                h(
+                  'ol',
+                  { class: 'bettermas-stepper-list' },
+                  stepDefs.map((step, index) => {
+                    const state = stepState(index)
+                    const clickable = stepClickable(index)
+                    return h(
+                      'li',
+                      { class: ['bettermas-stepper-item', `is-${state}`], key: step.key },
+                      [
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            class: ['bettermas-stepper-btn', { 'is-clickable': clickable }],
+                            disabled: !clickable,
+                            'aria-current': state === 'current' ? 'step' : undefined,
+                            onClick: () => goStep(index),
+                          },
+                          [
+                            h(
+                              'span',
+                              { class: 'bettermas-stepper-node' },
+                              state === 'done'
+                                ? [h(icons.CheckOutlined)]
+                                : [String(index + 1)]
+                            ),
+                            h(
+                              'span',
+                              { class: 'bettermas-stepper-label' },
+                              t(step.labelKey)
+                            ),
+                          ]
+                        ),
+                      ]
+                    )
+                  })
+                ),
+                h('div', { class: 'bettermas-stepper-compact' }, [
+                  h(
+                    'span',
+                    { class: 'bettermas-stepper-compact-text' },
+                    t('settings.signflow.stepProgress', {
+                      current: currentStep + 1,
+                      total: stepDefs.length,
+                    })
+                  ),
+                  h(
+                    'div',
+                    {
+                      class: ['bettermas-stepper-progress', { 'is-complete': isEditMode }],
+                      role: 'progressbar',
+                      'aria-valuemin': 1,
+                      'aria-valuemax': stepDefs.length,
+                      'aria-valuenow': currentStep + 1,
+                    },
+                    stepDefs.map((step, index) =>
+                      h('span', {
+                        key: step.key,
+                        class: [
+                          'bettermas-stepper-seg',
+                          { 'is-active': isEditMode || index <= currentStep },
+                        ],
+                      })
+                    )
+                  ),
+                ]),
+              ])
               return h('div', { class: 'bettermas-sf-editor' }, [
                 h('p', { class: 'bettermas-modal-desc' }, t('settings.signflow.editorDesc')),
+                stepperNode,
+                currentStep === 0
+                  ? h('div', { class: 'bettermas-sf-editor-step', key: 'step-name' }, [
                 h('div', { class: 'bettermas-sf-editor-section' }, [
                   h('div', { class: 'bettermas-field' }, [
-                    label('settings.signflow.name', 'settings.signflow.name', 'settings.signflow.nameDesc'),
                     h('div', { class: inlineControlClass(nameValidation.state) }, [
                       h(antd.Input, {
+                        id: 'bettermas-signflow-name',
                         value: editor.name,
-                        placeholder: t('settings.signflow.namePlaceholder'),
+                        placeholder: ' ',
                         disabled: signflow.editorSaving,
                         spellcheck: false,
                         autocomplete: 'off',
@@ -7302,6 +7556,12 @@ if (visibleRows.length) {
                           }
                         },
                       }),
+                      floatLabel(
+                        'settings.signflow.name',
+                        'settings.signflow.name',
+                        'settings.signflow.nameDesc',
+                        'bettermas-signflow-name'
+                      ),
                       nameValidation.state === 'valid' ? inlineCheckIcon() : null,
                       nameValidation.state === 'invalid'
                         ? inlineMessageNode('signflowName', nameValidation.message)
@@ -7309,6 +7569,10 @@ if (visibleRows.length) {
                     ]),
                   ]),
                 ]),
+                      ])
+                  : null,
+                currentStep === 1
+                  ? h('div', { class: 'bettermas-sf-editor-step', key: 'step-credentials' }, [
                 h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-tokens' }, [
                   h('div', { class: 'bettermas-sf-editor-section-head' }, [
                     h('span', { class: 'bettermas-sf-editor-section-title' }, [
@@ -7348,27 +7612,35 @@ if (visibleRows.length) {
                         )
                       }
                       return h('div', { class: 'bettermas-sf-editor-token', key: item.field }, [
-                        h('span', { class: 'bettermas-sf-editor-token-label' }, t(item.labelKey)),
-                        h(antd.Input.Password, {
-                          value: editor.tokens[item.field] || '',
-                          placeholder:
-                            editor.mode === 'edit'
-                              ? t('settings.signflow.tokenPlaceholderKeep')
-                              : t('settings.signflow.tokenPlaceholderNew'),
-                          disabled: signflow.editorSaving,
-                          autocomplete: 'new-password',
-                          spellcheck: false,
-                          'onUpdate:value': value => {
-                            editor.tokens[item.field] = value
-                          },
-                        }),
+                        h('div', { class: 'bettermas-float-field' }, [
+                          h(antd.Input.Password, {
+                            id: `bettermas-signflow-token-${item.field}`,
+                            value: editor.tokens[item.field] || '',
+                            placeholder: ' ',
+                            disabled: signflow.editorSaving,
+                            autocomplete: 'new-password',
+                            spellcheck: false,
+                            'onUpdate:value': value => {
+                              editor.tokens[item.field] = value
+                            },
+                          }),
+                          floatLabel(
+                            item.labelKey,
+                            null,
+                            null,
+                            `bettermas-signflow-token-${item.field}`
+                          ),
+                        ]),
                         loginControl,
                       ])
                     })
                   ),
                 ]),
-                gameOptions.length
-                  ? h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-games' }, [
+                  ])
+                  : null,
+                currentStep === 2 && hasGameStep
+                  ? h('div', { class: 'bettermas-sf-editor-step', key: 'step-games' }, [
+                h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-games' }, [
                       h('div', { class: 'bettermas-sf-editor-section-head' }, [
                         h('span', { class: 'bettermas-sf-editor-section-title' }, [
                           t('settings.signflow.gamesTitle'),
@@ -7411,30 +7683,113 @@ if (visibleRows.length) {
                           )
                         })
                       ),
-                    ])
+                    ]),
+                  ])
+                  : null,
+                currentStep === coinsStepIndex
+                  ? h('div', { class: 'bettermas-sf-editor-step', key: 'step-coins' }, [
+                    h('div', { class: 'bettermas-sf-editor-section bettermas-sf-editor-coins' }, [
+                      h('div', { class: 'bettermas-sf-editor-section-head' }, [
+                        h('span', { class: 'bettermas-sf-editor-section-title' }, [
+                          t('settings.signflow.coinsTitle'),
+                          inlineHelp('settings.signflow.coinsTitle', 'settings.signflow.coinsDesc'),
+                        ]),
+                      ]),
+                      h(
+                        'div',
+                        { class: 'bettermas-sf-editor-coin-list' },
+                        [
+                          {
+                            field: 'miyousheCoin',
+                            platform: 'miyoushe',
+                            titleKey: 'settings.signflow.miyousheCoin',
+                            descKey: 'settings.signflow.miyousheCoinDesc',
+                          },
+                          {
+                            field: 'kuroCoin',
+                            platform: 'kuro',
+                            titleKey: 'settings.signflow.kuroCoin',
+                            descKey: 'settings.signflow.kuroCoinDesc',
+                          },
+                          {
+                            field: 'taygedoCoin',
+                            platform: 'taygedo',
+                            titleKey: 'settings.signflow.taygedoCoin',
+                            descKey: 'settings.signflow.taygedoCoinDesc',
+                          },
+                        ].map(coin =>
+                          h(
+                            'div',
+                            {
+                              key: coin.field,
+                              class: 'bettermas-sf-editor-coin-item',
+                              'data-coin-field': coin.field,
+                            },
+                            switchRow(
+                              coin.titleKey,
+                              coin.descKey,
+                              Boolean(signflow[coin.field]),
+                              value => {
+                                handleSignflowCoinToggle(coin.field, Boolean(value))
+                              },
+                              behaviorSwitchBusy('signflow'),
+                              {
+                                pending: behaviorSwitchPending('signflow', coin.field),
+                                error: behaviorSwitchError('signflow', coin.field),
+                              },
+                              sfCommunityIconUrl(coin.platform)
+                            )
+                          )
+                        )
+                      ),
+                    ]),
+                  ])
                   : null,
                 signflow.editorError
                   ? h('div', { class: 'bettermas-sf-editor-error' }, signflow.editorError)
                   : null,
                 h('div', { class: 'bettermas-sf-editor-actions' }, [
-                  h(
-                    antd.Button,
-                    {
-                      disabled: signflow.editorSaving,
-                      onClick: closeSignflowEditor,
-                    },
-                    { default: () => t('settings.signflow.cancel') }
-                  ),
-                  h(
-                    antd.Button,
-                    {
-                      type: 'primary',
-                      icon: h(icons.SaveOutlined),
-                      loading: signflow.editorSaving,
-                      onClick: () => void saveSignflowAccount(),
-                    },
-                    { default: () => t('settings.signflow.saveAccount') }
-                  ),
+                  h('div', { class: 'bettermas-sf-editor-actions-group' }, [
+                    currentStep === 0
+                      ? h(
+                          antd.Button,
+                          {
+                            disabled: signflow.editorSaving,
+                            onClick: closeSignflowEditor,
+                          },
+                          { default: () => t('settings.signflow.cancel') }
+                        )
+                      : h(
+                          antd.Button,
+                          {
+                            disabled: signflow.editorSaving,
+                            onClick: goPrev,
+                          },
+                          { default: () => t('settings.signflow.prevStep') }
+                        ),
+                  ]),
+                  h('div', { class: 'bettermas-sf-editor-actions-group' }, [
+                    currentStep < lastStep
+                      ? h(
+                          antd.Button,
+                          {
+                            type: 'primary',
+                            disabled: signflow.editorSaving,
+                            onClick: goNext,
+                          },
+                          { default: () => t('settings.signflow.nextStep') }
+                        )
+                      : h(
+                          antd.Button,
+                          {
+                            type: 'primary',
+                            icon: h(icons.SaveOutlined),
+                            loading: signflow.editorSaving,
+                            onClick: () => void saveSignflowAccount(),
+                          },
+                          { default: () => t('settings.signflow.saveAccount') }
+                        ),
+                  ]),
                 ]),
               ])
             },
@@ -7509,7 +7864,14 @@ if (visibleRows.length) {
                             justifyContent: 'center',
                           },
                         },
-                        [qrState.status === 'Error' ? null : h(antd.Spin)]
+                        [
+                          qrState.status === 'Error'
+                            ? null
+                            : h('span', {
+                                class: 'bettermas-skel-block bettermas-skel-qr',
+                                'aria-hidden': 'true',
+                              }),
+                        ]
                       ),
                   h(
                     'div',
@@ -7600,19 +7962,20 @@ if (visibleRows.length) {
               const phoneValidation = inlineSmsPhone.value
               return h('div', { class: 'bettermas-sf-sms' }, [
                 h('div', { class: 'bettermas-sf-sms-field' }, [
-                  h('span', { class: 'bettermas-sf-sms-label' }, t('settings.signflow.smsPhone')),
                   h(
                     'div',
                     {
                       class: [
                         'bettermas-inline-control',
+                        'bettermas-float-host',
                         `bettermas-inline-control--${phoneValidation.state}`,
                       ],
                     },
                     [
                       h(antd.Input, {
+                        id: 'bettermas-signflow-sms-phone',
                         value: smsState.phone,
-                        placeholder: t('settings.signflow.smsPhonePlaceholder'),
+                        placeholder: ' ',
                         inputmode: 'tel',
                         autocomplete: 'off',
                         maxlength: 11,
@@ -7638,6 +8001,12 @@ if (visibleRows.length) {
                           }
                         },
                       }),
+                      floatLabel(
+                        'settings.signflow.smsPhone',
+                        null,
+                        null,
+                        'bettermas-signflow-sms-phone'
+                      ),
                       phoneValidation.state === 'valid' ? inlineCheckIcon() : null,
                       phoneValidation.state === 'invalid'
                         ? inlineMessageNode('smsPhone', phoneValidation.message)
@@ -7894,24 +8263,26 @@ if (visibleRows.length) {
               default: () =>
                 signflow.enabled ? t('settings.enabled') : t('settings.disabled'),
             }),
-            h(
-              antd.Tag,
-              {
-                color: 'blue',
-                bordered: false,
-                class: 'bettermas-account-tag',
-                title: providersText,
-              },
-              {
-                default: () => [
-                  h(icons.UserOutlined, { class: 'bettermas-account-tag-icon' }),
-                  h(
-                    'span',
-                    {},
-                    t('settings.signflow.accountsCount', { count: visibleAccounts.length })
-                  ),
-                ],
-              }
+            adaptiveTip(
+              providersText,
+              h(
+                antd.Tag,
+                {
+                  color: 'blue',
+                  bordered: false,
+                  class: 'bettermas-account-tag',
+                },
+                {
+                  default: () => [
+                    h(icons.UserOutlined, { class: 'bettermas-account-tag-icon' }),
+                    h(
+                      'span',
+                      {},
+                      t('settings.signflow.accountsCount', { count: visibleAccounts.length })
+                    ),
+                  ],
+                }
+              )
             ),
           ]),
           h('div', { class: 'bettermas-status-actions' }, [
@@ -8005,21 +8376,22 @@ if (visibleRows.length) {
                       runOptimisticBehaviorToggle(key, 'enabled', () => onToggle(value))
                     },
                   }),
-                  h(antd.Button, {
-                    size: 'small',
-                    class: 'bettermas-expand-button',
-                    icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
-                    title: t(
-                      behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
-                    ),
-                    'aria-label': t(
-                      behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
-                    ),
-                    'aria-expanded': behaviorExpanded[key],
-                    onClick: () => {
-                      setBehaviorExpanded(key, !behaviorExpanded[key])
-                    },
-                  }),
+                  tooltipNode(
+                    t(behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'),
+                    h(antd.Button, {
+                      size: 'small',
+                      class: 'bettermas-expand-button',
+                      icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
+                      'aria-label': t(
+                        behaviorExpanded[key] ? 'settings.collapse' : 'settings.expand'
+                      ),
+                      'aria-expanded': behaviorExpanded[key],
+                      onClick: () => {
+                        setBehaviorExpanded(key, !behaviorExpanded[key])
+                      },
+                    }),
+                    { single: true }
+                  ),
                 ]
               ),
             default: () =>
@@ -8044,18 +8416,21 @@ if (visibleRows.length) {
       }
 
       const renderBody = () => {
-        const verifyButton = h(
-          antd.Button,
-          {
-            size: 'small',
-            class: 'bettermas-verify-button',
-            icon: h(icons.SafetyCertificateOutlined),
-            loading: verify.loading,
-            disabled: saving.value || loading.value,
-            title: t('settings.verify.hint'),
-            onClick: () => void runVerify(),
-          },
-          { default: () => t('settings.verify.button') }
+        const verifyButton = tooltipNode(
+          t('settings.verify.hint'),
+          h(
+            antd.Button,
+            {
+              size: 'small',
+              class: 'bettermas-verify-button',
+              icon: h(icons.SafetyCertificateOutlined),
+              loading: verify.loading,
+              disabled: saving.value || loading.value,
+              onClick: () => void runVerify(),
+            },
+            { default: () => t('settings.verify.button') }
+          ),
+          { single: true }
         )
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
@@ -8082,10 +8457,9 @@ if (visibleRows.length) {
         const domainValidation = inlineDomain.value
 
         const passwordInput = h(antd.Input.Password, {
+          id: 'bettermas-login-password',
           value: form.password,
-          placeholder: status.value?.secretSaved
-            ? t('settings.passwordKeep')
-            : t('settings.passwordPlaceholder'),
+          placeholder: ' ',
           disabled: saving.value,
           autocomplete: 'new-password',
           spellcheck: false,
@@ -8112,8 +8486,9 @@ if (visibleRows.length) {
         })
 
         const userNameInput = h(antd.Input, {
+          id: 'bettermas-login-username',
           value: form.userName,
-          placeholder: t('settings.userPlaceholder'),
+          placeholder: ' ',
           disabled: saving.value,
           spellcheck: false,
           autocomplete: 'off',
@@ -8140,8 +8515,9 @@ if (visibleRows.length) {
           },
         })
         const domainInput = h(antd.Input, {
+          id: 'bettermas-login-domain',
           value: form.domain,
-          placeholder: t('settings.domainPlaceholder'),
+          placeholder: ' ',
           disabled: saving.value,
           spellcheck: false,
           autocomplete: 'off',
@@ -8171,9 +8547,14 @@ if (visibleRows.length) {
         const formPanel = h('div', { class: 'bettermas-form-panel' }, [
           h('div', { class: 'bettermas-fields' }, [
             h('div', { class: 'bettermas-field' }, [
-              label('settings.user', 'settings.user', 'settings.helpUser'),
               h('div', { class: inlineControlClass(userNameValidation.state) }, [
                 userNameInput,
+                floatLabel(
+                  'settings.user',
+                  'settings.user',
+                  'settings.helpUser',
+                  'bettermas-login-username'
+                ),
                 userNameValidation.state === 'valid' ? inlineCheckIcon() : null,
                 userNameValidation.state === 'invalid'
                   ? inlineMessageNode('userName', userNameValidation.message)
@@ -8181,9 +8562,14 @@ if (visibleRows.length) {
               ]),
             ]),
             h('div', { class: 'bettermas-field' }, [
-              label('settings.domain', 'settings.domain', 'settings.helpDomain'),
               h('div', { class: inlineControlClass(domainValidation.state) }, [
                 domainInput,
+                floatLabel(
+                  'settings.domain',
+                  'settings.domain',
+                  'settings.helpDomain',
+                  'bettermas-login-domain'
+                ),
                 domainValidation.state === 'valid' ? inlineCheckIcon() : null,
                 domainValidation.state === 'invalid'
                   ? inlineMessageNode('domain', domainValidation.message)
@@ -8191,9 +8577,19 @@ if (visibleRows.length) {
               ]),
             ]),
             h('div', { class: 'bettermas-field' }, [
-              label('settings.password', 'settings.password', 'settings.helpPassword'),
-              h('div', { class: inlineControlClass(passwordValidation.state) }, [
+              h('div', {
+                class: [
+                  ...inlineControlClass(passwordValidation.state),
+                  { 'bettermas-float-host--raised': Boolean(status.value?.secretSaved) },
+                ],
+              }, [
                 passwordInput,
+                floatLabel(
+                  'settings.password',
+                  'settings.password',
+                  'settings.helpPassword',
+                  'bettermas-login-password'
+                ),
                 passwordValidation.state === 'valid' ? inlineCheckIcon() : null,
                 passwordValidation.state === 'invalid'
                   ? inlineMessageNode('password', passwordValidation.message)
@@ -8280,15 +8676,18 @@ if (visibleRows.length) {
                 },
                 {
                   action: () =>
-                    h(antd.Button, {
-                      type: 'text',
-                      size: 'small',
-                      class: 'bettermas-note-dismiss',
-                      icon: h(icons.CloseOutlined),
-                      title: t('settings.permissionHintDismiss'),
-                      'aria-label': t('settings.permissionHintDismiss'),
-                      onClick: dismissPermissionHint,
-                    }),
+                    tooltipNode(
+                      t('settings.permissionHintDismiss'),
+                      h(antd.Button, {
+                        type: 'text',
+                        size: 'small',
+                        class: 'bettermas-note-dismiss',
+                        icon: h(icons.CloseOutlined),
+                        'aria-label': t('settings.permissionHintDismiss'),
+                        onClick: dismissPermissionHint,
+                      }),
+                      { single: true }
+                    ),
                 }
               ),
         ]
@@ -8298,9 +8697,8 @@ if (visibleRows.length) {
 
       return () => {
         if (loading.value && !status.value) {
-          return h('div', { class: 'bettermas-settings-loading' }, [
-            h(antd.Spin, { size: 'small' }),
-            h('span', { class: 'bettermas-settings-loading-text' }, t('settings.loading')),
+          return h('div', { class: 'bettermas-settings-page is-initial-loading' }, [
+            settingsSkeletonNode(),
           ])
         }
 
@@ -8452,7 +8850,19 @@ if (visibleRows.length) {
           }
         )
 
-        return h('div', { class: 'bettermas-settings-page', onClick: onPageClick }, [
+        return h(
+          'div',
+          {
+            class: [
+              'bettermas-settings-page',
+              {
+                'is-skeleton-overlay': skeletonLeaving.value,
+                'is-revealing': contentRevealing.value,
+              },
+            ],
+            onClick: onPageClick,
+          },
+          [
           behaviorCard(
             'activity',
             'settings.activity.title',
@@ -8509,6 +8919,9 @@ if (visibleRows.length) {
               if (!value) behaviorExpanded.signflow = true
             }
           ),
+          skeletonLeaving.value
+            ? settingsSkeletonNode({ overlay: true, leaving: true })
+            : null,
           verifyToastNode,
           undoSnackbarNode,
           headerRefreshNode,

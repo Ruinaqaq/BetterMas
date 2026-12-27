@@ -177,16 +177,111 @@
   overflow-wrap: anywhere;
 }
 
-/* 展开内容里的悬停提示（Tooltip 同样挂载在 body 下，需单独约束宽度与换行）。 */
-.bettermas-help-tooltip {
-  max-width: 320px;
+.bettermas-detail-popover .bettermas-help-content {
+  white-space: pre-line;
 }
 
-.bettermas-help-tooltip-content {
-  max-width: 288px;
-  font-size: 13px;
-  line-height: 1.65;
+/* ═══════════════════════════════════════════════════════════════════════════
+   Tooltip 规范：深色底 #17171B 白字，12.5px，圆角 7px，内边距 6px 9px，6px 小三角；
+   悬停 350ms 后 150ms 淡入；深色主题下切换为白底 + 描边 + 投影的浅色变体。
+   弹层挂载在 body 下，需放在 @scope 外。
+   ═══════════════════════════════════════════════════════════════════════════ */
+@keyframes bettermas-tooltip-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bettermas-tooltip-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.bettermas-tooltip.ant-tooltip {
+  --antd-arrow-background-color: #17171b;
+  z-index: 2600;
+}
+
+.bettermas-tooltip.ant-tooltip .ant-tooltip-inner {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: #17171b;
+  color: #ffffff;
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow:
+    0 8px 24px rgba(16, 17, 26, 0.22),
+    0 2px 6px rgba(16, 17, 26, 0.12);
+}
+
+.bettermas-tooltip .bettermas-help-tooltip-content {
+  max-width: 260px;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
   overflow-wrap: anywhere;
+}
+
+.bettermas-tooltip--single .bettermas-help-tooltip-content {
+  max-width: none;
+  white-space: nowrap;
+}
+
+/* 6px 三角：覆盖 antd 默认 16px 圆角箭头；沿各 placement 的旋转/位移自动指向触发元素 */
+.bettermas-tooltip.ant-tooltip .ant-tooltip-arrow {
+  width: 12px !important;
+  height: 12px !important;
+}
+
+.bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
+  width: 12px !important;
+  height: 6px !important;
+  background: #17171b !important;
+  clip-path: polygon(0 100%, 50% 0, 100% 100%) !important;
+}
+
+.bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::after {
+  display: none !important;
+}
+
+/* 淡入 150ms / 淡出 100ms：覆盖 antd 自带的缩放 + 淡入动画 */
+.bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-enter,
+.bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-enter-active {
+  animation: bettermas-tooltip-fade-in 150ms var(--bm-ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both !important;
+}
+
+.bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-leave,
+.bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-leave-active {
+  animation: bettermas-tooltip-fade-out 100ms var(--bm-ease-exit, cubic-bezier(0.4, 0, 1, 1)) both !important;
+}
+
+/* 深色界面：浅色变体（白底 + 描边 + 投影） */
+html.dark .bettermas-tooltip.ant-tooltip {
+  --antd-arrow-background-color: #ffffff;
+}
+
+html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-inner {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #17171b;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.32),
+    0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
+  background: #ffffff !important;
 }
 
 /* 添加 / 编辑账号弹窗外层样式：弹窗挂载在 body，需放在 @scope 外才能命中 */
@@ -738,7 +833,8 @@
   }
 
   .bettermas-autosave-status--saving::before {
-    animation: bettermas-autosave-pulse 0.9s ease-in-out infinite;
+    /* 保存期间的循环脉冲：属于 loading 循环，允许 linear */
+    animation: bettermas-autosave-pulse 0.9s linear infinite;
   }
 
   .bettermas-autosave-status--pending {
@@ -756,7 +852,7 @@
 
   /* 触发未保存离开提示时：保存按钮变红并左右摇晃提醒 */
   .bettermas-save-button--shake {
-    animation: bettermas-save-shake 0.65s ease-in-out;
+    animation: bettermas-save-shake var(--bm-dur-large) var(--bm-ease-standard);
   }
 
   /* 展开按钮：无边框、无悬停底色；整个气泡区域都可点击 */
@@ -1735,8 +1831,11 @@
     line-height: 1.2;
     text-align: left;
     cursor: pointer;
-    transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease,
-      box-shadow 0.16s ease;
+    transition:
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      background-color var(--bm-dur-micro) var(--bm-ease-enter),
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-activity-game-chip:hover:not(:disabled) {
@@ -2444,7 +2543,7 @@
       var(--ant-color-bg-container, #ffffff)
     );
     container-type: inline-size;
-    transition: filter 0.16s ease;
+    transition: filter var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-cal-bar--art {
@@ -3326,7 +3425,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 }
 
 .bettermas-modal .ant-modal-title {
-  color: #262626;
+  color: var(--ant-color-text, #262626);
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
@@ -3334,7 +3433,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 
 .bettermas-modal-desc {
   margin: 0 0 10px;
-  color: #595959;
+  color: var(--ant-color-text-secondary, #595959);
   font-size: 13px;
   line-height: 20px;
   text-align: left;
@@ -3346,7 +3445,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 
 .bettermas-sf-sms-modal .bettermas-sf-sms-hint {
   margin: 0;
-  color: #8c8c8c;
+  color: var(--ant-color-text-tertiary, #8c8c8c);
   font-size: 12px;
   line-height: 18px;
 }
@@ -3361,7 +3460,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  color: #595959;
+  color: var(--ant-color-text-secondary, #595959);
   transition:
     background-color var(--bm-dur-micro) var(--bm-ease-enter),
     color var(--bm-dur-micro) var(--bm-ease-enter);
@@ -3378,8 +3477,8 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 }
 
 .bettermas-modal .ant-modal-close:hover {
-  background: rgba(0, 0, 0, 0.06);
-  color: #262626;
+  background: var(--ant-color-fill-secondary, rgba(0, 0, 0, 0.06));
+  color: var(--ant-color-text, #262626);
 }
 
 /* 确认 / 警告弹窗：标题、正文与图标配色 */
@@ -3393,7 +3492,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 }
 
 .bettermas-modal .ant-modal-confirm .ant-modal-confirm-title {
-  color: #262626;
+  color: var(--ant-color-text, #262626);
   font-size: 17px;
   font-weight: 600;
   line-height: 24px;
@@ -3401,7 +3500,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 
 .bettermas-modal .ant-modal-confirm .ant-modal-confirm-content {
   margin-top: 8px;
-  color: #595959;
+  color: var(--ant-color-text-secondary, #595959);
   font-size: 14px;
   line-height: 1.65;
 }
@@ -3430,15 +3529,15 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 .bettermas-modal .ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous) {
   border-color: transparent !important;
   background: transparent !important;
-  color: #595959 !important;
+  color: var(--ant-color-text-secondary, #595959) !important;
   box-shadow: none !important;
 }
 
 .bettermas-sf-editor-modal .bettermas-sf-editor-actions .ant-btn:not(.ant-btn-primary):not(:disabled):hover,
 .bettermas-sf-sms-modal .bettermas-sf-sms-actions .ant-btn:not(.ant-btn-primary):not(:disabled):hover,
 .bettermas-modal .ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(:disabled):hover {
-  background: #f5f5f5 !important;
-  color: #262626 !important;
+  background: var(--ant-color-fill-tertiary, #f5f5f5) !important;
+  color: var(--ant-color-text, #262626) !important;
 }
 
 /* 危险 / 删除类确认按钮：实心红色语义色 */
@@ -3525,8 +3624,8 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 .bettermas-modal .ant-modal.ant-zoom-enter.ant-zoom-enter-active,
 .bettermas-modal .ant-modal.ant-zoom-appear.ant-zoom-appear-active {
   animation-name: bettermas-modal-in !important;
-  animation-duration: 200ms !important;
-  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+  animation-duration: var(--bm-dur-overlay-in, 200ms) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
   animation-fill-mode: both !important;
   animation-play-state: running !important;
 }
@@ -3534,8 +3633,8 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 .bettermas-modal .ant-modal.ant-zoom-leave,
 .bettermas-modal .ant-modal.ant-zoom-leave.ant-zoom-leave-active {
   animation-name: bettermas-modal-out !important;
-  animation-duration: 150ms !important;
-  animation-timing-function: cubic-bezier(0.4, 0, 1, 1) !important;
+  animation-duration: var(--bm-dur-overlay-out, 150ms) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
   animation-fill-mode: both !important;
   animation-play-state: running !important;
   pointer-events: none;
@@ -3546,8 +3645,8 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-enter.ant-fade-enter-active,
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-appear.ant-fade-appear-active {
   animation-name: bettermas-mask-in !important;
-  animation-duration: 200ms !important;
-  animation-timing-function: ease-out !important;
+  animation-duration: var(--bm-dur-overlay-in, 200ms) !important;
+  animation-timing-function: var(--bm-ease-enter) !important;
   animation-fill-mode: both !important;
   animation-play-state: running !important;
 }
@@ -3555,8 +3654,8 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-leave,
 .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-leave.ant-fade-leave-active {
   animation-name: bettermas-mask-out !important;
-  animation-duration: 150ms !important;
-  animation-timing-function: ease-in !important;
+  animation-duration: var(--bm-dur-overlay-out, 150ms) !important;
+  animation-timing-function: var(--bm-ease-exit) !important;
   animation-fill-mode: both !important;
   animation-play-state: running !important;
 }
@@ -4131,9 +4230,11 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   --bm-ease-move: cubic-bezier(0.32, 0.72, 0, 1);
   --bm-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --bm-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  /* 微交互 100-200ms / 组件过渡 250-350ms / 大型动效 400-700ms */
   --bm-dur-micro: 160ms;
   --bm-dur-short: 200ms;
   --bm-dur-component: 280ms;
+  --bm-dur-crossfade: 300ms;
   --bm-dur-large: 480ms;
   --bm-dur-overlay-in: 200ms;
   --bm-dur-overlay-out: 150ms;
@@ -5092,6 +5193,71 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   border-radius: var(--bm-radius-xs);
 }
 
+/* ── 步骤条最后一步：社区币签到（带社区官方图标） ─────────────────── */
+.bettermas-switch-icon {
+  display: inline-block;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--bm-radius-xs);
+  object-fit: cover;
+}
+
+.bettermas-sf-editor-coin-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bm-space-2);
+}
+
+.bettermas-sf-editor-coin-item {
+  display: flex;
+  min-width: 0;
+}
+
+.bettermas-sf-editor-coin-list .bettermas-switch-row {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bm-space-3);
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 40px;
+  margin-top: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--bm-radius-sm);
+  background: var(--ant-color-bg-container);
+  transition: border-color var(--bm-dur-micro) var(--bm-ease-enter);
+}
+
+.bettermas-sf-editor-coin-list .bettermas-switch-row:hover {
+  border-color: var(--ant-color-primary-border, #91caff);
+}
+
+.bettermas-sf-editor-coin-list .bettermas-switch-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bettermas-sf-editor-coin-list .bettermas-switch-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--bm-space-2);
+  min-height: 24px;
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.bettermas-sf-editor-coin-list .bettermas-switch-row > .ant-switch {
+  flex: 0 0 auto;
+}
+
 .bettermas-sf-editor-token-list {
   gap: var(--bm-space-3);
 }
@@ -5127,7 +5293,8 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfi
   bottom: 0;
   z-index: 3;
   padding-bottom: var(--bm-space-1);
-  background: var(--ant-color-bg-container, #ffffff);
+  /* 与弹窗内容同底色：浅色 #fff / 深色 bg-elevated（#1f1f1f），避免深色下吸底栏出现一条更暗的横带 */
+  background: var(--ant-color-bg-elevated, var(--ant-color-bg-container, #ffffff));
 }
 
 .bettermas-sf-editor-actions .ant-btn {
@@ -5786,14 +5953,14 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page {
-  animation: bettermas-page-enter var(--bm-dur-component) var(--bm-ease-standard) both;
+  animation: bettermas-page-enter var(--bm-dur-component) var(--bm-ease-enter) both;
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-behavior-card {
   transition:
-    border-color var(--bm-dur-micro) var(--bm-ease-standard),
-    box-shadow var(--bm-dur-short) var(--bm-ease-standard),
-    transform var(--bm-dur-short) var(--bm-ease-standard);
+    border-color var(--bm-dur-micro) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-short) var(--bm-ease-enter),
+    transform var(--bm-dur-short) var(--bm-ease-move);
 }
 
 /* 收起状态的卡片悬停轻抬，展开后保持稳定不晃动内容 */
@@ -5825,11 +5992,12 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
 .mas-plugin-root[data-plugin-id='bettermas']
   .bettermas-settings-page
   .bettermas-behavior-card.is-focus-flash {
-  animation: bettermas-focus-flash 1.6s cubic-bezier(0.4, 0, 0.2, 1) both;
+  /* 定位提示光晕：一次性反馈，控制在 700ms 内（不超过 1s） */
+  animation: bettermas-focus-flash 700ms var(--bm-ease-standard) both;
 }
 
 .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-empty-state {
-  animation: bettermas-empty-in var(--bm-dur-component) var(--bm-ease-standard) both;
+  animation: bettermas-empty-in var(--bm-dur-component) var(--bm-ease-enter) both;
 }
 
 /* BetterMas 设置页的展开 / 收起、箭头、弹层与列表动效是界面反馈的一部分：
@@ -5845,7 +6013,550 @@ body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-he
   .bettermas-behavior-card.is-focus-expanding
   .bettermas-expand-content[data-motion='enter'] {
   transition-property: height, opacity !important;
-  transition-duration: 360ms, 260ms !important;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1), cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition-duration: var(--bm-dur-component), var(--bm-dur-short) !important;
+  transition-timing-function: var(--bm-ease-move), var(--bm-ease-enter) !important;
   transition-delay: 0s, 0s !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   浮动标签输入（Floating Label Input）—— Material 缺口描边（Notched Outline）
+   — 未输入：label 16px 灰色，垂直居中显示在输入框内；
+   — 聚焦或有值（input:focus / input:not(:placeholder-shown)）：label 用 transform
+     上移并缩放到 11px（0.6875），中心落到上边框线上，颜色变品牌色并一直显示；
+   — label 自带一块与底层表面同色的背景补丁（--bm-float-surface），浮到边框线上时
+     把边框「擦断」形成缺口；输入框背景透明，让框内底色与补丁颜色严格一致；
+   — placeholder 统一为空格，仅用于 :placeholder-shown 判断，不显示占位文字。
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --bm-float-height: 48px;
+  --bm-float-radius: 10px;
+  --bm-float-pad-x: 12px;
+  --bm-float-notch-x: 4px;
+  --bm-float-dur: 180ms;
+  --bm-float-ease: var(--bm-ease-move);
+  --bm-float-surface: var(--ant-color-bg-container, #ffffff);
+  --bm-float-accent: var(--ant-color-primary, #1677ff);
+}
+
+html.dark {
+  /* 深色主题下 11px 小字用更亮的 primary-hover，保证品牌色在深底上的对比度 */
+  --bm-float-accent: var(--ant-color-primary-hover, #4096ff);
+}
+
+/* 不同容器底层表面色：编辑器分组是叠加在弹窗上的半透明 fill-quaternary，
+   短信弹窗内容底色是 bg-elevated；补丁必须用不透明的同色，否则边框会透出来。 */
+.bettermas-sf-editor-section {
+  --bm-float-surface: #fafafa;
+}
+
+html.dark .bettermas-sf-editor-section {
+  --bm-float-surface: #282828;
+}
+
+.bettermas-sf-sms-modal .ant-modal-content {
+  --bm-float-surface: var(--ant-color-bg-elevated, #ffffff);
+}
+
+.bettermas-float-field {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+/* 锚定在容器顶部（不被下方校验文案撑高影响）：静止态中心 24px（输入框垂直中心），
+   上浮态 translateY(-50%) 让中心正好落在 0px（输入框上边框线）上。 */
+.bettermas-float-label {
+  position: absolute;
+  top: 0;
+  left: calc(var(--bm-float-pad-x) + 1px);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  margin-left: calc(var(--bm-float-notch-x) * -1);
+  padding: 0 var(--bm-float-notch-x);
+  border-radius: 4px;
+  background: var(--bm-float-surface);
+  color: var(--ant-color-text-tertiary, #8c8c8c);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  transform: translateY(calc(24px - 50%)) scale(1);
+  transform-origin: left center;
+  transition:
+    transform var(--bm-float-dur) var(--bm-float-ease),
+    color var(--bm-float-dur) var(--bm-float-ease);
+  will-change: transform;
+}
+
+.bettermas-float-label .bettermas-help-trigger {
+  pointer-events: auto;
+  font-size: 13px;
+}
+
+/* 聚焦 / 有值：上浮到上边框线并缩放到 11px（16px × 0.6875），改品牌色，之后一直显示 */
+.bettermas-float-host > .ant-input:focus + .bettermas-float-label,
+.bettermas-float-host > .ant-input:not(:placeholder-shown) + .bettermas-float-label,
+.bettermas-float-host > .ant-input-affix-wrapper:focus-within + .bettermas-float-label,
+.bettermas-float-host > .ant-input-affix-wrapper:has(input:not(:placeholder-shown)) + .bettermas-float-label,
+.bettermas-float-field > .ant-input:focus + .bettermas-float-label,
+.bettermas-float-field > .ant-input:not(:placeholder-shown) + .bettermas-float-label,
+.bettermas-float-field > .ant-input-affix-wrapper:focus-within + .bettermas-float-label,
+.bettermas-float-field > .ant-input-affix-wrapper:has(input:not(:placeholder-shown)) + .bettermas-float-label {
+  color: var(--bm-float-accent);
+  transform: translateY(-50%) scale(0.6875);
+}
+
+/* 已保存密钥（服务端 secretSaved）：输入框不回填密码，但标签保持上浮，提示该栏已填写过 */
+.bettermas-float-host--raised > .ant-input-affix-wrapper + .bettermas-float-label {
+  color: var(--bm-float-accent);
+  transform: translateY(-50%) scale(0.6875);
+}
+
+/* 错误态：标签变错误色（含上浮后），与红色描边一致 */
+.bettermas-float-host.bettermas-inline-control--invalid > .ant-input + .bettermas-float-label,
+.bettermas-float-host.bettermas-inline-control--invalid > .ant-input-affix-wrapper + .bettermas-float-label {
+  color: var(--ant-color-error, #cf1322);
+}
+
+/* 普通文本框：48px 高，输入文字垂直居中；背景透明让缺口补丁与框内底色一致 */
+.bettermas-settings-page .bettermas-inline-control.bettermas-float-host > .ant-input,
+.bettermas-sf-editor .bettermas-inline-control.bettermas-float-host > .ant-input,
+.bettermas-sf-sms-modal .bettermas-sf-sms-field .bettermas-inline-control.bettermas-float-host > .ant-input,
+.bettermas-float-field > .ant-input {
+  box-sizing: border-box;
+  height: var(--bm-float-height);
+  min-height: var(--bm-float-height);
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-inline-start: var(--bm-float-pad-x);
+  padding-inline-end: var(--bm-float-pad-x);
+  line-height: 24px;
+  border-radius: var(--bm-float-radius);
+  background-color: transparent;
+}
+
+/* 带前后缀的输入（密码框等）：wrapper 48px 高，内部 input 撑满剩余空间 */
+.bettermas-settings-page .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper,
+.bettermas-sf-editor .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper,
+.bettermas-sf-sms-modal .bettermas-sf-sms-field .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper,
+.bettermas-float-field > .ant-input-affix-wrapper {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  height: var(--bm-float-height);
+  min-height: var(--bm-float-height);
+  padding: 0 var(--bm-float-pad-x);
+  border-radius: var(--bm-float-radius);
+  background-color: transparent;
+}
+
+.bettermas-settings-page .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper > .ant-input,
+.bettermas-sf-editor .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper > .ant-input,
+.bettermas-float-field > .ant-input-affix-wrapper > .ant-input {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 46px;
+  min-height: 46px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  line-height: 24px;
+}
+
+/* 后缀（眼睛图标等）垂直居中 */
+.bettermas-settings-page .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper .ant-input-suffix,
+.bettermas-sf-editor .bettermas-inline-control.bettermas-float-host > .ant-input-affix-wrapper .ant-input-suffix,
+.bettermas-float-field > .ant-input-affix-wrapper .ant-input-suffix {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  flex: 0 0 auto;
+  padding-top: 0;
+}
+
+/* label 插在密码框与对勾之间后，对勾改用通用兄弟选择器避开眼睛图标 */
+.bettermas-inline-control--valid > .ant-input-affix-wrapper ~ .bettermas-inline-check {
+  right: var(--bm-space-8);
+}
+
+/* 签到凭据行：label 已移入输入框，去掉左侧 64px 标签列 */
+.bettermas-sf-editor-token {
+  grid-template-columns: minmax(0, 1fr) 104px;
+}
+
+@media (max-width: 720px) {
+  .bettermas-sf-editor-token {
+    grid-template-columns: minmax(0, 1fr) 96px;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   设计系统扩展：骨架屏（Skeleton） / 步骤条（Stepper）
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. 骨架屏：按真实内容布局摆放同形占位块 + 微光 shimmer ────────────── */
+.bettermas-skel-block {
+  --bm-skel-base: var(--ant-color-fill-secondary, rgba(15, 23, 42, 0.07));
+  --bm-skel-sheen: var(--ant-color-fill, rgba(15, 23, 42, 0.12));
+  display: block;
+  background: linear-gradient(
+    90deg,
+    var(--bm-skel-base) 25%,
+    var(--bm-skel-sheen) 42%,
+    var(--bm-skel-base) 58%
+  );
+  background-size: 200% 100%;
+  animation: bettermas-skel-shimmer 1.5s linear infinite;
+}
+
+@keyframes bettermas-skel-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.bettermas-settings-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  pointer-events: none;
+}
+
+.bettermas-settings-page.is-skeleton-overlay {
+  position: relative;
+}
+
+.bettermas-settings-skeleton.is-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  max-width: none;
+}
+
+.bettermas-settings-skeleton.is-leaving {
+  animation: bettermas-skel-out var(--bm-dur-crossfade) var(--bm-ease-exit) both;
+}
+
+@keyframes bettermas-skel-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* 每行骨架与收起态卡片同形：70px 高、12px 圆角、同样的左右内边距与右侧动作区位置 */
+.bettermas-skel-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  box-sizing: border-box;
+  height: 70px;
+  padding: 4px 24px 8px;
+  border: 1px solid var(--ant-color-border-secondary, #eeeef0);
+  border-radius: var(--bm-radius-md, 12px);
+  background: var(--ant-color-bg-container, #ffffff);
+}
+
+.bettermas-skel-title {
+  flex: none;
+  height: 16px;
+  border-radius: 6px;
+}
+
+.bettermas-skel-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+
+.bettermas-skel-switch {
+  width: 44px;
+  height: 22px;
+  border-radius: 999px;
+}
+
+.bettermas-skel-chevron {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+
+.bettermas-skel-qr {
+  width: 200px;
+  height: 200px;
+  border-radius: var(--bm-radius-md, 12px);
+}
+
+/* 数据到达：骨架交叉淡出（300ms exit），真实内容分块淡入（300ms 交错） */
+@keyframes bettermas-settings-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.bettermas-settings-page.is-revealing {
+  animation: none;
+}
+
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card {
+  animation: bettermas-settings-card-in var(--bm-dur-crossfade) var(--bm-ease-enter) both;
+}
+
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card:nth-child(1) { animation-delay: 0ms; }
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card:nth-child(2) { animation-delay: 40ms; }
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card:nth-child(3) { animation-delay: 80ms; }
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card:nth-child(4) { animation-delay: 120ms; }
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card:nth-child(5) { animation-delay: 160ms; }
+.bettermas-settings-page.is-revealing > .bettermas-behavior-card:nth-child(6) { animation-delay: 200ms; }
+
+@media (max-width: 620px) {
+  .bettermas-skel-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 22px;
+    height: auto;
+    min-height: 132px;
+    padding: 20px 20px 22px;
+  }
+
+  .bettermas-skel-card-actions {
+    align-self: center;
+  }
+}
+
+/* ── 3. 步骤条：22px 圆节点 + 2px 连接线（已完成 / 当前 / 未到） ───────── */
+.bettermas-stepper {
+  margin: 2px 0 var(--bm-space-4);
+}
+
+.bettermas-stepper-list {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bettermas-stepper-item {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.bettermas-stepper-item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  right: calc(-50% + 16px);
+  left: calc(50% + 16px);
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ant-color-split, #e5e6eb);
+  transition: background-color var(--bm-dur-component) var(--bm-ease-enter);
+}
+
+.bettermas-stepper-item.is-done:not(:last-child)::after {
+  background: var(--ant-color-primary, #1677ff);
+}
+
+/* 编辑已有账号：所有步骤都已填写过，连接线始终保持蓝色，不随当前步变化出现断层 */
+.bettermas-stepper.is-complete .bettermas-stepper-item:not(:last-child)::after {
+  background: var(--ant-color-primary, #1677ff);
+}
+
+.bettermas-stepper-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0 4px 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: default;
+}
+
+.bettermas-stepper-btn.is-clickable {
+  cursor: pointer;
+}
+
+.bettermas-stepper-btn:focus-visible {
+  outline: 2px solid var(--ant-color-primary, #1677ff);
+  outline-offset: 2px;
+}
+
+.bettermas-stepper-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--bm-dur-component) var(--bm-ease-enter),
+    border-color var(--bm-dur-component) var(--bm-ease-enter),
+    color var(--bm-dur-component) var(--bm-ease-enter),
+    box-shadow var(--bm-dur-component) var(--bm-ease-enter);
+}
+
+.bettermas-stepper-node .anticon {
+  font-size: 11px;
+}
+
+.bettermas-stepper-item.is-done .bettermas-stepper-node {
+  border: 1px solid var(--ant-color-primary, #1677ff);
+  background: var(--ant-color-primary, #1677ff);
+  color: #ffffff;
+}
+
+.bettermas-stepper-item.is-current .bettermas-stepper-node {
+  border: 2px solid var(--ant-color-primary, #1677ff);
+  background: var(--ant-color-bg-container, #ffffff);
+  color: var(--ant-color-primary, #1677ff);
+  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ant-color-primary, #1677ff) 12%, transparent);
+}
+
+.bettermas-stepper-item.is-upcoming .bettermas-stepper-node {
+  border: 1px solid transparent;
+  background: var(--ant-color-fill-secondary, rgba(0, 0, 0, 0.06));
+  color: var(--ant-color-text-tertiary, #8c8c8c);
+}
+
+.bettermas-stepper-btn.is-clickable:hover .bettermas-stepper-node {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ant-color-primary, #1677ff) 16%, transparent);
+}
+
+.bettermas-stepper-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ant-color-text-secondary, #595959);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--bm-dur-component) var(--bm-ease-enter);
+}
+
+.bettermas-stepper-item.is-current .bettermas-stepper-label {
+  color: var(--ant-color-primary, #1677ff);
+  font-weight: 600;
+}
+
+.bettermas-stepper-item.is-upcoming .bettermas-stepper-label {
+  color: var(--ant-color-text-tertiary, #8c8c8c);
+}
+
+/* 移动端：隐藏节点轨道，改为「第 N 步，共 M 步」+ 分段进度条 */
+.bettermas-stepper-compact {
+  display: none;
+}
+
+.bettermas-stepper-compact-text {
+  display: block;
+  color: var(--ant-color-primary, #1677ff);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.bettermas-stepper-progress {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.bettermas-stepper-seg {
+  flex: 1 1 0;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ant-color-fill-secondary, rgba(0, 0, 0, 0.06));
+  transition: background-color var(--bm-dur-component) var(--bm-ease-move);
+}
+
+.bettermas-stepper-seg.is-active {
+  background: var(--ant-color-primary, #1677ff);
+}
+
+.bettermas-stepper-progress.is-complete .bettermas-stepper-seg {
+  background: var(--ant-color-primary, #1677ff);
+}
+
+@media (max-width: 620px) {
+  .bettermas-stepper-list {
+    display: none;
+  }
+
+  .bettermas-stepper-compact {
+    display: block;
+  }
+}
+
+/* 步骤面板切换：淡入 + 轻微上移，沿用入场曲线 */
+@keyframes bettermas-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.bettermas-sf-editor-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bm-space-3);
+  animation: bettermas-step-in var(--bm-dur-component) var(--bm-ease-enter) both;
+}
+
+.bettermas-sf-editor-actions {
+  justify-content: space-between;
+}
+
+.bettermas-sf-editor-actions-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--bm-space-2);
+}
+
+.bettermas-sf-editor-name-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bm-space-3);
 }
