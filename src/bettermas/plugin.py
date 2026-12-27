@@ -25,9 +25,11 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from auto_mas_core import (
-    BasePlugin,
     ConfigGroup,
     PluginConfig,
+    ToolDecl,
+    ToolEntry,
+    ToolPlugin,
     UiVisibility,
     plugin_route,
     ui,
@@ -631,10 +633,16 @@ class BetterMasConfig(PluginConfig):
 BetterMasConfig.model_rebuild()
 
 
-class BetterMasPlugin(BasePlugin):
+class BetterMasTool(ToolEntry):
+    """工具页只读信息面板的配置载体：不声明可编辑字段，仅用于挂载 overview 页面。"""
+
+
+class BetterMasPlugin(ToolPlugin):
     """AUTO-MAS 工具页 + 设置页插件：状态面板、账户设置、密码校验与独立设置工具。"""
 
     config_class = BetterMasConfig
+    tool_type_key = "bettermas"
+    decl = ToolDecl(tool_class=BetterMasTool)
     provides_services = {
         "signflow.skland.roles": "skland_roles",
         "signflow.skland.progression": "skland_progression",
@@ -934,6 +942,304 @@ class BetterMasPlugin(BasePlugin):
         """返回当前自动登录状态；密码明文永不离开 LSA。"""
         data = _status_payload()
         data["runtime"] = self._runtime_status()
+        return {"code": 200, "status": "success", "data": data}
+
+    def _settings_record_uid(self) -> str:
+        """当前插件在宿主注册表中的记录 uid，供工具页跳转到插件设置页。"""
+        try:
+            record = getattr(self, "record", None)
+            uid = getattr(record, "uid", None) if record is not None else None
+            return str(uid) if uid else ""
+        except Exception:
+            return ""
+
+    async def _overview_payload(self) -> dict[str, Any]:
+        """汇总工具页只读信息：单个子系统失败只标记该分区，不影响其它展示。"""
+        errors: list[str] = []
+
+        def mark_failed(section: str) -> None:
+            if section not in errors:
+                errors.append(section)
+
+        auto_login: dict[str, Any] = {
+            "enabled": False,
+            "userName": "",
+            "domain": "",
+            "currentUserName": "",
+            "currentDomain": "",
+            "secretSaved": None,
+            "legacyPassword": False,
+            "exeExists": True,
+            "error": "",
+        }
+        try:
+            status = await asyncio.to_thread(_status_payload)
+            auto_login = {
+                "enabled": bool(status.get("enabled")),
+                "userName": str(status.get("userName") or ""),
+                "domain": str(status.get("domain") or ""),
+                "currentUserName": str(status.get("currentUserName") or ""),
+                "currentDomain": str(status.get("currentDomain") or ""),
+                "secretSaved": status.get("secretSaved"),
+                "legacyPassword": bool(status.get("legacyPassword")),
+                "exeExists": bool(status.get("exeExists")),
+                "error": str(status.get("error") or ""),
+            }
+        except Exception as exc:
+            mark_failed("autoLogin")
+            logger.exception("bettermas: 读取自动登录总览失败")
+            auto_login["error"] = str(exc)
+
+        runtime_view: dict[str, Any] = {
+            "active": False,
+            "fixedResolution": False,
+            "ruleCount": 0,
+            "ruleErrors": [],
+            "restoreResolutionAfterTask": True,
+            "imeEnabled": False,
+            "imeLockEnglish": False,
+            "imeRestoreAfterTask": True,
+            "hookErrors": [],
+        }
+        try:
+            snapshot = await asyncio.to_thread(self._runtime_status)
+            cfg = snapshot.get("config") if isinstance(snapshot.get("config"), dict) else {}
+            hooks = snapshot.get("hooks") if isinstance(snapshot.get("hooks"), dict) else {}
+            rules = cfg.get("rules") if isinstance(cfg.get("rules"), list) else []
+            runtime_view = {
+                "active": bool(snapshot.get("active")),
+                "fixedResolution": bool(cfg.get("fixedResolution", False)),
+                "ruleCount": len(rules),
+                "ruleErrors": [str(item) for item in (cfg.get("ruleErrors") or [])],
+                "restoreResolutionAfterTask": bool(
+                    cfg.get("restoreResolutionAfterTask", True)
+                ),
+                "imeEnabled": bool(cfg.get("imeEnabled", False)),
+                "imeLockEnglish": bool(cfg.get("imeLockEnglish", False)),
+                "imeRestoreAfterTask": bool(cfg.get("imeRestoreAfterTask", True)),
+                "hookErrors": [str(item) for item in (hooks.get("errors") or [])],
+            }
+        except Exception:
+            mark_failed("runtime")
+            logger.exception("bettermas: 读取任务期护航总览失败")
+
+        activity_view: dict[str, Any] = {
+            "enabled": False,
+            "autoSync": False,
+            "games": [],
+            "summary": {
+                "total": 0,
+                "ongoing": 0,
+                "ending": 0,
+                "upcoming": 0,
+                "ended": 0,
+            },
+            "lastSyncAt": None,
+            "syncOk": False,
+            "syncMessage": "",
+            "failedGames": [],
+        }
+        try:
+            view = await asyncio.to_thread(self._activity_view)
+            summary_raw = view.get("summary") if isinstance(view.get("summary"), dict) else {}
+            sync = view.get("sync") if isinstance(view.get("sync"), dict) else {}
+            games = [
+                activity_calendar.game_label(item)
+                for item in (view.get("games") or [])
+                if str(item or "").strip()
+            ]
+            failed_games = [
+                activity_calendar.game_label(item)
+                for item in (sync.get("failedGames") or [])
+                if str(item or "").strip()
+            ]
+            activity_view = {
+                "enabled": bool(view.get("enabled")),
+                "autoSync": bool(view.get("autoSync")),
+                "games": games,
+                "summary": {
+                    key: int(summary_raw.get(key) or 0)
+                    for key in ("total", "ongoing", "ending", "upcoming", "ended")
+                },
+                "lastSyncAt": str(sync.get("lastAt") or "") or None,
+                "syncOk": bool(sync.get("ok")),
+                "syncMessage": str(sync.get("message") or ""),
+                "failedGames": failed_games,
+            }
+        except Exception:
+            mark_failed("activity")
+            logger.exception("bettermas: 读取活动日历总览失败")
+
+        log_view: dict[str, Any] = {
+            "enabled": False,
+            "days": 0,
+            "lastScanAt": "",
+            "entries": 0,
+            "materials": 0,
+            "qty": 0,
+            "sources": 0,
+            "topMaterials": [],
+        }
+        try:
+            payload = await asyncio.to_thread(self._log_summary_payload)
+            totals = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
+            materials = payload.get("materials") if isinstance(payload.get("materials"), list) else []
+            log_view = {
+                "enabled": bool(payload.get("enabled")),
+                "days": int(payload.get("days") or 0),
+                "lastScanAt": str(payload.get("lastScanAt") or ""),
+                "entries": int(totals.get("entries") or 0),
+                "materials": int(totals.get("materials") or 0),
+                "qty": int(totals.get("qty") or 0),
+                "sources": len(payload.get("sources") or []),
+                "topMaterials": [
+                    {"name": str(item.get("name") or ""), "qty": int(item.get("qty") or 0)}
+                    for item in materials[:4]
+                    if isinstance(item, dict) and str(item.get("name") or "").strip()
+                ],
+            }
+        except Exception:
+            mark_failed("log")
+            logger.exception("bettermas: 读取日志汇总总览失败")
+
+        signflow_view: dict[str, Any] = {
+            "enabled": False,
+            "dailyTime": "",
+            "autoOnStartup": False,
+            "autoOnScriptRun": False,
+            "nextDueIn": None,
+            "accounts": 0,
+            "enabledAccounts": 0,
+            "communities": [],
+            "summary": {
+                "total": 0,
+                "pending": 0,
+                "running": 0,
+                "waiting": 0,
+                "done": 0,
+                "failed": 0,
+                "blocked": 0,
+            },
+        }
+        try:
+            service = self._get_signflow()
+            snapshot = await service.snapshot()
+            accounts = await asyncio.to_thread(service.accounts_public)
+            coin_switches = {
+                "miyoushe": bool(snapshot.get("miyousheCoin")),
+                "kuro": bool(snapshot.get("kuroCoin")),
+                "taygedo": bool(snapshot.get("taygedoCoin")),
+                "skland": False,
+            }
+            game_options = (
+                snapshot.get("gameOptions")
+                if isinstance(snapshot.get("gameOptions"), list)
+                else []
+            )
+            game_keys_by_platform: dict[str, list[str]] = {}
+            for option in game_options:
+                if not isinstance(option, dict):
+                    continue
+                provider = str(option.get("provider") or "").strip()
+                key = str(option.get("key") or "").strip()
+                if provider and key:
+                    game_keys_by_platform.setdefault(provider, []).append(key)
+
+            def community_enabled(row: Any, platform: str, token_field: str) -> bool:
+                if not isinstance(row, dict) or not bool(row.get("enabled")):
+                    return False
+                tokens = row.get("tokens")
+                if not isinstance(tokens, dict) or not bool(tokens.get(token_field)):
+                    return False
+                switches = row.get("gameSwitches")
+                switches = switches if isinstance(switches, dict) else {}
+                game_keys = game_keys_by_platform.get(platform) or []
+                if game_keys:
+                    game_enabled = any(
+                        bool(switches.get(key, key != f"{platform}:cloud"))
+                        for key in game_keys
+                    )
+                else:
+                    # 服务未提供游戏清单时，任何未显式关闭的开关都视为启用。
+                    game_enabled = any(
+                        bool(value)
+                        for key, value in switches.items()
+                        if str(key).startswith(f"{platform}:")
+                    ) or not any(
+                        str(key).startswith(f"{platform}:") for key in switches
+                    )
+                return game_enabled or coin_switches.get(platform, False)
+
+            enabled_communities = [
+                platform
+                for platform, token_field in (
+                    ("miyoushe", "MiyousheToken"),
+                    ("skland", "SklandToken"),
+                    ("kuro", "KuroToken"),
+                    ("taygedo", "TaygedoToken"),
+                )
+                if any(
+                    community_enabled(row, platform, token_field) for row in accounts
+                )
+            ]
+            summary_raw = (
+                snapshot.get("summary") if isinstance(snapshot.get("summary"), dict) else {}
+            )
+            next_due = snapshot.get("nextDueIn")
+            try:
+                next_due_value = None if next_due is None else float(next_due)
+            except (TypeError, ValueError):
+                next_due_value = None
+            signflow_view = {
+                "enabled": bool(snapshot.get("enabled")),
+                "dailyTime": str(snapshot.get("dailyTime") or ""),
+                "autoOnStartup": bool(snapshot.get("autoOnStartup")),
+                "autoOnScriptRun": bool(snapshot.get("autoOnScriptRun")),
+                "nextDueIn": next_due_value,
+                "accounts": len(accounts),
+                "enabledAccounts": sum(
+                    1
+                    for row in accounts
+                    if isinstance(row, dict) and bool(row.get("enabled"))
+                ),
+                "communities": enabled_communities,
+                "summary": {
+                    key: int(summary_raw.get(key) or 0)
+                    for key in (
+                        "total",
+                        "pending",
+                        "running",
+                        "waiting",
+                        "done",
+                        "failed",
+                        "blocked",
+                    )
+                },
+            }
+        except Exception:
+            mark_failed("signflow")
+            logger.exception("bettermas: 读取内置签到总览失败")
+
+        return {
+            "version": _plugin_version(),
+            "settingsRecordUid": self._settings_record_uid(),
+            "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "errors": errors,
+            "autoLogin": auto_login,
+            "runtime": runtime_view,
+            "activity": activity_view,
+            "log": log_view,
+            "signflow": signflow_view,
+        }
+
+    @plugin_route("/overview")
+    async def overview(self) -> dict[str, Any]:
+        """工具页只读信息展示：汇总各功能状态，不提供任何写操作。"""
+        try:
+            data = await self._overview_payload()
+        except Exception as exc:
+            logger.exception("bettermas: 读取工具页信息总览失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
         return {"code": 200, "status": "success", "data": data}
 
     @plugin_route("/catalog")

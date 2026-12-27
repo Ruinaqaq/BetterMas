@@ -60,6 +60,87 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     }
   }
 
+  const FOCUS_SETTING_KEYS = ['autoLogin', 'resolution', 'ime', 'activity', 'log', 'signflow']
+
+  function readFocusSettingKey() {
+    try {
+      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
+      const queryIndex = hash.indexOf('?')
+      const search =
+        queryIndex >= 0
+          ? hash.slice(queryIndex + 1)
+          : String((typeof window !== 'undefined' && window.location.search) || '').replace(/^\?/, '')
+      const key = String(new URLSearchParams(search).get('focus') || '').trim()
+      return FOCUS_SETTING_KEYS.includes(key) ? key : ''
+    } catch {
+      return ''
+    }
+  }
+
+  function readSettingsRecordUid() {
+    try {
+      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
+      const match = /^#\/plugins\/([^/?#]+)\/settings(?:[?#]|$)/.exec(hash)
+      return match ? decodeURIComponent(match[1]) : ''
+    } catch {
+      return ''
+    }
+  }
+
+  function returnToToolsTab() {
+    const uid = readSettingsRecordUid()
+    try {
+      if (typeof window !== 'undefined') window.location.hash = '#/tools'
+    } catch {
+      return
+    }
+    if (!uid || typeof document === 'undefined') return
+    let attempts = 0
+    const isTargetTab = tab => {
+      const dataKey = tab.getAttribute('data-node-key') || (tab.dataset && tab.dataset.nodeKey) || ''
+      if (dataKey && dataKey === uid) return true
+      const button = tab.querySelector('.ant-tabs-tab-btn')
+      const id = String((button && button.getAttribute('id')) || '')
+      const controls = String((button && button.getAttribute('aria-controls')) || '')
+      return (
+        id.endsWith(`-tab-${uid}`) ||
+        id.endsWith(`-${uid}`) ||
+        controls.endsWith(`-panel-${uid}`) ||
+        controls.endsWith(`-${uid}`)
+      )
+    }
+    const trySelect = () => {
+      attempts += 1
+      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
+      if (!hash.startsWith('#/tools')) return
+      let matched = null
+      document.querySelectorAll('.tools-tabs .ant-tabs-tab').forEach(tab => {
+        if (matched) return
+        if (isTargetTab(tab)) matched = tab
+      })
+      if (!matched) {
+        if (attempts < 100) window.setTimeout(trySelect, 50)
+        return
+      }
+      if (matched.classList.contains('ant-tabs-tab-active')) return
+      const clickTarget = matched.querySelector('.ant-tabs-tab-btn') || matched
+      try {
+        clickTarget.click()
+      } catch {
+        // 忽略：稍后尝试点击外层标签。
+      }
+      window.setTimeout(() => {
+        if (!matched.isConnected || matched.classList.contains('ant-tabs-tab-active')) return
+        try {
+          matched.click()
+        } catch {
+          // 忽略
+        }
+      }, 120)
+    }
+    window.setTimeout(trySelect, 30)
+  }
+
   function versionLine(version) {
     const match = /^\s*[vV]?(\d+)\.(\d+)/.exec(String(version || ''))
     return match ? `${Number(match[1])}.${Number(match[2])}` : ''
@@ -76,6 +157,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const loading = ref(true)
       const saving = ref(false)
       const expanded = ref(false)
+      const focusCardKey = readFocusSettingKey()
       const error = ref('')
       const status = ref(null)
       const runtime = ref(null)
@@ -108,6 +190,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const BEHAVIOR_AUTO_SAVE_DELAY = 600
       const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null, signflow: null }
       let behaviorSaveChain = Promise.resolve()
+      let focusApplied = false
+      const focusExpandingKey = ref('')
+      let focusFlashTimer = null
+      let focusExpandTimer = null
       // 活动日历：自动同步活动结束时间 + 同步活动的游戏 + 同步状态 / 间隔 + 聚合时效台账与未来 7 天时间线的日期轴日历
       const activity = reactive({
         loaded: false,
@@ -3494,15 +3580,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       // BetterMas 平滑滚动：只接管设置页与插件弹层内的滚轮事件，用 rAF + 指数缓出把
       // 各滚动容器（页面、弹窗、内部列表）平滑滚到目标位置，不拦截宿主其它区域的滚动。
       // 只接管滚轮；触控板事件会自然累加，滚动条拖动、点击、触摸和键盘保持原生行为。
-      // 系统开启「减少动态效果」时完全退回原生滚动。
       let disposeSmoothWheelScroll = null
       function installSmoothWheelScroll() {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
-        const reducedMotionQuery =
-          typeof window.matchMedia === 'function'
-            ? window.matchMedia('(prefers-reduced-motion: reduce)')
-            : null
-        const prefersReducedMotion = () => Boolean(reducedMotionQuery && reducedMotionQuery.matches)
         const OWNED_SCROLL_SELECTOR = [
           ".mas-plugin-root[data-plugin-id='bettermas']",
           '.bettermas-settings-page',
@@ -3671,7 +3751,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const onWheel = event => {
           if (event.defaultPrevented || event.ctrlKey || event.metaKey) return
           if (event.shiftKey) return
-          if (prefersReducedMotion()) return
           if (!isOwnedWheelTarget(event.target)) return
           const rawDeltaY = event.deltaY
           if (!Number.isFinite(rawDeltaY) || Math.abs(rawDeltaY) < 0.01) return
@@ -3739,12 +3818,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
         if (typeof IntersectionObserver !== 'function') return () => {}
         if (typeof Element === 'undefined' || typeof Element.prototype.animate !== 'function') return () => {}
-        if (
-          typeof window.matchMedia === 'function' &&
-          window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ) {
-          return () => {}
-        }
         // onMounted 时插件根节点可能还没挂进 document，改为监听 document 上的卡片插入。
         const revealRoot = document.documentElement || document.body
         if (!revealRoot) return () => {}
@@ -3864,10 +3937,82 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return disposeScrollRevealLocal
       }
 
+      function onSettingsBackCapture(event) {
+        if (disposed || !focusCardKey || typeof document === 'undefined') return
+        // 有未保存修改时交给宿主自己的离开确认流程处理。
+        if (document.querySelector('.settings-dirty-bar')) return
+        const target = event.target
+        const button =
+          target && target.closest
+            ? target.closest('.app-page-header .page-header-main button')
+            : null
+        if (!button || button.closest('.page-header-heading')) return
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        returnToToolsTab()
+      }
+
+      async function applySettingFocus(key) {
+        if (!key || typeof document === 'undefined') return
+        const findCard = () =>
+          document.querySelector(
+            `.mas-plugin-root[data-plugin-id='bettermas'] .bettermas-settings-page .bettermas-behavior-card[data-bettermas-behavior="${key}"]`
+          )
+        await nextTick()
+        let card = findCard()
+        if (!card) {
+          await nextTick()
+          card = findCard()
+        }
+        if (!card || disposed) return
+        try {
+          card.scrollIntoView({ behavior: 'auto', block: 'center' })
+        } catch {
+          card.scrollIntoView()
+        }
+        // 先跳转并让收起的目标卡片稳定出现在视野中，再留出一段清晰的停顿后展开，
+        // 确保用户能先看到目标卡片，再看到展开动画。此处不受“减弱动态效果”压缩，保证一次可见的展开。
+        await new Promise(resolve => {
+          focusExpandTimer = window.setTimeout(resolve, 600)
+        })
+        focusExpandTimer = null
+        if (disposed || !card.isConnected) return
+        focusExpandingKey.value = key
+        if (key === 'autoLogin') {
+          expanded.value = true
+        } else if (Object.prototype.hasOwnProperty.call(behaviorExpanded, key)) {
+          behaviorExpanded[key] = true
+        }
+        await nextTick()
+        if (disposed || !card.isConnected) return
+        card.classList.remove('is-focus-flash')
+        void card.offsetWidth
+        card.classList.add('is-focus-flash')
+        if (focusFlashTimer) window.clearTimeout(focusFlashTimer)
+        focusFlashTimer = window.setTimeout(() => {
+          focusFlashTimer = null
+          card.classList.remove('is-focus-flash')
+          if (focusExpandingKey.value === key) focusExpandingKey.value = ''
+        }, 1800)
+      }
+
+      // 从工具页看板跳转而来时，等状态加载完成、卡片渲染后再展开并定位到对应设置项。
+      watch(
+        () => loading.value && !status.value,
+        pending => {
+          if (pending || focusApplied || !focusCardKey || !status.value) return
+          focusApplied = true
+          void applySettingFocus(focusCardKey)
+        },
+        { immediate: true }
+      )
+
       onMounted(() => {
         disposeSmoothWheelScroll = installSmoothWheelScroll()
         disposeScrollReveal = installScrollReveal()
         document.addEventListener('click', onDocumentClick, true)
+        document.addEventListener('click', onSettingsBackCapture, true)
         document.addEventListener('pointerdown', onDocumentPointerDown, true)
         document.addEventListener('scroll', onDocumentScroll, true)
         window.addEventListener('beforeunload', onWindowBeforeUnload)
@@ -3888,6 +4033,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       })
       onBeforeUnmount(() => {
         disposed = true
+        if (focusFlashTimer) {
+          window.clearTimeout(focusFlashTimer)
+          focusFlashTimer = null
+        }
+        if (focusExpandTimer) {
+          window.clearTimeout(focusExpandTimer)
+          focusExpandTimer = null
+        }
         if (disposeSmoothWheelScroll) {
           disposeSmoothWheelScroll()
           disposeSmoothWheelScroll = null
@@ -3900,6 +4053,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         cancelActivityCoverageSync()
         cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
+        document.removeEventListener('click', onSettingsBackCapture, true)
         document.removeEventListener('pointerdown', onDocumentPointerDown, true)
         document.removeEventListener('scroll', onDocumentScroll, true)
         window.removeEventListener('beforeunload', onWindowBeforeUnload)
@@ -7796,7 +7950,10 @@ if (visibleRows.length) {
             class: [
               'bettermas-settings-card',
               'bettermas-behavior-card',
-              { 'is-expanded': behaviorExpanded[key] },
+              {
+                'is-expanded': behaviorExpanded[key],
+                'is-focus-expanding': focusExpandingKey.value === key,
+              },
             ],
             'data-bettermas-behavior': key,
             'data-expanded': behaviorExpanded[key] ? 'true' : 'false',
@@ -8250,8 +8407,12 @@ if (visibleRows.length) {
             class: [
               'bettermas-settings-card',
               'bettermas-behavior-card',
-              { 'is-expanded': expanded.value },
+              {
+                'is-expanded': expanded.value,
+                'is-focus-expanding': focusExpandingKey.value === 'autoLogin',
+              },
             ],
+            'data-bettermas-behavior': 'autoLogin',
             'data-expanded': expanded.value ? 'true' : 'false',
           },
           {

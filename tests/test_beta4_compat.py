@@ -358,10 +358,34 @@ def plugin_module(monkeypatch):
         async def on_enable(self):
             return None
 
+    class ToolEntry(_Model):
+        pass
+
+    class ToolDecl:
+        def __init__(self, tool_class):
+            self.tool_class = tool_class
+
+    class ToolPlugin(BasePlugin):
+        tool_type_key = ""
+
+        def __init__(self, config=None, record=None):
+            super().__init__(config=config, record=record)
+            key = self.tool_type_key
+            if not isinstance(key, str) or not key or key != key.strip():
+                raise ValueError("工具插件须声明非空 tool_type_key")
+            decl = getattr(self, "decl", None)
+            if not isinstance(decl, ToolDecl) or not isinstance(
+                getattr(decl, "tool_class", None), type
+            ):
+                raise ValueError("工具插件须以 ToolDecl 声明 ToolEntry 配置类型")
+
     fake.Config = types.SimpleNamespace()
     fake.BasePlugin = BasePlugin
     fake.ConfigGroup = ConfigGroup
     fake.PluginConfig = PluginConfig
+    fake.ToolEntry = ToolEntry
+    fake.ToolDecl = ToolDecl
+    fake.ToolPlugin = ToolPlugin
     fake.UiVisibility = UiVisibility
     fake.plugin_route = plugin_route
     fake.ui = ui
@@ -472,15 +496,267 @@ def test_bettermas_plugin_no_record_worker_on_enable(
     }
 
 
-def test_manifest_only_binds_settings_surface():
+def test_manifest_binds_settings_and_tools_overview():
     manifest = json.loads(
         (ROOT / "src" / "bettermas" / "ui" / "manifest.json").read_text(
             encoding="utf-8"
         )
     )
-    assert set(manifest["pages"]) == {"settings"}
-    assert manifest["bindings"] == [{"surface": "settings", "page": "settings"}]
+    assert set(manifest["pages"]) == {"settings", "overview"}
+    assert manifest["bindings"] == [
+        {"surface": "settings", "page": "settings"},
+        {"surface": "tools", "page": "overview"},
+    ]
     assert manifest["pages"]["settings"]["web"]["entry"] == "settings.js"
+    assert manifest["pages"]["overview"]["web"] == {
+        "entry": "overview.js",
+        "panelApi": 2,
+        "styles": ["overview.css"],
+    }
+
+
+def test_tools_overview_declares_tool_entry(plugin_module):
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    tool_cls = plugin_module.BetterMasTool
+    assert issubclass(tool_cls, plugin_module.ToolEntry)
+    assert BetterMasPlugin.tool_type_key == "bettermas"
+    assert BetterMasPlugin.decl.tool_class is tool_cls
+
+
+def test_tools_overview_page_is_read_only(plugin_module):
+    ui_dir = ROOT / "src" / "bettermas" / "ui"
+    js = (ui_dir / "overview.js").read_text(encoding="utf-8")
+    # 只允许一个 GET 读取接口；不包含任何 POST、写配置或触发任务的调用。
+    assert "panel.request('GET', '/overview')" in js
+    assert "panel.request(" in js and js.count("panel.request(") == 1
+    assert "'POST'" not in js and '"POST"' not in js
+    assert "/open" not in js and "/signflow/run" not in js
+    assert "antd.Switch" not in js and "antd.Input" not in js
+
+    source = (ROOT / "src" / "bettermas" / "plugin.py").read_text(encoding="utf-8")
+    overview_decl = source.split('@plugin_route("/overview")', 1)[1].split(
+        "@plugin_route(", 1
+    )[0]
+    assert "async def overview(" in overview_decl
+    assert "methods=" not in overview_decl
+
+
+def test_tools_overview_kanban_stays_clean_and_animated():
+    ui_dir = ROOT / "src" / "bettermas" / "ui"
+    js = (ui_dir / "overview.js").read_text(encoding="utf-8")
+    css = (ui_dir / "overview.css").read_text(encoding="utf-8")
+    # 看板卡片不再显示圆形头像徽标、密码/管理员权限标签和已废弃的每日定时标签。
+    assert "bmt-kb-avatar" not in js and "bmt-kb-avatar" not in css
+    assert "avatarText" not in js and "card.avatar" not in js
+    assert "alCredential" not in js and "status.secret" not in js
+    assert "tools.kanban.chip.dailyTime" not in js
+    # 工具页拖动、落位和数字徽标动效不受系统“减弱动态效果”压制。
+    assert "prefers-reduced-motion" not in js and "prefers-reduced-motion" not in css
+    assert "reduceMotion" not in js and "motion(" not in js
+    assert "duration: 220" in js and "const duration = 230" in js
+    # 看板卡片保留标题和标签；列头计数徽标已移除，改为列标签改名按钮与持久化。
+    assert "bmt-kb-tags" in js and "bmt-kb-count" not in js and "bmt-kb-count" not in css
+    assert "bmt-kb-rename" in js and "bmt-kb-col-rename-input" in css
+    assert "COLUMN_NAMES_KEY" in js and "tools.kanban.renameHint" in js
+    # 列背景按实际卡片数量自适应，不再固定为默认三张卡的高度。
+    assert "min-height: 256px" not in css and "min-height: 96px" not in css
+    assert "align-items: start;" in css
+    # 游戏社区签到展示已启用社区。
+    assert "sf.communities" in js and "tools.kanban.chip.noCommunity" in js
+
+
+def test_i18n_locales_share_the_same_keys():
+    i18n_dir = ROOT / "src" / "bettermas" / "i18n"
+    locales = {
+        name: json.loads((i18n_dir / f"{name}.json").read_text(encoding="utf-8"))
+        for name in ("zh-CN", "en-US", "ja-JP")
+    }
+    base = set(locales["zh-CN"])
+    assert set(locales["en-US"]) == base
+    assert set(locales["ja-JP"]) == base
+
+
+def test_overview_payload_aggregates_readonly_status(plugin_module, monkeypatch):
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    plugin = BetterMasPlugin(config=None, record=None)
+
+    monkeypatch.setattr(plugin_module, "_plugin_version", lambda: "0.4.6")
+    monkeypatch.setattr(
+        plugin_module,
+        "_status_payload",
+        lambda: {
+            "enabled": True,
+            "userName": "Player",
+            "domain": "PC",
+            "currentUserName": "Player",
+            "currentDomain": "PC",
+            "secretSaved": True,
+            "legacyPassword": False,
+            "exeExists": True,
+            "error": "",
+        },
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_runtime_status",
+        lambda: {
+            "active": True,
+            "hooks": {"attached": ["task"], "errors": ["hook warn"]},
+            "config": {
+                "fixedResolution": True,
+                "rules": [{"script": "m7a", "width": 1920, "height": 1080}],
+                "ruleErrors": [],
+                "restoreResolutionAfterTask": True,
+                "imeEnabled": True,
+                "imeLockEnglish": True,
+                "imeRestoreAfterTask": False,
+            },
+        },
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_activity_view",
+        lambda: {
+            "enabled": True,
+            "autoSync": True,
+            "games": ["sra"],
+            "summary": {
+                "total": 5,
+                "ongoing": 2,
+                "ending": 1,
+                "upcoming": 1,
+                "ended": 1,
+            },
+            "sync": {
+                "lastAt": "2026-12-27T01:30:00+08:00",
+                "ok": True,
+                "message": "",
+                "failedGames": [],
+            },
+        },
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_log_summary_payload",
+        lambda: {
+            "enabled": True,
+            "days": 7,
+            "lastScanAt": "2026-12-27T01:20:00+08:00",
+            "totals": {"entries": 12, "materials": 3, "qty": 40},
+            "sources": [{"software": "m7a"}],
+            "materials": [
+                {"name": "信用点", "qty": 20},
+                {"name": "星琼", "qty": 20},
+            ],
+        },
+    )
+
+    class _FakeSignflow:
+        async def snapshot(self):
+            return {
+                "enabled": True,
+                "dailyTime": "04:05",
+                "autoOnStartup": True,
+                "autoOnScriptRun": False,
+                "miyousheCoin": False,
+                "kuroCoin": True,
+                "taygedoCoin": False,
+                "nextDueIn": 3600.0,
+                "gameOptions": [
+                    {"provider": "miyoushe", "key": "miyoushe:hk4e_cn", "name": "原神"},
+                    {"provider": "skland", "key": "skland:arknights", "name": "明日方舟"},
+                    {"provider": "kuro", "key": "kuro:2", "name": "鸣潮"},
+                    {"provider": "taygedo", "key": "taygedo:1256", "name": "幻塔"},
+                ],
+                "summary": {
+                    "total": 2,
+                    "pending": 1,
+                    "running": 0,
+                    "waiting": 0,
+                    "done": 1,
+                    "failed": 0,
+                    "blocked": 0,
+                },
+            }
+
+        def accounts_public(self):
+            return [
+                {
+                    "uid": "a",
+                    "name": "主账号",
+                    "enabled": True,
+                    "tokens": {
+                        "MiyousheToken": True,
+                        "SklandToken": True,
+                        "KuroToken": True,
+                        "TaygedoToken": True,
+                    },
+                    "gameSwitches": {
+                        "miyoushe:hk4e_cn": False,
+                        "skland:arknights": True,
+                        "kuro:2": False,
+                        "taygedo:1256": False,
+                    },
+                },
+                {
+                    "uid": "b",
+                    "name": "备用",
+                    "enabled": False,
+                    "tokens": {"KuroToken": True, "TaygedoToken": True},
+                },
+            ]
+
+    monkeypatch.setattr(plugin, "_get_signflow", lambda: _FakeSignflow())
+
+    payload = asyncio.run(plugin._overview_payload())
+
+    assert payload["version"] == "0.4.6"
+    assert payload["errors"] == []
+    assert payload["autoLogin"]["userName"] == "Player"
+    assert payload["runtime"]["active"] is True
+    assert payload["runtime"]["ruleCount"] == 1
+    assert payload["runtime"]["hookErrors"] == ["hook warn"]
+    assert payload["activity"]["games"] == [
+        plugin_module.activity_calendar.game_label("sra")
+    ]
+    assert payload["activity"]["summary"]["ongoing"] == 2
+    assert payload["log"]["entries"] == 12
+    assert payload["log"]["topMaterials"][0] == {"name": "信用点", "qty": 20}
+    assert payload["signflow"]["accounts"] == 2
+    assert payload["signflow"]["enabledAccounts"] == 1
+    # 只展示真正有启用游戏或社区币任务的社区：关闭的米游社、塔吉多不出现。
+    assert payload["signflow"]["communities"] == ["skland", "kuro"]
+    assert payload["signflow"]["summary"]["done"] == 1
+    assert payload["signflow"]["nextDueIn"] == 3600.0
+    # 只读总览不暴露文件路径或密码等敏感字段。
+    assert "exePath" not in payload["autoLogin"]
+    assert "journalPath" not in payload["runtime"]
+
+
+def test_overview_payload_marks_failed_sections(plugin_module, monkeypatch):
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    plugin = BetterMasPlugin(config=None, record=None)
+
+    monkeypatch.setattr(plugin_module, "_plugin_version", lambda: "0.4.6")
+    monkeypatch.setattr(plugin_module, "_status_payload", lambda: (_ for _ in ()).throw(RuntimeError("winlogon denied")))
+    monkeypatch.setattr(plugin, "_runtime_status", lambda: {"active": False, "hooks": {}, "config": {}})
+    monkeypatch.setattr(plugin, "_activity_view", lambda: (_ for _ in ()).throw(RuntimeError("store broken")))
+    monkeypatch.setattr(plugin, "_log_summary_payload", lambda: (_ for _ in ()).throw(RuntimeError("scan failed")))
+
+    class _BrokenSignflow:
+        async def snapshot(self):
+            raise RuntimeError("signflow failed")
+
+    monkeypatch.setattr(plugin, "_get_signflow", lambda: _BrokenSignflow())
+
+    payload = asyncio.run(plugin._overview_payload())
+
+    assert payload["errors"] == ["autoLogin", "activity", "log", "signflow"]
+    assert payload["autoLogin"]["enabled"] is False
+    assert "winlogon denied" in payload["autoLogin"]["error"]
+    assert payload["activity"]["summary"]["total"] == 0
+    assert payload["log"]["entries"] == 0
+    assert payload["signflow"]["summary"]["total"] == 0
 
 
 def test_expand_arrow_single_rule_and_reduced_motion():
@@ -496,7 +772,10 @@ def test_expand_arrow_single_rule_and_reduced_motion():
     assert (
         "transition: transform var(--bm-dur-short) var(--bm-ease-standard);" in css
     )
-    assert "transform: none !important;" in css
+    # BetterMas 设置页动效属于界面反馈：即使系统开启“减弱动态效果”也不压成 0.01ms。
+    assert "prefers-reduced-motion: reduce" not in css
+    assert "transition-duration: 0.01ms !important;" not in css
+    assert "prefers-reduced-motion" not in js
     assert "class: ['bettermas-expand-icon'" not in js
     assert js.count("icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' })") == 2
 
