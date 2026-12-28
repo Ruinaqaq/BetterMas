@@ -1125,6 +1125,100 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       onMounted(() => void load())
 
+      // 首次加载：骨架屏按真实布局（页头 + 看板 + 页脚）摆放占位块；
+      // 数据到达后骨架交叉淡出（300ms exit），真实内容 300ms 交错淡入。
+      const SKELETON_COL_CARDS = [2, 2, 1, 1]
+      const SKELETON_LINE_WIDTHS = [68, 54, 62, 48]
+
+      function overviewSkeletonNode(options = {}) {
+        return h(
+          'div',
+          {
+            class: [
+              'bettermas-tools-page',
+              'bmt-skel',
+              { 'is-overlay': Boolean(options.overlay), 'is-leaving': Boolean(options.leaving) },
+            ],
+            'aria-hidden': 'true',
+          },
+          [
+            h('header', { class: 'bmt-head' }, [
+              h('div', { class: 'bmt-head-main' }, [
+                h('span', { class: 'bmt-skel-block bmt-skel-title' }),
+                h('span', { class: 'bmt-skel-block bmt-skel-version' }),
+              ]),
+              h('div', { class: 'bmt-head-actions' }, [
+                h('span', { class: 'bmt-skel-block bmt-skel-updated' }),
+                h('span', { class: 'bmt-skel-block bmt-skel-btn' }),
+              ]),
+            ]),
+            h('section', { class: 'bmt-card bmt-card--wide bmt-kb-wrap-card' }, [
+              h('header', { class: 'bmt-card-head bmt-kb-head' }, [
+                h('span', { class: 'bmt-skel-block bmt-skel-card-title' }),
+                h('span', { class: 'bmt-skel-block bmt-skel-hint' }),
+              ]),
+              h(
+                'div',
+                { class: 'bmt-kb-board' },
+                SKELETON_COL_CARDS.map((count, col) =>
+                  h('div', { class: 'bmt-kb-col', key: col }, [
+                    h('div', { class: 'bmt-kb-col-head' }, [
+                      h('span', { class: 'bmt-skel-block bmt-skel-col-title' }),
+                      h('span', { class: 'bmt-skel-block bmt-skel-rename' }),
+                    ]),
+                    h(
+                      'div',
+                      { class: 'bmt-kb-list' },
+                      Array.from({ length: count }, (_, index) =>
+                        h('div', { class: 'bmt-kb-card bmt-skel-card', key: index }, [
+                          h('span', {
+                            class: 'bmt-skel-block bmt-skel-line',
+                            style: {
+                              width: `${SKELETON_LINE_WIDTHS[(col + index) % SKELETON_LINE_WIDTHS.length]}%`,
+                            },
+                          }),
+                          h('div', { class: 'bmt-kb-card-foot' }, [
+                            h('span', { class: 'bmt-kb-tags' }, [
+                              h('span', { class: 'bmt-skel-block bmt-skel-tag' }),
+                              h('span', { class: 'bmt-skel-block bmt-skel-tag bmt-skel-tag--sm' }),
+                            ]),
+                            h('span', { class: 'bmt-skel-block bmt-skel-grip' }),
+                          ]),
+                        ])
+                      )
+                    ),
+                  ])
+                )
+              ),
+            ]),
+            h('p', { class: 'bmt-skel-block bmt-skel-foot' }),
+          ]
+        )
+      }
+
+      const skeletonLeaving = ref(false)
+      const contentRevealing = ref(false)
+      let revealTimer = null
+      watch(
+        () => loading.value && !data.value,
+        (pending, previous) => {
+          if (previous && !pending && data.value) {
+            skeletonLeaving.value = true
+            contentRevealing.value = true
+            if (revealTimer) window.clearTimeout(revealTimer)
+            revealTimer = window.setTimeout(() => {
+              revealTimer = null
+              skeletonLeaving.value = false
+              contentRevealing.value = false
+            }, 580)
+          }
+        }
+      )
+      onBeforeUnmount(() => {
+        if (revealTimer) window.clearTimeout(revealTimer)
+        revealTimer = null
+      })
+
       const updatedText = computed(() => {
         if (!loadedAt.value) return '—'
         return formatClock(loadedAt.value)
@@ -1177,12 +1271,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const pageClass = 'bettermas-tools-page'
 
         if (loading.value && !data.value) {
-          return h('div', { class: pageClass }, [
-            h('div', { class: 'bmt-state' }, [
-              h(antd.Spin, { size: 'small' }),
-              h('span', {}, t('tools.loading')),
-            ]),
-          ])
+          return overviewSkeletonNode()
         }
 
         if (error.value && !data.value) {
@@ -1315,21 +1404,36 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           )
         }
 
-        return h('div', { class: pageClass }, [
-          header,
-          alerts.length
-            ? h('div', { class: 'bmt-alerts bmt-top-alerts' }, alerts)
-            : null,
-          h('div', { class: 'bmt-grid' }, [
-            h(KanbanBoard, {
-              key: 'kanban-board',
-              translate: t,
-              columns: kanbanBoardData.value,
-              onOpen: openSetting,
-            }),
-          ]),
-          h('p', { class: 'bmt-footnote' }, t('tools.readOnlyNote')),
-        ])
+        return h(
+          'div',
+          {
+            class: [
+              pageClass,
+              {
+                'is-skeleton-overlay': skeletonLeaving.value,
+                'is-revealing': contentRevealing.value,
+              },
+            ],
+          },
+          [
+            header,
+            alerts.length
+              ? h('div', { class: 'bmt-alerts bmt-top-alerts' }, alerts)
+              : null,
+            h('div', { class: 'bmt-grid' }, [
+              h(KanbanBoard, {
+                key: 'kanban-board',
+                translate: t,
+                columns: kanbanBoardData.value,
+                onOpen: openSetting,
+              }),
+            ]),
+            h('p', { class: 'bmt-footnote' }, t('tools.readOnlyNote')),
+            skeletonLeaving.value
+              ? overviewSkeletonNode({ overlay: true, leaving: true })
+              : null,
+          ]
+        )
       }
     },
   })

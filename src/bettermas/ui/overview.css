@@ -5,6 +5,20 @@ body.is-bmt-kb-dragging {
   -webkit-user-select: none;
 }
 
+/* 与设置页同一套 Motion Token（工具页独立加载，需在本文件重复声明） */
+:root {
+  --bm-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --bm-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --bm-ease-move: cubic-bezier(0.32, 0.72, 0, 1);
+  --bm-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --bm-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --bm-dur-micro: 160ms;
+  --bm-dur-short: 200ms;
+  --bm-dur-component: 280ms;
+  --bm-dur-crossfade: 300ms;
+  --bm-dur-large: 480ms;
+}
+
 @keyframes bmt-kb-settle {
   0% {
     transform: scale(1.035);
@@ -482,7 +496,10 @@ body.is-bmt-kb-dragging {
     font-size: 12px;
     line-height: 1;
     cursor: pointer;
-    transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+    transition:
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      border-color var(--bm-dur-micro) var(--bm-ease-enter),
+      background var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-tools-page .bmt-kb-reset:hover {
@@ -512,7 +529,9 @@ body.is-bmt-kb-dragging {
     background: var(--bmt-fill);
     outline: 1.5px dashed transparent;
     outline-offset: 2px;
-    transition: background 0.18s ease, outline-color 0.18s ease;
+    transition:
+      background var(--bm-dur-micro) var(--bm-ease-enter),
+      outline-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-tools-page .bmt-kb-col.is-drop-target {
@@ -541,7 +560,7 @@ body.is-bmt-kb-dragging {
     line-height: 1.5;
     text-overflow: ellipsis;
     white-space: nowrap;
-    transition: color 0.18s ease;
+    transition: color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-tools-page .bmt-kb-col.is-drop-target .bmt-kb-col-head h4 {
@@ -565,7 +584,10 @@ body.is-bmt-kb-dragging {
     line-height: 1;
     cursor: pointer;
     opacity: 0.72;
-    transition: color 0.16s ease, background 0.16s ease, opacity 0.16s ease;
+    transition:
+      color var(--bm-dur-micro) var(--bm-ease-enter),
+      background var(--bm-dur-micro) var(--bm-ease-enter),
+      opacity var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-tools-page .bmt-kb-col:hover .bmt-kb-rename,
@@ -643,9 +665,9 @@ body.is-bmt-kb-dragging {
     -webkit-touch-callout: none;
     -webkit-user-drag: none;
     transition:
-      transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
-      box-shadow 0.18s ease,
-      border-color 0.18s ease;
+      transform var(--bm-dur-micro) var(--bm-ease-move),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter),
+      border-color var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-tools-page .bmt-kb-card:focus-visible {
@@ -669,7 +691,8 @@ body.is-bmt-kb-dragging {
   }
 
   .bettermas-tools-page .bmt-kb-card.is-landing {
-    animation: bmt-kb-settle 0.44s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    /* 拖拽落位回弹：仅用于小尺寸卡片，spring 曲线 + 大型动效时长 */
+    animation: bmt-kb-settle var(--bm-dur-large) var(--bm-ease-spring) both;
     border-color: var(--bmt-primary);
     border-color: color-mix(in srgb, var(--bmt-primary) 26%, var(--bmt-border));
   }
@@ -732,7 +755,10 @@ body.is-bmt-kb-dragging {
     overflow: hidden;
     text-overflow: ellipsis;
     cursor: pointer;
-    transition: transform 0.16s ease, filter 0.16s ease, box-shadow 0.16s ease;
+    transition:
+      transform var(--bm-dur-micro) var(--bm-ease-move),
+      filter var(--bm-dur-micro) var(--bm-ease-enter),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
   }
 
   .bettermas-tools-page .bmt-kb-tag:hover {
@@ -775,8 +801,8 @@ body.is-bmt-kb-dragging {
     transform-origin: 50% 50%;
     will-change: transform;
     transition:
-      transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
-      box-shadow 0.16s ease;
+      transform var(--bm-dur-micro) var(--bm-ease-move),
+      box-shadow var(--bm-dur-micro) var(--bm-ease-enter);
     box-shadow: 0 6px 14px -10px rgba(16, 17, 26, 0.2);
   }
 
@@ -875,5 +901,173 @@ body.is-bmt-kb-dragging {
     .bettermas-tools-page .bmt-kb-hint {
       display: none;
     }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   工具页骨架屏（Skeleton Loading）：按真实看板/页头布局摆放同形占位块
+   ═══════════════════════════════════════════════════════════════════════════ */
+.bettermas-tools-page .bmt-skel-block {
+  --bm-skel-base: var(--ant-color-fill-secondary, rgba(15, 23, 42, 0.07));
+  --bm-skel-sheen: var(--ant-color-fill, rgba(15, 23, 42, 0.12));
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--bm-skel-base) 25%,
+    var(--bm-skel-sheen) 42%,
+    var(--bm-skel-base) 58%
+  );
+  background-size: 200% 100%;
+  animation: bettermas-skel-shimmer 1.5s linear infinite;
+}
+
+@keyframes bettermas-skel-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.bettermas-tools-page .bmt-skel-title {
+  flex: none;
+  width: 120px;
+  height: 24px;
+}
+
+.bettermas-tools-page .bmt-skel-version {
+  flex: none;
+  width: 42px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.bettermas-tools-page .bmt-skel-updated {
+  flex: none;
+  width: 108px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.bettermas-tools-page .bmt-skel-btn {
+  flex: none;
+  width: 60px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.bettermas-tools-page .bmt-skel-card-title {
+  flex: none;
+  width: 64px;
+  height: 18px;
+}
+
+.bettermas-tools-page .bmt-skel-hint {
+  flex: none;
+  width: 120px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.bettermas-tools-page .bmt-skel-col-title {
+  flex: none;
+  width: 72px;
+  /* 真实列头 13px/1.5 行高 19.5px，骨架条高 20px 让列头总高保持 29px 不跳动 */
+  height: 20px;
+}
+
+.bettermas-tools-page .bmt-skel-rename {
+  flex: none;
+  width: 30px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.bettermas-tools-page .bmt-skel-card {
+  cursor: default;
+  pointer-events: none;
+  animation: none;
+}
+
+.bettermas-tools-page .bmt-skel-line {
+  width: 68%;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.bettermas-tools-page .bmt-skel-tag {
+  width: 48px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.bettermas-tools-page .bmt-skel-tag--sm {
+  width: 32px;
+}
+
+.bettermas-tools-page .bmt-skel-foot {
+  width: 62%;
+  height: 14px;
+  margin: 0 auto;
+  border-radius: 4px;
+}
+
+.bettermas-tools-page.bmt-skel {
+  pointer-events: none;
+  user-select: none;
+}
+
+.bettermas-tools-page .bmt-skel-grip {
+  flex: none;
+  width: 12px;
+  height: 16px;
+  border-radius: 3px;
+}
+
+/* 数据到达后的交叉淡出：骨架绝对定位覆盖在真实内容上方，淡出后卸载 */
+.bettermas-tools-page.is-skeleton-overlay {
+  position: relative;
+}
+
+.bettermas-tools-page.bmt-skel.is-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  max-width: none;
+  margin: 0;
+  padding-bottom: 0;
+}
+
+.bettermas-tools-page.bmt-skel.is-leaving {
+  animation: bettermas-tools-skel-out var(--bm-dur-crossfade) var(--bm-ease-exit) both;
+}
+
+@keyframes bettermas-tools-skel-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* 真实内容淡入：300ms 交错 */
+@keyframes bettermas-tools-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.bettermas-tools-page.is-revealing > :not(.bmt-skel) {
+  animation: bettermas-tools-reveal var(--bm-dur-crossfade) var(--bm-ease-enter) both;
+}
+
+.bettermas-tools-page.is-revealing > :not(.bmt-skel):nth-child(1) { animation-delay: 0ms; }
+.bettermas-tools-page.is-revealing > :not(.bmt-skel):nth-child(2) { animation-delay: 50ms; }
+.bettermas-tools-page.is-revealing > :not(.bmt-skel):nth-child(3) { animation-delay: 100ms; }
+.bettermas-tools-page.is-revealing > :not(.bmt-skel):nth-child(4) { animation-delay: 150ms; }
+
+@media (max-width: 620px) {
+  .bettermas-tools-page .bmt-skel-hint {
+    display: none;
   }
 }

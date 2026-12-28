@@ -80,6 +80,28 @@ def test_bettergi_pickup_with_log_prefix_and_quotes(log_summary):
     assert pickups[0]["items"] == [{"name": "甜甜花", "qty": 3}]
 
 
+def test_bettergi_reward_recognition_lines_become_materials(log_summary):
+    text = "\n".join(
+        [
+            "[2026-12-20 10:00:01.123] [INF] 自动秘境：本轮奖励识别结果 摩拉 x2000, 大英雄的经验 x3, 幽雾化形 x2",
+            "[2026-12-20 10:05:01.123] [INF] 自动首领：本轮奖励识别结果 摩拉 x1000, 大英雄的经验 x1",
+            "[2026-12-20 10:06:01.123] [WRN] 自动秘境：本轮奖励识别结果为空",
+            "[2026-12-20 10:07:01.123] [WRN] 自动秘境：本轮奖励识别失败，已跳过本轮奖励汇总",
+            "[2026-12-20 10:08:01.123] [INF] 自动秘境：本轮奖励识别结果 霜盏花 ×4",
+        ]
+    )
+    records = log_summary._parse_bettergi(text, "2026-12-20")
+    reward_records = [record for record in records if record["title"] == "培养材料"]
+    assert len(reward_records) == 1
+    assert reward_records[0]["date"] == "2026-12-20"
+    assert reward_records[0]["items"] == [
+        {"name": "摩拉", "qty": 3000},
+        {"name": "大英雄的经验", "qty": 4},
+        {"name": "霜盏花", "qty": 4},
+        {"name": "幽雾化形", "qty": 2},
+    ]
+
+
 def test_log_patterns_support_prefix_sentinel(log_summary):
     patterns = log_summary._log_patterns("general", Path("game.log"), "%Y%m%d******")
     prefix_pattern = patterns[0]
