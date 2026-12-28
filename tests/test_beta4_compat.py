@@ -1,4 +1,4 @@
-"""AUTO-MAS 5.10 / 官方 SignFlow 共存与新版设置页动效回归测试。"""
+"""AUTO-MAS 5.10（beta.4 / beta.5）/ 官方 SignFlow 共存与新版设置页动效回归测试。"""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ import importlib.util
 import json
 import logging
 import sys
+import tomllib
 import types
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPAT_PATH = ROOT / "src" / "bettermas" / "service_compat.py"
@@ -415,6 +417,12 @@ def plugin_module(monkeypatch):
             ):
                 raise ValueError("工具插件须以 ToolDecl 声明 ToolEntry 配置类型")
 
+    class ScriptAdapterPlugin(BasePlugin):
+        pass
+
+    class GameAdapterPlugin(BasePlugin):
+        pass
+
     fake.Config = types.SimpleNamespace()
     fake.BasePlugin = BasePlugin
     fake.ConfigGroup = ConfigGroup
@@ -422,6 +430,8 @@ def plugin_module(monkeypatch):
     fake.ToolEntry = ToolEntry
     fake.ToolDecl = ToolDecl
     fake.ToolPlugin = ToolPlugin
+    fake.ScriptAdapterPlugin = ScriptAdapterPlugin
+    fake.GameAdapterPlugin = GameAdapterPlugin
     fake.UiVisibility = UiVisibility
     fake.plugin_route = plugin_route
     fake.ui = ui
@@ -606,6 +616,28 @@ def test_tools_overview_declares_tool_entry(plugin_module):
     assert issubclass(tool_cls, plugin_module.ToolEntry)
     assert BetterMasPlugin.tool_type_key == "bettermas"
     assert BetterMasPlugin.decl.tool_class is tool_cls
+
+
+def test_beta5_dependency_range_covers_sdk_version():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    requirement = next(
+        Requirement(dep)
+        for dep in project["project"]["dependencies"]
+        if Requirement(dep).name == "auto-mas-core"
+    )
+    assert requirement.specifier.contains("5.10.0b1", prereleases=True)
+    assert requirement.specifier.contains("5.10.0b5", prereleases=True)
+    assert not requirement.specifier.contains("6.0.0")
+
+
+def test_beta5_plugin_center_keeps_tool_plugin_extension(plugin_module):
+    """beta.5 按插件基类判定 isAdapter；BetterMas 仍应归入「扩展」分组。"""
+    fake = sys.modules["auto_mas_core"]
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    assert issubclass(BetterMasPlugin, plugin_module.ToolPlugin)
+    assert not issubclass(
+        BetterMasPlugin, (fake.ScriptAdapterPlugin, fake.GameAdapterPlugin)
+    )
 
 
 def test_tools_overview_page_is_read_only(plugin_module):

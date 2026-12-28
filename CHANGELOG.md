@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- 适配 AUTO-MAS `5.10.0-beta.5`：BetterMas 继续以 `ToolPlugin` 接入工具页，宿主按插件基类判定 `isAdapter=false` 并归入「扩展」分组；依赖范围 `auto-mas-core>=5.10.0b1,<6` 覆盖 beta.5，补充依赖范围与工具插件基类兼容回归测试。版本号保持 `0.4.7`。
+
 ## [0.4.7] - 2026-12-27
 
 ### Added
