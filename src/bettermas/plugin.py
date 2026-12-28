@@ -625,9 +625,9 @@ class RecorderFields(ConfigGroup):
     )
     BufferSeconds: int = Field(
         default=30,
-        ge=5,
-        le=60,
-        description="回放缓冲时长（秒）",
+        ge=15,
+        le=240,
+        description="回放缓冲时长（秒，30-240，每 30 秒一档；旧配置的 15/45 秒会自动迁移到 30 秒档）",
     )
     SegmentSeconds: int = Field(
         default=8,
@@ -638,6 +638,10 @@ class RecorderFields(ConfigGroup):
     ShowCursor: bool = Field(
         default=True,
         description="录制鼠标指针",
+    )
+    RecordSystemAudio: bool = Field(
+        default=False,
+        description="录制程序声音：同时录制系统播放的声音（游戏/程序音频）",
     )
     HardwareEncoding: bool = Field(
         default=True,
@@ -1158,7 +1162,7 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/recorder/open_location", methods=["POST"])
     async def recorder_open_location(self, request: Any) -> dict[str, Any]:
-        """在资源管理器中定位最近一次录屏文件。"""
+        """在资源管理器中定位最近一次录屏文件；尚无录制时打开保存目录。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权打开录屏位置"}
         controller = self._recorder_controller()

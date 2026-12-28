@@ -82,6 +82,7 @@ def _plugin_config(tmp_path: Path, **overrides):
         "BufferSeconds": 30,
         "SegmentSeconds": 8,
         "ShowCursor": True,
+        "RecordSystemAudio": False,
         "HardwareEncoding": True,
         "AttachToNotification": False,
         "SaveDir": str(replay_dir),
@@ -114,6 +115,114 @@ def test_capture_cli_args_normalize_and_include_window_processes(recorder_module
         "--capture-mode",
         "fullscreen",
     ]
+
+
+def test_buffer_seconds_options_and_normalization(recorder_modules, tmp_path):
+    recorder, control = recorder_modules
+
+    assert [
+        recorder.normalize_buffer_seconds(value)
+        for value in (0, 15, 30, 45, 60, 225, 240, 300)
+    ] == [30, 30, 30, 60, 60, 240, 240, 240]
+    plugin, _replay_dir = _plugin_config(tmp_path, BufferSeconds=45)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    assert controller.options().buffer_seconds == 60
+    assert controller.snapshot()["bufferSeconds"] == 60
+
+    plugin.config.Recorder.BufferSeconds = 240
+    assert controller.options().buffer_seconds == 240
+    assert controller.snapshot()["bufferSeconds"] == 240
+
+
+def test_record_system_audio_option_and_cli_args(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, control = recorder_modules
+    plugin, _replay_dir = _plugin_config(tmp_path, RecordSystemAudio=True)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    assert controller.options().record_system_audio is True
+    assert controller.snapshot()["recordSystemAudio"] is True
+
+    captured: list[tuple] = []
+
+    async def fake_run_process(*args, **_kwargs):
+        captured.append(args)
+        output = Path(args[args.index("--output") + 1])
+        output.write_bytes(b"video")
+        return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(
+        recorder.ProcessRunner,
+        "run_process",
+        staticmethod(fake_run_process),
+        raising=False,
+    )
+    monkeypatch.setattr(recorder, "_video_probe", lambda _path: (1, 15.0, 640, 480))
+    output = tmp_path / "test.mp4"
+    asyncio.run(
+        recorder.record_once(
+            Path("recorder.exe"),
+            output,
+            seconds=1,
+            fps=15,
+            resolution="original",
+            capture_mode="window",
+            show_cursor=True,
+            record_system_audio=True,
+            hardware_encoding=False,
+        )
+    )
+    args = captured[0]
+    assert args[args.index("--system-audio") + 1] == "1"
+    assert args[args.index("--hw") + 1] == "0"
+    assert args[args.index("--capture-mode") + 1] == "window"
+
+
+def test_open_location_without_replay_opens_save_directory(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(tmp_path)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    opened: list[Path] = []
+
+    async def fake_open_folder(folder: Path):
+        opened.append(Path(folder))
+
+    async def fake_reveal(_path: Path):
+        raise AssertionError("没有最近录制文件时不应调用 _reveal")
+
+    monkeypatch.setattr(control, "_open_folder", fake_open_folder)
+    monkeypatch.setattr(control, "_reveal", fake_reveal)
+
+    asyncio.run(controller.open_location())
+
+    assert opened == [replay_dir]
+    assert replay_dir.is_dir()
+
+
+def test_open_location_with_replay_reveals_file(recorder_modules, monkeypatch, tmp_path):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(tmp_path)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    replay = replay_dir / "replay_test.mp4"
+    replay.write_bytes(b"video")
+    controller._last_path = replay
+    revealed: list[Path] = []
+
+    async def fake_reveal(path: Path):
+        revealed.append(path)
+
+    async def fake_open_folder(_folder: Path):
+        raise AssertionError("已有最近录制文件时不应只打开目录")
+
+    monkeypatch.setattr(control, "_reveal", fake_reveal)
+    monkeypatch.setattr(control, "_open_folder", fake_open_folder)
+
+    asyncio.run(controller.open_location())
+
+    assert revealed == [replay.resolve()]
 
 
 def test_controller_window_capture_passes_process_names_to_daemon(
@@ -226,6 +335,147 @@ def test_merge_video_segments_resizes_window_and_fullscreen_segments(
     assert _Writer.instances[0].size == (800, 600)
     assert _Writer.instances[0].written == 2
     assert resized == [(800, 600)]
+
+
+def test_merge_video_segments_uses_native_helper_and_preserves_audio(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+    first = tmp_path / "seg_1.mp4"
+    second = tmp_path / "seg_2.mp4"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    output = tmp_path / "replay.mp4"
+    executable = tmp_path / "LightRecorderCli.exe"
+    executable.write_bytes(b"exe")
+    calls: list[tuple[list[str], dict]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        Path(command[2]).write_bytes(b"native-mp4")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(recorder.subprocess, "run", fake_run)
+    monkeypatch.setattr(recorder, "_video_probe", lambda _path: (2, 30.0, 800, 600))
+
+    result = recorder.merge_video_segments(
+        [first, second], output, 30, executable=executable
+    )
+
+    assert result == output
+    assert output.read_bytes() == b"native-mp4"
+    assert calls[0][0] == [
+        str(executable),
+        "--merge",
+        str(tmp_path / "replay.tmp.mp4"),
+        str(first),
+        str(second),
+    ]
+
+
+def test_merge_video_segments_falls_back_to_opencv_when_native_fails(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+    segment = tmp_path / "seg.mp4"
+    segment.write_bytes(b"a")
+    output = tmp_path / "replay.mp4"
+    executable = tmp_path / "LightRecorderCli.exe"
+    executable.write_bytes(b"exe")
+
+    def fake_run(command, **_kwargs):
+        Path(command[2]).write_bytes(b"broken")
+        return types.SimpleNamespace(returncode=1, stdout="", stderr="native failed")
+
+    class _Frame:
+        shape = (480, 640, 3)
+        size = 640 * 480 * 3
+
+    class _Capture:
+        def __init__(self, _path: str):
+            self.done = False
+
+        def isOpened(self) -> bool:
+            return True
+
+        def read(self):
+            if self.done:
+                return False, None
+            self.done = True
+            return True, _Frame()
+
+        def release(self) -> None:
+            return None
+
+    class _Writer:
+        def __init__(self, path: str, _fourcc, _fps, _size):
+            self.path = Path(path)
+            self.path.write_bytes(b"cv-mp4")
+
+        def isOpened(self) -> bool:
+            return True
+
+        def write(self, _frame) -> None:
+            return None
+
+        def release(self) -> None:
+            return None
+
+    fake_cv2 = types.SimpleNamespace(
+        VideoCapture=_Capture,
+        VideoWriter=_Writer,
+        VideoWriter_fourcc=lambda *_args: 0,
+        resize=lambda frame, _size, interpolation=None: frame,
+        INTER_AREA=1,
+        INTER_LINEAR=2,
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_FRAME_WIDTH=3,
+        CAP_PROP_FRAME_HEIGHT=4,
+    )
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    monkeypatch.setattr(recorder.subprocess, "run", fake_run)
+    monkeypatch.setattr(recorder, "_video_probe", lambda _path: (1, 30.0, 640, 480))
+
+    result = recorder.merge_video_segments(
+        [segment], output, 30, executable=executable
+    )
+
+    assert result == output
+    assert output.read_bytes() == b"cv-mp4"
+
+
+def test_merge_for_options_passes_native_executable(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+    buffer_dir = tmp_path / "buffer"
+    buffer_dir.mkdir()
+    segment = buffer_dir / "seg_000001.mp4"
+    segment.write_bytes(b"seg")
+    executable = tmp_path / "LightRecorderCli.exe"
+    executable.write_bytes(b"exe")
+    output = tmp_path / "replay.mp4"
+    seen: dict = {}
+
+    monkeypatch.setattr(
+        recorder, "collect_recent_segments", lambda *_args, **_kwargs: [segment]
+    )
+
+    def fake_merge(segments, target, fps, *, executable=None):
+        seen.update(segments=segments, target=target, fps=fps, executable=executable)
+        target.write_bytes(b"ok")
+        return target
+
+    monkeypatch.setattr(recorder, "merge_video_segments", fake_merge)
+
+    result = recorder._merge_for_options(buffer_dir, output, 30, 30, executable)
+
+    assert result == output
+    assert seen["segments"] == [segment]
+    assert seen["target"] == output
+    assert seen["fps"] == 30
+    assert seen["executable"] == executable
 
 
 def test_video_probe_requires_opencv_lazily(recorder_modules, monkeypatch):
@@ -788,7 +1038,7 @@ def test_daemon_save_replay_token_handshake_survives_consecutive_saves(
                     path.unlink()
             daemon.save_ack.write_text(token, encoding="utf-8")
 
-    def fake_merge(buffer_dir, output, buffer_seconds, fps):
+    def fake_merge(buffer_dir, output, buffer_seconds, fps, executable=None):
         output.write_bytes(b"mp4")
         return output
 

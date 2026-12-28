@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ logger = get_logger("BetterMas")
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _VENDOR_DIR = _PACKAGE_DIR / "vendor" / "light_recorder"
-_SOURCE_FILES = ("Capture.cs", "Media.cs", "Sound.cs", "Headless.cs")
+_SOURCE_FILES = ("Capture.cs", "Media.cs", "Sound.cs", "Merge.cs", "Headless.cs")
 
 
 class RecorderError(RuntimeError):
@@ -54,11 +55,28 @@ CAPTURE_MODE_FULLSCREEN = "fullscreen"
 CAPTURE_MODE_WINDOW = "window"
 CAPTURE_MODES = frozenset({CAPTURE_MODE_FULLSCREEN, CAPTURE_MODE_WINDOW})
 
+BUFFER_SECONDS_MIN = 30
+BUFFER_SECONDS_MAX = 240
+BUFFER_SECONDS_STEP = 30
+
 
 def normalize_capture_mode(value: Any) -> str:
     """规范化录制范围配置值，未知值回退为全屏。"""
     mode = str(value or "").strip().lower()
     return mode if mode in CAPTURE_MODES else CAPTURE_MODE_FULLSCREEN
+
+
+def normalize_buffer_seconds(value: Any) -> int:
+    """规范化缓冲时长：30-240 秒，按 30 秒一档取整；旧配置的 15/45 等值平滑迁移。"""
+    try:
+        seconds = int(round(float(value)))
+    except (TypeError, ValueError):
+        return BUFFER_SECONDS_MIN
+    seconds = max(BUFFER_SECONDS_MIN, min(BUFFER_SECONDS_MAX, seconds))
+    snapped = ((seconds + BUFFER_SECONDS_STEP // 2) // BUFFER_SECONDS_STEP) * BUFFER_SECONDS_STEP
+    return max(
+        BUFFER_SECONDS_MIN, min(BUFFER_SECONDS_MAX, snapped)
+    )
 
 
 def _capture_args(capture_mode: str, window_processes: tuple[str, ...] = ()) -> list[str]:
@@ -95,6 +113,7 @@ class RecorderOptions:
     capture_mode: str = CAPTURE_MODE_FULLSCREEN
     window_processes: tuple[str, ...] = ()
     show_cursor: bool = True
+    record_system_audio: bool = False
     hardware_encoding: bool = True
 
 
@@ -318,13 +337,53 @@ def _target_video_size(segments: list[Path]) -> tuple[int, int] | None:
     return None
 
 
+def _try_native_merge(
+    executable: Path, segments: list[Path], temp: Path, timeout: float
+) -> bool:
+    """调用内置 C# 合并器；成功时保留视频音轨并返回 True，失败则回退 OpenCV。"""
+    command = [
+        str(executable),
+        "--merge",
+        str(temp),
+        *(str(Path(segment)) for segment in segments),
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=creationflags,
+        )
+    except Exception as exc:  # noqa: BLE001 - 合并器异常时回退到 OpenCV 合并
+        logger.warning("bettermas: 内置录屏原生合并失败，回退 OpenCV：%s", exc)
+        return False
+    if result.returncode == 0 and temp.is_file() and temp.stat().st_size > 0:
+        return True
+    detail = (result.stderr or result.stdout or f"退出码 {result.returncode}").strip()
+    logger.warning("bettermas: 内置录屏原生合并失败，回退 OpenCV：%s", detail)
+    try:
+        if temp.exists():
+            temp.unlink()
+    except OSError:
+        pass
+    return False
+
+
 def merge_video_segments(
-    segments: list[Path], output: Path, fps: int
+    segments: list[Path],
+    output: Path,
+    fps: int,
+    *,
+    executable: Path | None = None,
+    native_timeout: float = 600.0,
 ) -> Path:
-    """把分段片段按顺序重编码为一个 MP4 文件；尺寸不一致时缩放到目标尺寸。"""
+    """把分段片段按顺序合并为一个 MP4 文件；优先透传原始视频/音轨，必要时缩放并回退 OpenCV。"""
     if not segments:
         raise RecorderError("没有可合并的录屏片段")
-    cv2 = _require_cv2()
     output.parent.mkdir(parents=True, exist_ok=True)
     temp = output.with_name(output.stem + ".tmp.mp4")
     for path in (temp, output):
@@ -333,6 +392,24 @@ def merge_video_segments(
                 path.unlink()
         except OSError:
             pass
+
+    if executable is not None:
+        try:
+            if _try_native_merge(Path(executable), segments, temp, native_timeout):
+                out_frames, out_fps, out_w, out_h = _video_probe(temp)
+                if out_frames > 0 and out_fps > 0 and out_w > 0 and out_h > 0:
+                    os.replace(temp, output)
+                    return output
+                logger.warning("bettermas: 原生合并结果无效，回退 OpenCV 合并")
+        except Exception as exc:  # noqa: BLE001 - 原生合并校验失败时回退
+            logger.warning("bettermas: 原生合并结果校验失败，回退 OpenCV：%s", exc)
+        try:
+            if temp.exists():
+                temp.unlink()
+        except OSError:
+            pass
+
+    cv2 = _require_cv2()
     writer: Any = None
     size: tuple[int, int] | None = _target_video_size(segments)
     frames = 0
@@ -394,6 +471,7 @@ async def record_once(
     resolution: str,
     capture_mode: str = CAPTURE_MODE_FULLSCREEN,
     show_cursor: bool,
+    record_system_audio: bool = False,
     hardware_encoding: bool,
 ) -> Path:
     """调用无界面录制器录制一段测试视频。"""
@@ -417,6 +495,8 @@ async def record_once(
             *_capture_args(capture_mode),
             "--cursor",
             "1" if show_cursor else "0",
+            "--system-audio",
+            "1" if record_system_audio else "0",
             "--hw",
             "1" if hardware_encoding else "0",
             timeout=float(seconds) + 25,
@@ -551,6 +631,8 @@ class DaemonRecorder:
             ),
             "--cursor",
             "1" if self.options.show_cursor else "0",
+            "--system-audio",
+            "1" if self.options.record_system_audio else "0",
             "--hw",
             "1" if self.options.hardware_encoding else "0",
         )
@@ -646,6 +728,7 @@ class DaemonRecorder:
                     output,
                     self.options.buffer_seconds,
                     self.options.fps,
+                    self._exe,
                 )
                 # 合并成功后清空缓冲分段；此时后台进程正等待 save.done，不会写入新分段。
                 for segment in self.buffer_dir.glob("seg_*.mp4"):
@@ -680,8 +763,14 @@ class DaemonRecorder:
         logger.warning("bettermas: 等待内置录屏确认保存握手超时")
 
 
-def _merge_for_options(buffer_dir: Path, output: Path, buffer_seconds: int, fps: int) -> Path:
+def _merge_for_options(
+    buffer_dir: Path,
+    output: Path,
+    buffer_seconds: int,
+    fps: int,
+    executable: Path | None = None,
+) -> Path:
     segments = collect_recent_segments(buffer_dir, buffer_seconds, fps)
     if not segments:
         raise RecorderError("缓冲中还没有可用的录屏片段")
-    return merge_video_segments(segments, output, fps)
+    return merge_video_segments(segments, output, fps, executable=executable)

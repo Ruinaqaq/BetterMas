@@ -19,8 +19,9 @@ class Headless {
 
  static void Usage(){
   Console.Error.WriteLine("usage:");
-  Console.Error.WriteLine("  LightRecorderCli --output <file.mp4> [--seconds 5] [--fps 30] [--max-height 0] [--stop-file <path>] [--cursor 0|1] [--hw 0|1] [--capture-mode fullscreen|window] [--window-processes a.exe,b.exe]");
-  Console.Error.WriteLine("  LightRecorderCli --daemon --dir <bufferDir> [--seconds 30] [--segment-seconds 8] [--fps 30] [--max-height 0] [--cursor 0|1] [--hw 0|1] [--capture-mode fullscreen|window] [--window-processes a.exe,b.exe]");
+  Console.Error.WriteLine("  LightRecorderCli --output <file.mp4> [--seconds 5] [--fps 30] [--max-height 0] [--stop-file <path>] [--cursor 0|1] [--system-audio 0|1] [--hw 0|1] [--capture-mode fullscreen|window] [--window-processes a.exe,b.exe]");
+  Console.Error.WriteLine("  LightRecorderCli --daemon --dir <bufferDir> [--seconds 30] [--segment-seconds 8] [--fps 30] [--max-height 0] [--cursor 0|1] [--system-audio 0|1] [--hw 0|1] [--capture-mode fullscreen|window] [--window-processes a.exe,b.exe]");
+  Console.Error.WriteLine("  LightRecorderCli --merge <output.mp4> <segment1.mp4> [segment2.mp4 ...]");
  }
 
  static class WindowCapture {
@@ -139,7 +140,7 @@ class Headless {
   File.Move(tmp,path);
  }
 
- static int OneShot(string output,double seconds,int fps,int maxHeight,bool cursor,bool hw,string stopFile,string captureMode,HashSet<string> windowProcesses){
+ static int OneShot(string output,double seconds,int fps,int maxHeight,bool cursor,bool systemAudio,bool hw,string stopFile,string captureMode,HashSet<string> windowProcesses){
   if(string.IsNullOrWhiteSpace(output)){Usage();return 2;}
   if(fps<5||fps>120){throw new ArgumentException("fps must be between 5 and 120");}
   if(maxHeight<0||(maxHeight!=0&&(maxHeight<240||maxHeight>4320))){throw new ArgumentException("max-height must be 0 or between 240 and 4320");}
@@ -149,7 +150,7 @@ class Headless {
   if(!string.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
   if(File.Exists(full))File.Delete(full);
   Rectangle area;int width,height;TargetArea(maxHeight,captureMode,windowProcesses,out area,out width,out height);
-  Session session=new Session{fps=fps,width=width,height=height,area=area,path=full,mic=false,system=false,cursor=cursor,hw=hw};
+  Session session=new Session{fps=fps,width=width,height=height,area=area,path=full,mic=false,system=systemAudio,cursor=cursor,hw=hw};
   Exception err=null;
   Stopwatch wall=Stopwatch.StartNew();
   Stopwatch active=new Stopwatch();
@@ -181,7 +182,7 @@ class Headless {
   return 0;
  }
 
- static int Daemon(string dir,double bufferSeconds,double segmentSeconds,int fps,int maxHeight,bool cursor,bool hw,string captureMode,HashSet<string> windowProcesses){
+ static int Daemon(string dir,double bufferSeconds,double segmentSeconds,int fps,int maxHeight,bool cursor,bool systemAudio,bool hw,string captureMode,HashSet<string> windowProcesses){
   if(string.IsNullOrWhiteSpace(dir)){Usage();return 2;}
   if(fps<5||fps>120){throw new ArgumentException("fps must be between 5 and 120");}
   if(maxHeight<0||(maxHeight!=0&&(maxHeight<240||maxHeight>4320))){throw new ArgumentException("max-height must be 0 or between 240 and 4320");}
@@ -207,7 +208,7 @@ class Headless {
    seq++;
    long startMs=UnixMs();
    string path=Path.Combine(bufferDir,"seg_"+seq.ToString("D6")+"_"+startMs.ToString()+".mp4");
-   Session session=new Session{fps=fps,width=width,height=height,area=area,path=path,mic=false,system=false,cursor=cursor,hw=hw};
+   Session session=new Session{fps=fps,width=width,height=height,area=area,path=path,mic=false,system=systemAudio,cursor=cursor,hw=hw};
    Exception err=null;
    Stopwatch wall=Stopwatch.StartNew();
    Stopwatch active=new Stopwatch();
@@ -285,12 +286,22 @@ class Headless {
 
  [STAThread]public static int Main(string[] args){
   try{if(!SetProcessDpiAwarenessContext(new P(-4)))SetProcessDPIAware();}catch{try{SetProcessDPIAware();}catch{}}
+  if(args.Length>=3&&args[0]=="--merge"){
+   try{
+    string[] mergeSegments=new string[args.Length-2];
+    Array.Copy(args,2,mergeSegments,0,mergeSegments.Length);
+    return MfMerge.Run(args[1],mergeSegments);
+   }catch(Exception e){
+    Console.Error.WriteLine(e.Message);
+    return 1;
+   }
+  }
   try{
    bool daemon=false;
    string output=null,stopFile=null,dir=null,captureMode="fullscreen",windowProcessesRaw="";
    double seconds=5,segmentSeconds=8;
    int fps=30,maxHeight=0;
-   bool cursor=true,hw=true;
+   bool cursor=true,systemAudio=false,hw=true;
    for(int i=0;i<args.Length;i++){
     string value;
     if(args[i]=="--version"){Console.WriteLine("LightRecorderCli 1.0.2 (headless wrapper)");return 0;}
@@ -304,6 +315,7 @@ class Headless {
     if(Flag(args,ref i,"--fps",out value)){fps=int.Parse(value,System.Globalization.CultureInfo.InvariantCulture);continue;}
     if(Flag(args,ref i,"--max-height",out value)){maxHeight=int.Parse(value,System.Globalization.CultureInfo.InvariantCulture);continue;}
     if(Flag(args,ref i,"--cursor",out value)){cursor=value!="0";continue;}
+    if(Flag(args,ref i,"--system-audio",out value)){systemAudio=value!="0";continue;}
     if(Flag(args,ref i,"--hw",out value)){hw=value!="0";continue;}
     if(Flag(args,ref i,"--capture-mode",out value)){captureMode=value.Trim().ToLowerInvariant();continue;}
     if(Flag(args,ref i,"--window-processes",out value)){windowProcessesRaw=value;continue;}
@@ -315,8 +327,8 @@ class Headless {
     string name=WindowCapture.NormalizeProcess(raw);
     if(name.Length>0)windowProcesses.Add(name);
    }
-   if(daemon)return Daemon(dir,seconds,segmentSeconds,fps,maxHeight,cursor,hw,captureMode,windowProcesses);
-   return OneShot(output,seconds,fps,maxHeight,cursor,hw,stopFile,captureMode,windowProcesses);
+   if(daemon)return Daemon(dir,seconds,segmentSeconds,fps,maxHeight,cursor,systemAudio,hw,captureMode,windowProcesses);
+   return OneShot(output,seconds,fps,maxHeight,cursor,systemAudio,hw,stopFile,captureMode,windowProcesses);
   }catch(Exception e){
    Console.Error.WriteLine(e.Message);
    return 1;

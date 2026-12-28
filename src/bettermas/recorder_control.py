@@ -33,6 +33,7 @@ from .recorder import (
     RecorderOptions,
     ReplayResult,
     ensure_executable,
+    normalize_buffer_seconds,
     normalize_capture_mode,
     prune_recordings,
     record_once,
@@ -304,6 +305,31 @@ def _select_in_explorer(path: Path) -> None:
         _topmost_explorer_window(hwnd)
 
 
+def _open_folder_in_explorer(folder: Path) -> None:
+    import os
+
+    os.startfile(str(folder))  # type: ignore[attr-defined]
+    deadline = time.monotonic() + 2.0
+    hwnd: int | None = None
+    try:
+        while time.monotonic() < deadline:
+            hwnd = _explorer_window_for_folder(folder) or _find_explorer_by_title(folder)
+            if hwnd:
+                break
+            time.sleep(0.1)
+    except Exception:
+        hwnd = None
+    if hwnd:
+        _topmost_explorer_window(hwnd)
+
+
+async def _open_folder(folder: Path) -> None:
+    if sys.platform == "win32":
+        await asyncio.to_thread(_open_folder_in_explorer, folder)
+        return
+    await process_platform.platform_process.open_protocol(str(folder))
+
+
 async def _reveal(path: Path) -> None:
     if sys.platform == "win32":
         await asyncio.to_thread(_select_in_explorer, path)
@@ -376,7 +402,9 @@ class RecorderController:
 
     def options(self) -> RecorderOptions:
         group = self._group()
-        buffer_seconds = int(getattr(group, "BufferSeconds", 30) or 30)
+        buffer_seconds = normalize_buffer_seconds(
+            getattr(group, "BufferSeconds", 30)
+        )
         segment_seconds = int(getattr(group, "SegmentSeconds", 8) or 8)
         capture_mode = normalize_capture_mode(getattr(group, "CaptureMode", ""))
         return RecorderOptions(
@@ -391,6 +419,7 @@ class RecorderController:
                 else ()
             ),
             show_cursor=bool(getattr(group, "ShowCursor", True)),
+            record_system_audio=bool(getattr(group, "RecordSystemAudio", False)),
             hardware_encoding=bool(getattr(group, "HardwareEncoding", True)),
         )
 
@@ -821,9 +850,14 @@ class RecorderController:
             ),
             "resolution": str(getattr(group, "Resolution", "original") or "original"),
             "fps": int(getattr(group, "Fps", 30) or 30),
-            "bufferSeconds": int(getattr(group, "BufferSeconds", 30) or 30),
+            "bufferSeconds": normalize_buffer_seconds(
+                getattr(group, "BufferSeconds", 30)
+            ),
             "segmentSeconds": int(getattr(group, "SegmentSeconds", 8) or 8),
             "showCursor": bool(getattr(group, "ShowCursor", True)),
+            "recordSystemAudio": bool(
+                getattr(group, "RecordSystemAudio", False)
+            ),
             "hardwareEncoding": bool(getattr(group, "HardwareEncoding", True)),
             "attachToNotification": self.attach_to_notification(),
             "saveDir": self.configured_save_dir(),
@@ -861,6 +895,7 @@ class RecorderController:
                 resolution=options.resolution,
                 capture_mode=options.capture_mode,
                 show_cursor=options.show_cursor,
+                record_system_audio=options.record_system_audio,
                 hardware_encoding=options.hardware_encoding,
             )
         except Exception as exc:
@@ -999,7 +1034,18 @@ class RecorderController:
     async def open_location(self) -> None:
         path = self._last_path
         if path is None:
-            raise RecorderError("请先录制或保存一次回放")
+            try:
+                directory = self.replays_dir()
+                directory.mkdir(parents=True, exist_ok=True)
+            except RecorderError:
+                raise
+            except OSError as exc:
+                raise RecorderError("无法创建录屏保存目录") from exc
+            try:
+                await _open_folder(directory)
+            except Exception as exc:
+                raise RecorderError("无法打开文件位置") from exc
+            return
         try:
             resolved = path.resolve(strict=True)
         except OSError as exc:
