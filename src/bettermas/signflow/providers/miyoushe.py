@@ -47,7 +47,7 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import SmsCaptchaRequired
+from ._common import SmsCaptchaRequired, resolve_proxy
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.miyoushe")
@@ -655,18 +655,8 @@ class MiyousheProvider:
 
     # ── HTTP 客户端 ──
 
-    def _resolve_proxy(self) -> str | None:
-        if self._proxy is not None:
-            return self._proxy or None
-        try:
-            from auto_mas_core import Config  # type: ignore[import-not-found]
-
-            value = getattr(Config, "proxy", None)
-            if not value:
-                return None
-            return str(value).strip() or None
-        except Exception:  # noqa: BLE001 - 非宿主环境无代理配置
-            return None
+    def _resolve_proxy(self) -> str | httpx.Proxy | None:
+        return resolve_proxy(self._proxy)
 
     @asynccontextmanager
     async def _client(self):

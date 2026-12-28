@@ -217,11 +217,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
         recorder: {
           enabled: false,
+          captureMode: 'fullscreen',
           resolution: 'original',
           fps: 30,
           bufferSeconds: 30,
           segmentSeconds: 8,
           showCursor: true,
+          recordSystemAudio: false,
           hardwareEncoding: true,
           attachToNotification: false,
           saveDir: '',
@@ -247,11 +249,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         saveDirError: '',
         cleanupDays: 7,
       })
+      const RECORDER_CAPTURE_MODES = ['fullscreen', 'window']
       const RECORDER_RESOLUTIONS = ['original', '1440p', '1080p', '720p', '480p']
-      const RECORDER_FPS_OPTIONS = [15, 24, 30, 60]
-      const RECORDER_BUFFER_OPTIONS = [15, 30, 45, 60]
+      const RECORDER_FPS_OPTIONS = [30, 60, 90, 120]
+      const RECORDER_BUFFER_OPTIONS = [30, 60, 90, 120, 150, 180, 210, 240]
       const RECORDER_SEGMENT_OPTIONS = [4, 6, 8, 10, 15]
       const RECORDER_CLEAN_MODES = ['off', 'time', 'size']
+      const normalizeBufferSeconds = value => {
+        const numeric = Math.round(Number(value) || 30)
+        const clamped = Math.max(30, Math.min(240, numeric))
+        return Math.max(30, Math.min(240, Math.round((clamped + 15) / 30) * 30))
+      }
+      const normalizeFps = value => {
+        const numeric = Math.round(Number(value) || 30)
+        return RECORDER_FPS_OPTIONS.includes(numeric) ? numeric : 30
+      }
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
       // 乐观开关：按卡片记录正在提交的开关字段；失败时回滚到点击前上下文并给出行内提示。
       const behaviorToggleUi = reactive({
@@ -947,11 +959,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function recorderSnapshot() {
         return JSON.stringify({
           enabled: Boolean(behavior.recorder.enabled),
+          captureMode: RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
+            ? behavior.recorder.captureMode
+            : 'fullscreen',
           resolution: String(behavior.recorder.resolution || 'original'),
-          fps: Number(behavior.recorder.fps) || 30,
-          bufferSeconds: Number(behavior.recorder.bufferSeconds) || 30,
+          fps: normalizeFps(behavior.recorder.fps),
+          bufferSeconds: normalizeBufferSeconds(behavior.recorder.bufferSeconds),
           segmentSeconds: Number(behavior.recorder.segmentSeconds) || 8,
           showCursor: Boolean(behavior.recorder.showCursor),
+          recordSystemAudio: Boolean(behavior.recorder.recordSystemAudio),
           hardwareEncoding: Boolean(behavior.recorder.hardwareEncoding),
           attachToNotification: Boolean(behavior.recorder.attachToNotification),
           saveDir: String(behavior.recorder.saveDir || '').trim(),
@@ -2509,21 +2525,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
         const recorderValues = values.Recorder || {}
         behavior.recorder.enabled = Boolean(recorderValues.Enabled)
+        behavior.recorder.captureMode = RECORDER_CAPTURE_MODES.includes(recorderValues.CaptureMode)
+          ? recorderValues.CaptureMode
+          : 'fullscreen'
         behavior.recorder.resolution = RECORDER_RESOLUTIONS.includes(recorderValues.Resolution)
           ? recorderValues.Resolution
           : 'original'
-        behavior.recorder.fps = RECORDER_FPS_OPTIONS.includes(Number(recorderValues.Fps))
-          ? Number(recorderValues.Fps)
-          : 30
-        const savedBuffer = Number(recorderValues.BufferSeconds)
-        behavior.recorder.bufferSeconds = Number.isFinite(savedBuffer) && savedBuffer >= 5 && savedBuffer <= 60
-          ? Math.round(savedBuffer)
-          : 30
+        behavior.recorder.fps = normalizeFps(recorderValues.Fps)
+        behavior.recorder.bufferSeconds = normalizeBufferSeconds(recorderValues.BufferSeconds)
         const savedSegment = Number(recorderValues.SegmentSeconds)
         behavior.recorder.segmentSeconds = Number.isFinite(savedSegment) && savedSegment >= 3 && savedSegment <= 30
           ? Math.round(savedSegment)
           : 8
         behavior.recorder.showCursor = recorderValues.ShowCursor !== false
+        behavior.recorder.recordSystemAudio = recorderValues.RecordSystemAudio === true
         behavior.recorder.hardwareEncoding = recorderValues.HardwareEncoding !== false
         behavior.recorder.attachToNotification = recorderValues.AttachToNotification === true
         behavior.recorder.saveDir = String(recorderValues.SaveDir || '').trim()
@@ -2611,7 +2626,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const key = recorderRuntime.messageKey || 'idle'
         return t(`settings.recorder.msg.${key}`, {
           detail: recorderRuntime.messageDetail || '',
-          seconds: behavior.recorder.bufferSeconds,
+          seconds: normalizeBufferSeconds(behavior.recorder.bufferSeconds),
         })
       }
 
@@ -2882,12 +2897,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const saved = await panel.saveConfig(
             [
               { group: 'Recorder', field: 'Enabled', value: behavior.recorder.enabled },
+              {
+                group: 'Recorder',
+                field: 'CaptureMode',
+                value: RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
+                  ? behavior.recorder.captureMode
+                  : 'fullscreen',
+              },
               { group: 'Recorder', field: 'Resolution', value: behavior.recorder.resolution },
-              { group: 'Recorder', field: 'Fps', value: Number(behavior.recorder.fps) || 30 },
+              { group: 'Recorder', field: 'Fps', value: normalizeFps(behavior.recorder.fps) },
               {
                 group: 'Recorder',
                 field: 'BufferSeconds',
-                value: Number(behavior.recorder.bufferSeconds) || 30,
+                value: normalizeBufferSeconds(behavior.recorder.bufferSeconds),
               },
               {
                 group: 'Recorder',
@@ -2895,6 +2917,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 value: Number(behavior.recorder.segmentSeconds) || 8,
               },
               { group: 'Recorder', field: 'ShowCursor', value: behavior.recorder.showCursor },
+              {
+                group: 'Recorder',
+                field: 'RecordSystemAudio',
+                value: behavior.recorder.recordSystemAudio,
+              },
               {
                 group: 'Recorder',
                 field: 'HardwareEncoding',
@@ -3444,6 +3471,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return {
             enabled: behavior.recorder.enabled,
             showCursor: behavior.recorder.showCursor,
+            recordSystemAudio: behavior.recorder.recordSystemAudio,
             hardwareEncoding: behavior.recorder.hardwareEncoding,
             attachToNotification: behavior.recorder.attachToNotification,
           }
@@ -3487,6 +3515,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (key === 'recorder') {
           behavior.recorder.enabled = snapshot.enabled
           behavior.recorder.showCursor = snapshot.showCursor
+          if (snapshot.recordSystemAudio !== undefined) {
+            behavior.recorder.recordSystemAudio = snapshot.recordSystemAudio
+          }
           behavior.recorder.hardwareEncoding = snapshot.hardwareEncoding
           if (snapshot.attachToNotification !== undefined) {
             behavior.recorder.attachToNotification = snapshot.attachToNotification
@@ -6052,11 +6083,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
         const profileLabel = t('settings.recorder.profileTag', {
           resolution: resolutionLabel,
-          fps: behavior.recorder.fps,
+          fps: normalizeFps(behavior.recorder.fps),
         })
         const messageText = recorderMessageText()
         const lastPath = String(recorderRuntime.lastPath || '')
         const fileName = lastPath.split(/[\\/]/).filter(Boolean).pop() || lastPath
+        const bufferSeconds = normalizeBufferSeconds(behavior.recorder.bufferSeconds)
         const busy = behaviorSaving.recorder || behaviorSwitchBusy('recorder')
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
@@ -6088,7 +6120,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     'span',
                     {},
                     t('settings.recorder.bufferTag', {
-                      seconds: behavior.recorder.bufferSeconds,
+                      seconds: bufferSeconds,
                     })
                   ),
                 ],
@@ -6109,6 +6141,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             {
               pending: behaviorSwitchPending('recorder', 'showCursor'),
               error: behaviorSwitchError('recorder', 'showCursor'),
+            }
+          ),
+          switchRow(
+            'settings.recorder.systemAudio.title',
+            'settings.recorder.systemAudio.help',
+            behavior.recorder.recordSystemAudio,
+            optimisticBehaviorHandler('recorder', 'recordSystemAudio', value => {
+              behavior.recorder.recordSystemAudio = value
+            }),
+            behaviorSwitchBusy('recorder'),
+            {
+              pending: behaviorSwitchPending('recorder', 'recordSystemAudio'),
+              error: behaviorSwitchError('recorder', 'recordSystemAudio'),
             }
           ),
           switchRow(
@@ -6169,6 +6214,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const cleanMode = RECORDER_CLEAN_MODES.includes(behavior.recorder.autoCleanMode)
           ? behavior.recorder.autoCleanMode
           : 'off'
+        const captureMode = RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
+          ? behavior.recorder.captureMode
+          : 'fullscreen'
         const configuredCleanDays = recorderCleanDays()
         const cleanDays = Math.max(
           1,
@@ -6251,13 +6299,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               'settings.recorder.fps.title',
               'settings.recorder.fps.help',
               selectControl(
-                behavior.recorder.fps,
+                normalizeFps(behavior.recorder.fps),
                 RECORDER_FPS_OPTIONS.map(fps => ({
                   value: fps,
                   label: t('settings.recorder.fpsValue', { fps }),
                 })),
                 value => {
-                  behavior.recorder.fps = Number(value) || 30
+                  behavior.recorder.fps = normalizeFps(value)
                 }
               )
             ),
@@ -6265,14 +6313,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               'settings.recorder.buffer.title',
               'settings.recorder.buffer.help',
               selectControl(
-                behavior.recorder.bufferSeconds,
+                bufferSeconds,
                 numberOptions(
                   RECORDER_BUFFER_OPTIONS,
-                  behavior.recorder.bufferSeconds,
+                  bufferSeconds,
                   'settings.recorder.secondsValue'
                 ),
                 value => {
-                  const seconds = Number(value) || 30
+                  const seconds = normalizeBufferSeconds(value)
                   behavior.recorder.bufferSeconds = seconds
                   if (Number(behavior.recorder.segmentSeconds) > seconds) {
                     behavior.recorder.segmentSeconds = seconds
@@ -6289,7 +6337,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   RECORDER_SEGMENT_OPTIONS,
                   behavior.recorder.segmentSeconds,
                   'settings.recorder.secondsValue'
-                ).filter(option => option.value <= (Number(behavior.recorder.bufferSeconds) || 30)),
+                ).filter(option => option.value <= bufferSeconds),
                 value => {
                   behavior.recorder.segmentSeconds = Number(value) || 8
                 }
@@ -6312,6 +6360,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               )
             ),
             cleanConditionField,
+            fieldNode(
+              'settings.recorder.captureMode.title',
+              'settings.recorder.captureMode.help',
+              selectControl(
+                captureMode,
+                RECORDER_CAPTURE_MODES.map(value => ({
+                  value,
+                  label: t(`settings.recorder.captureMode.${value}`),
+                })),
+                value => {
+                  behavior.recorder.captureMode = RECORDER_CAPTURE_MODES.includes(value)
+                    ? String(value)
+                    : 'fullscreen'
+                }
+              )
+            ),
             fieldNode(
               'settings.recorder.saveDir.title',
               'settings.recorder.saveDir.help',
@@ -6392,7 +6456,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               antd.Button,
               {
                 icon: h(icons.FolderOpenOutlined),
-                disabled: !lastPath || busy || recorderRuntime.testing || recorderRuntime.savingReplay,
+                disabled: busy || recorderRuntime.testing || recorderRuntime.savingReplay,
                 onClick: () => {
                   void openRecorderLocation()
                 },

@@ -26,11 +26,16 @@ from auto_mas_core.host.utils import (
 from .log_summary import DEFAULT_DAYS as LOG_DEFAULT_DAYS
 from .log_summary import MAX_DAYS as LOG_MAX_DAYS
 from .recorder import (
+    CAPTURE_MODE_FULLSCREEN,
+    CAPTURE_MODE_WINDOW,
     DaemonRecorder,
     RecorderError,
     RecorderOptions,
     ReplayResult,
     ensure_executable,
+    normalize_buffer_seconds,
+    normalize_capture_mode,
+    normalize_fps,
     prune_recordings,
     record_once,
 )
@@ -301,6 +306,31 @@ def _select_in_explorer(path: Path) -> None:
         _topmost_explorer_window(hwnd)
 
 
+def _open_folder_in_explorer(folder: Path) -> None:
+    import os
+
+    os.startfile(str(folder))  # type: ignore[attr-defined]
+    deadline = time.monotonic() + 2.0
+    hwnd: int | None = None
+    try:
+        while time.monotonic() < deadline:
+            hwnd = _explorer_window_for_folder(folder) or _find_explorer_by_title(folder)
+            if hwnd:
+                break
+            time.sleep(0.1)
+    except Exception:
+        hwnd = None
+    if hwnd:
+        _topmost_explorer_window(hwnd)
+
+
+async def _open_folder(folder: Path) -> None:
+    if sys.platform == "win32":
+        await asyncio.to_thread(_open_folder_in_explorer, folder)
+        return
+    await process_platform.platform_process.open_protocol(str(folder))
+
+
 async def _reveal(path: Path) -> None:
     if sys.platform == "win32":
         await asyncio.to_thread(_select_in_explorer, path)
@@ -357,6 +387,8 @@ class RecorderController:
         self._idle_since: float | None = None
         self._next_trigger_scan = 0.0
         self._cached_processes: list[RunningSupportedProcess] = []
+        self._window_processes_cache: tuple[str, ...] = ()
+        self._next_window_processes_scan = 0.0
         self._remote_active = False
         self._notify_tasks: set[asyncio.Task[Any]] = set()
 
@@ -371,16 +403,37 @@ class RecorderController:
 
     def options(self) -> RecorderOptions:
         group = self._group()
-        buffer_seconds = int(getattr(group, "BufferSeconds", 30) or 30)
+        buffer_seconds = normalize_buffer_seconds(
+            getattr(group, "BufferSeconds", 30)
+        )
         segment_seconds = int(getattr(group, "SegmentSeconds", 8) or 8)
+        capture_mode = normalize_capture_mode(getattr(group, "CaptureMode", ""))
         return RecorderOptions(
             buffer_seconds=buffer_seconds,
             segment_seconds=max(2, min(segment_seconds, buffer_seconds)),
-            fps=int(getattr(group, "Fps", 30) or 30),
+            fps=normalize_fps(getattr(group, "Fps", 30)),
             resolution=str(getattr(group, "Resolution", "original") or "original"),
+            capture_mode=capture_mode,
+            window_processes=(
+                self._window_process_names()
+                if capture_mode == CAPTURE_MODE_WINDOW
+                else ()
+            ),
             show_cursor=bool(getattr(group, "ShowCursor", True)),
+            record_system_audio=bool(getattr(group, "RecordSystemAudio", False)),
             hardware_encoding=bool(getattr(group, "HardwareEncoding", True)),
         )
+
+    def _window_process_names(self) -> tuple[str, ...]:
+        """窗口模式下的目标进程名列表；定期刷新避免每个巡检周期重复扫描配置。"""
+        now = time.monotonic()
+        if now >= self._next_window_processes_scan:
+            try:
+                self._window_processes_cache = tuple(sorted(supported_process_names()))
+            except Exception:
+                self._window_processes_cache = ()
+            self._next_window_processes_scan = now + 5.0
+        return self._window_processes_cache
 
     def configured_save_dir(self) -> str:
         group = self._group()
@@ -402,11 +455,17 @@ class RecorderController:
         return bool(getattr(self._group(), "AttachToNotification", False))
 
     def _owns_replay_service(self) -> bool:
-        """旧版 light_recorder 或其他插件占用 obs.save_replay 时由对方接管。"""
+        """官方 OBS 回放 / 旧版 light_recorder 或其他插件占用 obs.save_replay 时由对方接管。"""
         plugin = self._plugin
         if hasattr(plugin, "_owns_replay_service"):
             return bool(getattr(plugin, "_owns_replay_service"))
         return True
+
+    def _standby_message_key(self) -> str:
+        """录制器让出回放服务时的待命提示：官方 OBS 插件与旧版插件区分显示。"""
+        plugin = self._plugin
+        key = str(getattr(plugin, "_replay_service_standby_key", "") or "")
+        return key or "legacyRecorder"
 
     def configured_clean_days(self) -> int:
         """自动清理单独设置的保留天数；0 表示跟随日志汇总天数。"""
@@ -626,7 +685,7 @@ class RecorderController:
             self._idle_since = None
             self._remote_active = False
             self._set_state("standby")
-            self._message_key = "legacyRecorder"
+            self._message_key = self._standby_message_key()
             self._message_detail = ""
             return
         try:
@@ -664,6 +723,13 @@ class RecorderController:
                 if self._runtime is None:
                     self._idle_since = None
                     self._set_state("standby")
+                    if self._message_key in {
+                        "officialObsReplay",
+                        "legacyRecorder",
+                    }:
+                        # 官方 OBS 停用后重新拿回回放服务时，清除之前让位提示。
+                        self._message_key = "standby"
+                        self._message_detail = ""
                     return
                 if self._idle_since is None:
                     self._idle_since = loop.time()
@@ -787,11 +853,19 @@ class RecorderController:
             "lastPath": str(self._last_path) if local_ui and self._last_path else "",
             "testing": self._testing,
             "savingReplay": self._saving_replay,
+            "captureMode": normalize_capture_mode(
+                getattr(group, "CaptureMode", CAPTURE_MODE_FULLSCREEN)
+            ),
             "resolution": str(getattr(group, "Resolution", "original") or "original"),
-            "fps": int(getattr(group, "Fps", 30) or 30),
-            "bufferSeconds": int(getattr(group, "BufferSeconds", 30) or 30),
+            "fps": normalize_fps(getattr(group, "Fps", 30)),
+            "bufferSeconds": normalize_buffer_seconds(
+                getattr(group, "BufferSeconds", 30)
+            ),
             "segmentSeconds": int(getattr(group, "SegmentSeconds", 8) or 8),
             "showCursor": bool(getattr(group, "ShowCursor", True)),
+            "recordSystemAudio": bool(
+                getattr(group, "RecordSystemAudio", False)
+            ),
             "hardwareEncoding": bool(getattr(group, "HardwareEncoding", True)),
             "attachToNotification": self.attach_to_notification(),
             "saveDir": self.configured_save_dir(),
@@ -827,7 +901,10 @@ class RecorderController:
                 seconds=seconds,
                 fps=options.fps,
                 resolution=options.resolution,
+                capture_mode=options.capture_mode,
+                window_processes=options.window_processes,
                 show_cursor=options.show_cursor,
+                record_system_audio=options.record_system_audio,
                 hardware_encoding=options.hardware_encoding,
             )
         except Exception as exc:
@@ -850,7 +927,7 @@ class RecorderController:
     async def save_replay(self, *, notify: bool = True) -> ReplayResult | None:
         if sys.platform != "win32":
             return None
-        if not self.enabled():
+        if not self.enabled() or not self._owns_replay_service():
             return None
         lock = self._ensure_lock()
         async with lock:
@@ -963,28 +1040,43 @@ class RecorderController:
         except Exception:
             logger.warning("bettermas: 随通知附送失败回放信息失败", exc_info=True)
 
+    async def _open_save_directory(self) -> None:
+        try:
+            directory = self.replays_dir()
+            directory.mkdir(parents=True, exist_ok=True)
+        except RecorderError:
+            raise
+        except OSError as exc:
+            raise RecorderError("无法创建录屏保存目录") from exc
+        try:
+            await _open_folder(directory)
+        except Exception as exc:
+            raise RecorderError("无法打开文件位置") from exc
+
     async def open_location(self) -> None:
         path = self._last_path
         if path is None:
-            raise RecorderError("请先录制或保存一次回放")
+            await self._open_save_directory()
+            return
+        stale = False
+        resolved: Path | None = None
         try:
             resolved = path.resolve(strict=True)
-        except OSError as exc:
-            self._last_path = None
-            self._last_failed = True
-            self._message_key = "moved"
-            self._message_detail = ""
-            raise RecorderError("录制文件已被移动或删除") from exc
-        if (
+        except OSError:
+            stale = True
+        if stale or resolved is None or (
             not resolved.is_file()
             or resolved.suffix.lower() not in {".mp4", ".mkv", ".mov", ".ts"}
             or resolved != path.resolve()
         ):
+            # 最近录制文件已被移动/删除：清理失效路径并直接打开保存目录，
+            # 避免首次点击报错、第二次点击才打开目录的割裂体验。
             self._last_path = None
-            self._last_failed = True
-            self._message_key = "moved"
-            self._message_detail = ""
-            raise RecorderError("录制文件已被移动或删除")
+            if self._message_key == "moved":
+                self._message_key = "idle"
+                self._message_detail = ""
+            await self._open_save_directory()
+            return
         try:
             await _reveal(resolved)
         except Exception as exc:

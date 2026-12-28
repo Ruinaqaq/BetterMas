@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -18,14 +19,84 @@ class Headless {
 
  static void Usage(){
   Console.Error.WriteLine("usage:");
-  Console.Error.WriteLine("  LightRecorderCli --output <file.mp4> [--seconds 5] [--fps 30] [--max-height 0] [--stop-file <path>] [--cursor 0|1] [--hw 0|1]");
-  Console.Error.WriteLine("  LightRecorderCli --daemon --dir <bufferDir> [--seconds 30] [--segment-seconds 8] [--fps 30] [--max-height 0] [--cursor 0|1] [--hw 0|1]");
+  Console.Error.WriteLine("  LightRecorderCli --output <file.mp4> [--seconds 5] [--fps 30] [--max-height 0] [--stop-file <path>] [--cursor 0|1] [--system-audio 0|1] [--hw 0|1] [--capture-mode fullscreen|window] [--window-processes a.exe,b.exe]");
+  Console.Error.WriteLine("  LightRecorderCli --daemon --dir <bufferDir> [--seconds 30] [--segment-seconds 8] [--fps 30] [--max-height 0] [--cursor 0|1] [--system-audio 0|1] [--hw 0|1] [--capture-mode fullscreen|window] [--window-processes a.exe,b.exe]");
+  Console.Error.WriteLine("  LightRecorderCli --merge <output.mp4> <segment1.mp4> [segment2.mp4 ...]");
  }
 
- static void TargetArea(int maxHeight,out Rectangle area,out int width,out int height){
+ static class WindowCapture {
+  [StructLayout(LayoutKind.Sequential)]struct RECT{public int Left,Top,Right,Bottom;}
+  [StructLayout(LayoutKind.Sequential)]struct POINT{public int X,Y;}
+  delegate bool EnumWindowsProc(P hwnd,P lparam);
+  [DllImport("user32")]static extern bool EnumWindows(EnumWindowsProc callback,P lparam);
+  [DllImport("user32")]static extern bool IsWindowVisible(P hwnd);
+  [DllImport("user32")]static extern bool IsIconic(P hwnd);
+  [DllImport("user32")]static extern P GetForegroundWindow();
+  [DllImport("user32")]static extern P GetShellWindow();
+  [DllImport("user32")]static extern uint GetWindowThreadProcessId(P hwnd,out uint pid);
+  [DllImport("user32")]static extern bool GetClientRect(P hwnd,out RECT rect);
+  [DllImport("user32")]static extern bool ClientToScreen(P hwnd,ref POINT pt);
+
+  public static string NormalizeProcess(string name){
+   name=(name??"").Trim().Trim('"').ToLowerInvariant();
+   if(name.EndsWith(".exe"))name=name.Substring(0,name.Length-4);
+   return name;
+  }
+
+  static string ProcessName(P hwnd,out uint pid){
+   pid=0;
+   try{
+    GetWindowThreadProcessId(hwnd,out pid);
+    if(pid==0)return "";
+    using(Process process=Process.GetProcessById((int)pid)){
+     return NormalizeProcess(process.ProcessName);
+    }
+   }catch{return "";}
+  }
+
+  static bool ClientArea(P hwnd,out Rectangle rect){
+   rect=Rectangle.Empty;
+   if(hwnd==P.Zero||!IsWindowVisible(hwnd)||IsIconic(hwnd))return false;
+   P shell=GetShellWindow();
+   if(shell!=P.Zero&&hwnd==shell)return false;
+   RECT client;
+   if(!GetClientRect(hwnd,out client))return false;
+   int width=client.Right-client.Left,height=client.Bottom-client.Top;
+   if(width<160||height<120)return false;
+   POINT origin;origin.X=0;origin.Y=0;
+   if(!ClientToScreen(hwnd,ref origin))return false;
+   rect=new Rectangle(origin.X,origin.Y,width,height);
+   return true;
+  }
+
+  public static Rectangle FindTarget(HashSet<string> processNames){
+   if(processNames==null||processNames.Count==0)return Rectangle.Empty;
+   P foreground=GetForegroundWindow();
+   Rectangle best=Rectangle.Empty;
+   long bestArea=0;
+   EnumWindows(delegate(P hwnd,P lparam){
+    Rectangle rect;
+    if(!ClientArea(hwnd,out rect))return true;
+    uint pid;
+    string proc=ProcessName(hwnd,out pid);
+    if(proc.Length==0||!processNames.Contains(proc))return true;
+    if(hwnd==foreground){best=rect;bestArea=long.MaxValue;return false;}
+    long area=(long)rect.Width*rect.Height;
+    if(area>bestArea){best=rect;bestArea=area;}
+    return true;
+   },P.Zero);
+   return best;
+  }
+ }
+
+ static void TargetArea(int maxHeight,string captureMode,HashSet<string> windowProcesses,out Rectangle area,out int width,out int height){
   area=Screen.PrimaryScreen.Bounds;
+  if(captureMode=="window"){
+   Rectangle window=WindowCapture.FindTarget(windowProcesses);
+   if(!window.IsEmpty)area=window;
+  }
   area.Width&=~1;area.Height&=~1;
-  if(area.Width<64||area.Height<64)throw new Exception("screen area is too small");
+  if(area.Width<64||area.Height<64)throw new Exception("screen or window area is too small");
   width=area.Width;height=area.Height;
   if(maxHeight>0&&maxHeight<height){
    height=maxHeight&~1;
@@ -57,7 +128,7 @@ class Headless {
   File.Move(tmp,path);
  }
 
- static int OneShot(string output,double seconds,int fps,int maxHeight,bool cursor,bool hw,string stopFile){
+ static int OneShot(string output,double seconds,int fps,int maxHeight,bool cursor,bool systemAudio,bool hw,string stopFile,string captureMode,HashSet<string> windowProcesses){
   if(string.IsNullOrWhiteSpace(output)){Usage();return 2;}
   if(fps<5||fps>120){throw new ArgumentException("fps must be between 5 and 120");}
   if(maxHeight<0||(maxHeight!=0&&(maxHeight<240||maxHeight>4320))){throw new ArgumentException("max-height must be 0 or between 240 and 4320");}
@@ -66,8 +137,8 @@ class Headless {
   string dir=Path.GetDirectoryName(full);
   if(!string.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
   if(File.Exists(full))File.Delete(full);
-  Rectangle area;int width,height;TargetArea(maxHeight,out area,out width,out height);
-  Session session=new Session{fps=fps,width=width,height=height,area=area,path=full,mic=false,system=false,cursor=cursor,hw=hw};
+  Rectangle area;int width,height;TargetArea(maxHeight,captureMode,windowProcesses,out area,out width,out height);
+  Session session=new Session{fps=fps,width=width,height=height,area=area,path=full,mic=false,system=systemAudio,cursor=cursor,hw=hw};
   Exception err=null;
   Stopwatch wall=Stopwatch.StartNew();
   Stopwatch active=new Stopwatch();
@@ -99,7 +170,7 @@ class Headless {
   return 0;
  }
 
- static int Daemon(string dir,double bufferSeconds,double segmentSeconds,int fps,int maxHeight,bool cursor,bool hw){
+ static int Daemon(string dir,double bufferSeconds,double segmentSeconds,int fps,int maxHeight,bool cursor,bool systemAudio,bool hw,string captureMode,HashSet<string> windowProcesses){
   if(string.IsNullOrWhiteSpace(dir)){Usage();return 2;}
   if(fps<5||fps>120){throw new ArgumentException("fps must be between 5 and 120");}
   if(maxHeight<0||(maxHeight!=0&&(maxHeight<240||maxHeight>4320))){throw new ArgumentException("max-height must be 0 or between 240 and 4320");}
@@ -117,15 +188,15 @@ class Headless {
   foreach(string f in new string[]{readyFile,saveRequest,saveReady,saveDone,saveAck,stopRequest,errorFile}){
    try{if(File.Exists(f))File.Delete(f);}catch{}
   }
-  Rectangle area;int width,height;TargetArea(maxHeight,out area,out width,out height);
   int seq=0;
   bool stop=false;
   while(!stop){
    if(File.Exists(stopRequest)){stop=true;break;}
+   Rectangle area;int width,height;TargetArea(maxHeight,captureMode,windowProcesses,out area,out width,out height);
    seq++;
    long startMs=UnixMs();
    string path=Path.Combine(bufferDir,"seg_"+seq.ToString("D6")+"_"+startMs.ToString()+".mp4");
-   Session session=new Session{fps=fps,width=width,height=height,area=area,path=path,mic=false,system=false,cursor=cursor,hw=hw};
+   Session session=new Session{fps=fps,width=width,height=height,area=area,path=path,mic=false,system=systemAudio,cursor=cursor,hw=hw};
    Exception err=null;
    Stopwatch wall=Stopwatch.StartNew();
    Stopwatch active=new Stopwatch();
@@ -203,12 +274,22 @@ class Headless {
 
  [STAThread]public static int Main(string[] args){
   try{if(!SetProcessDpiAwarenessContext(new P(-4)))SetProcessDPIAware();}catch{try{SetProcessDPIAware();}catch{}}
+  if(args.Length>=3&&args[0]=="--merge"){
+   try{
+    string[] mergeSegments=new string[args.Length-2];
+    Array.Copy(args,2,mergeSegments,0,mergeSegments.Length);
+    return MfMerge.Run(args[1],mergeSegments);
+   }catch(Exception e){
+    Console.Error.WriteLine(e.Message);
+    return 1;
+   }
+  }
   try{
    bool daemon=false;
-   string output=null,stopFile=null,dir=null;
+   string output=null,stopFile=null,dir=null,captureMode="fullscreen",windowProcessesRaw="";
    double seconds=5,segmentSeconds=8;
    int fps=30,maxHeight=0;
-   bool cursor=true,hw=true;
+   bool cursor=true,systemAudio=false,hw=true;
    for(int i=0;i<args.Length;i++){
     string value;
     if(args[i]=="--version"){Console.WriteLine("LightRecorderCli 1.0.2 (headless wrapper)");return 0;}
@@ -222,11 +303,20 @@ class Headless {
     if(Flag(args,ref i,"--fps",out value)){fps=int.Parse(value,System.Globalization.CultureInfo.InvariantCulture);continue;}
     if(Flag(args,ref i,"--max-height",out value)){maxHeight=int.Parse(value,System.Globalization.CultureInfo.InvariantCulture);continue;}
     if(Flag(args,ref i,"--cursor",out value)){cursor=value!="0";continue;}
+    if(Flag(args,ref i,"--system-audio",out value)){systemAudio=value!="0";continue;}
     if(Flag(args,ref i,"--hw",out value)){hw=value!="0";continue;}
+    if(Flag(args,ref i,"--capture-mode",out value)){captureMode=value.Trim().ToLowerInvariant();continue;}
+    if(Flag(args,ref i,"--window-processes",out value)){windowProcessesRaw=value;continue;}
     throw new ArgumentException("unknown argument: "+args[i]);
    }
-   if(daemon)return Daemon(dir,seconds,segmentSeconds,fps,maxHeight,cursor,hw);
-   return OneShot(output,seconds,fps,maxHeight,cursor,hw,stopFile);
+   if(captureMode!="fullscreen"&&captureMode!="window")throw new ArgumentException("capture-mode must be fullscreen or window");
+   HashSet<string> windowProcesses=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(string raw in windowProcessesRaw.Split(new char[]{',',';'},StringSplitOptions.RemoveEmptyEntries)){
+    string name=WindowCapture.NormalizeProcess(raw);
+    if(name.Length>0)windowProcesses.Add(name);
+   }
+   if(daemon)return Daemon(dir,seconds,segmentSeconds,fps,maxHeight,cursor,systemAudio,hw,captureMode,windowProcesses);
+   return OneShot(output,seconds,fps,maxHeight,cursor,systemAudio,hw,stopFile,captureMode,windowProcesses);
   }catch(Exception e){
    Console.Error.WriteLine(e.Message);
    return 1;

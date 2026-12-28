@@ -39,18 +39,39 @@ from pydantic import Field, model_validator
 
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
-from .recorder import RecorderError, ReplayResult
+from .recorder import (
+    RecorderError,
+    ReplayResult,
+    normalize_buffer_seconds,
+    normalize_fps,
+)
 from .recorder_control import RecorderController
 from .runtime import RuntimeController, RuntimeSettings
 from .service_compat import (
+    OFFICIAL_OBS_REPLAY_PLUGIN,
+    OBS_REPLAY_SERVICE,
     initial_provided_services,
+    official_obs_replay_active,
     plugin_name_or_default,
     resolve_provided_services,
+    resolve_service_registry,
+    service_owner,
 )
 from .signflow import SignError, SignFlowBusyError, SignFlowService, SignFlowSettings
 from .signflow.cleanup import assess_cleanup
 
 logger = logging.getLogger("bettermas")
+
+
+def _plugin_registry_collection() -> Any:
+    """返回主进程插件注册表集合；worker 子执行器或旧宿主无注册表时返回 None。"""
+
+    try:
+        from auto_mas_core import Config
+
+        return getattr(Config, "plugin_registry", None)
+    except Exception:
+        return None
 
 
 def _plugin_registry_records() -> tuple[Any, ...]:
@@ -610,19 +631,39 @@ class RecorderFields(ConfigGroup):
         default=False,
         description="启用失败录屏：后台持续录制最近一段画面，任务失败时保存回放",
     )
+    CaptureMode: Literal["fullscreen", "window"] = Field(
+        default="fullscreen",
+        description="录制范围：fullscreen 全屏，window 仅录制游戏/模拟器窗口（未找到时回退全屏）",
+    )
     Resolution: Literal["original", "1440p", "1080p", "720p", "480p"] = Field(
         default="original",
         description="录制分辨率（原始分辨率或按高度等比缩放）",
     )
-    Fps: Literal[15, 24, 30, 60] = Field(
+    Fps: Literal[30, 60, 90, 120] = Field(
         default=30,
-        description="录制帧率",
+        description="录制帧率（30/60/90/120，每 30 一档；旧配置的 15/24 帧自动回退到 30 帧）",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_options(cls, data: Any) -> Any:
+        """旧配置的 15/24 帧与 15/45 秒旧档位迁移到当前可选档位。"""
+        if not isinstance(data, dict):
+            return data
+        migrated = dict(data)
+        if "Fps" in migrated:
+            migrated["Fps"] = normalize_fps(migrated.get("Fps"))
+        if "BufferSeconds" in migrated:
+            migrated["BufferSeconds"] = normalize_buffer_seconds(
+                migrated.get("BufferSeconds")
+            )
+        return migrated
+
     BufferSeconds: int = Field(
         default=30,
-        ge=5,
-        le=60,
-        description="回放缓冲时长（秒）",
+        ge=30,
+        le=240,
+        description="回放缓冲时长（秒，30-240，每 30 秒一档；旧配置的 15/45 秒会自动迁移到 30 秒档）",
     )
     SegmentSeconds: int = Field(
         default=8,
@@ -633,6 +674,10 @@ class RecorderFields(ConfigGroup):
     ShowCursor: bool = Field(
         default=True,
         description="录制鼠标指针",
+    )
+    RecordSystemAudio: bool = Field(
+        default=False,
+        description="录制程序声音：同时录制系统播放的声音（游戏/程序音频）",
     )
     HardwareEncoding: bool = Field(
         default=True,
@@ -721,6 +766,15 @@ class BetterMasPlugin(ToolPlugin):
         self._runtime: RuntimeController | None = None
         self._recorder: RecorderController | None = None
         self._owns_replay_service = True
+        self._replay_service_standby_key = ""
+        self._replay_service_registry: Any = None
+        self._obs_state_signal_cls: Any = None
+        self._obs_state_receiver: Any = None
+        self._registry_collection: Any = None
+        self._registry_receiver: Any = None
+        self._service_changed_signal: Any = None
+        self._service_changed_receiver: Any = None
+        self._refreshing_replay_ownership = False
         self._activity_task: asyncio.Task[None] | None = None
         self._activity_lock = asyncio.Lock()
         self._activity_startup_sync_done = False
@@ -754,9 +808,18 @@ class BetterMasPlugin(ToolPlugin):
         # 宿主 collect_service_plugins() 读的是类属性，同步写回确保它按
         # 当前环境选择官方 SignFlow，而不是继续把 BetterMas 当作服务提供者。
         type(self).provides_services = dict(resolved)
-        # 旧版 light_recorder 仍启用或服务已被其他插件占用时，BetterMas 让出
-        # obs.save_replay；此时控制器不能启动本地录屏，避免双录屏与资源浪费。
-        self._owns_replay_service = "obs.save_replay" in resolved
+        self._replay_service_registry = resolve_service_registry(
+            getattr(self, "services", None)
+        )
+        # 官方 OBS 失败回放插件启用/切换中，或旧版 light_recorder 占用时让出
+        # obs.save_replay；此时控制器不能启动本地录屏，避免服务注册冲突与双录屏。
+        self._owns_replay_service = OBS_REPLAY_SERVICE in resolved
+        if self._owns_replay_service:
+            self._replay_service_standby_key = ""
+        elif official_obs_replay_active(records):
+            self._replay_service_standby_key = "officialObsReplay"
+        else:
+            self._replay_service_standby_key = "legacyRecorder"
         try:
             runtime = self._get_runtime()
             runtime.attach()
@@ -779,9 +842,11 @@ class BetterMasPlugin(ToolPlugin):
         self._start_signflow_loop()
         self._schedule_signflow_trigger("startup")
         self._recorder_controller().start()
+        self._connect_replay_watchers()
 
     async def on_disable(self) -> None:
         """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
+        self._disconnect_replay_watchers()
         tasks = list(self._signflow_bg_tasks)
         self._signflow_bg_tasks.clear()
         for task in tasks:
@@ -805,6 +870,7 @@ class BetterMasPlugin(ToolPlugin):
                 logger.exception("bettermas: 停用任务期护航失败")
 
     async def on_teardown(self) -> None:
+        self._disconnect_replay_watchers()
         if self._recorder is not None:
             try:
                 await self._recorder.stop()
@@ -814,11 +880,232 @@ class BetterMasPlugin(ToolPlugin):
     async def on_fail_cleanup(
         self, during: Any = None, lifecycle_context: Any = None, exc: Any = None
     ) -> None:
+        self._disconnect_replay_watchers()
         if self._recorder is not None:
             try:
                 await self._recorder.stop()
             except Exception:
                 logger.exception("bettermas: 生命周期失败清理录屏异常")
+
+    # ── obs.save_replay 服务归属动态切换 ────────────────────────────────────
+
+    def _disconnect_replay_watchers(self) -> None:
+        """断开官方 OBS 插件状态、插件注册表与服务表监听。"""
+        signal_cls = self._obs_state_signal_cls
+        receiver = self._obs_state_receiver
+        if signal_cls is not None and receiver is not None:
+            try:
+                signal_cls.disconnect(
+                    receiver, phase="runtime", kind="set", field="state"
+                )
+            except Exception:  # noqa: BLE001 - 宿主正在卸载或旧版无信号
+                logger.debug("bettermas: 断开 OBS 插件状态监听失败", exc_info=True)
+        self._obs_state_signal_cls = None
+        self._obs_state_receiver = None
+        collection = self._registry_collection
+        registry_receiver = self._registry_receiver
+        if collection is not None and registry_receiver is not None:
+            for kind in ("add", "remove"):
+                try:
+                    collection.disconnect(
+                        registry_receiver, phase="runtime", kind=kind
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("bettermas: 断开插件注册表监听失败", exc_info=True)
+        self._registry_collection = None
+        self._registry_receiver = None
+        signal = self._service_changed_signal
+        host_receiver = self._service_changed_receiver
+        if signal is not None and host_receiver is not None:
+            try:
+                signal.disconnect(host_receiver)
+            except Exception:  # noqa: BLE001
+                logger.debug("bettermas: 断开服务变更监听失败", exc_info=True)
+        self._service_changed_signal = None
+        self._service_changed_receiver = None
+
+    def _connect_replay_watchers(self) -> None:
+        """监听官方 OBS 插件启停（含后续安装记录）、注册表和服务表变化。"""
+        self._disconnect_replay_watchers()
+        records = _plugin_registry_records()
+        # 在注册表类级别订阅状态字段：既覆盖现有记录，也能自动收到之后安装/重装
+        # 的新 obs_replay 记录，无需在插件新增时重新 attach 监听。
+        record_cls = type(records[0]) if records else None
+        connect = getattr(record_cls, "connect", None) if record_cls else None
+        if callable(connect):
+
+            def obs_record_receiver(
+                sender: Any, event: Any = None, *args: Any, **kwargs: Any
+            ) -> None:
+                info = getattr(sender, "info", None)
+                if (
+                    str(getattr(info, "plugin_name", "") or "")
+                    != OFFICIAL_OBS_REPLAY_PLUGIN
+                ):
+                    return
+                self._on_obs_record_changed(sender, event)
+
+            receiver = obs_record_receiver
+            try:
+                connect(receiver, phase="runtime", kind="set", field="state")
+                self._obs_state_signal_cls = record_cls
+                self._obs_state_receiver = receiver
+            except Exception:  # noqa: BLE001 - 旧宿主或测试桩没有配置信号
+                self._obs_state_signal_cls = None
+                self._obs_state_receiver = None
+                logger.debug("bettermas: 订阅 OBS 插件状态失败", exc_info=True)
+
+        collection = _plugin_registry_collection()
+        collection_connect = getattr(collection, "connect", None)
+        if collection is not None and callable(collection_connect):
+
+            def registry_receiver(
+                sender: Any, event: Any = None, *args: Any, **kwargs: Any
+            ) -> None:
+                self._on_plugin_registry_changed(event)
+
+            registry_receiver_fn = registry_receiver
+            try:
+                collection_connect(registry_receiver_fn, phase="runtime", kind="add")
+                collection_connect(
+                    registry_receiver_fn, phase="runtime", kind="remove"
+                )
+                self._registry_collection = collection
+                self._registry_receiver = registry_receiver_fn
+            except Exception:  # noqa: BLE001 - 旧宿主或测试桩无注册表信号
+                for kind in ("add", "remove"):
+                    try:
+                        collection.disconnect(
+                            registry_receiver_fn, phase="runtime", kind=kind
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._registry_collection = None
+                self._registry_receiver = None
+                logger.debug("bettermas: 订阅插件注册表变化失败", exc_info=True)
+
+        try:
+            from app.plugin.signals import service_changed
+
+            receiver = self._on_host_service_changed
+            self._service_changed_signal = service_changed
+            self._service_changed_receiver = receiver
+            service_changed.connect(receiver, weak=False)
+        except Exception:  # noqa: BLE001 - 旧版宿主没有该信号
+            self._service_changed_signal = None
+            self._service_changed_receiver = None
+            logger.debug("bettermas: 订阅宿主服务变更失败", exc_info=True)
+
+    def _on_plugin_registry_changed(self, event: Any = None) -> None:
+        """插件注册表新增/移除记录后重新计算服务归属。"""
+        kind = str(getattr(event, "kind", "") or "")
+        if kind in {"add", "remove"}:
+            self._refresh_replay_service_ownership()
+
+    def _on_obs_record_changed(
+        self, sender: Any, event: Any = None, *args: Any, **kwargs: Any
+    ) -> None:
+        """官方 OBS 插件状态字段变化时立即调整服务归属。"""
+        field = str(getattr(event, "field", "") or "")
+        if field not in {"state", "enabled"}:
+            return
+        state_override = (
+            getattr(event, "value", None) if field == "state" else None
+        )
+        self._refresh_replay_service_ownership(obs_state_override=state_override)
+
+    def _on_host_service_changed(
+        self,
+        sender: Any,
+        name: Any = None,
+        action: Any = None,
+        owner: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
+        """宿主服务表变化时校正归属（例如官方插件停用或异常释放）。"""
+        if str(name or "") != OBS_REPLAY_SERVICE:
+            return
+        self._refresh_replay_service_ownership()
+
+    def _refresh_replay_service_ownership(
+        self, *, obs_state_override: Any = None
+    ) -> None:
+        """根据官方 OBS 插件当前状态注册或释放 obs.save_replay。"""
+        if self._refreshing_replay_ownership:
+            return
+        self._refreshing_replay_ownership = True
+        try:
+            records = _plugin_registry_records()
+            plugin_name = plugin_name_or_default(self)
+            active = official_obs_replay_active(
+                records, state_override=obs_state_override
+            )
+            declared = initial_provided_services(
+                _DECLARED_SERVICES,
+                records,
+                obs_active_override=active,
+            )
+            services = getattr(self, "services", None)
+            resolved = resolve_provided_services(
+                declared,
+                services,
+                records,
+                plugin_name=plugin_name,
+                obs_active_override=active,
+            )
+            wants_own = OBS_REPLAY_SERVICE in resolved
+            registry = self._replay_service_registry or resolve_service_registry(
+                services
+            )
+            self._replay_service_registry = registry
+            if registry is not None:
+                owner = service_owner(registry, OBS_REPLAY_SERVICE)
+                if wants_own:
+                    try:
+                        current = registry.get(OBS_REPLAY_SERVICE)
+                    except Exception:  # noqa: BLE001
+                        current = None
+                    if current is None:
+                        try:
+                            registry.register(
+                                OBS_REPLAY_SERVICE,
+                                self.save_replay,
+                                owner=plugin_name,
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.warning(
+                                "bettermas: 动态注册 obs.save_replay 失败，暂不启动内置录屏",
+                                exc_info=True,
+                            )
+                            wants_own = False
+                    elif owner != plugin_name:
+                        wants_own = False
+                elif owner == plugin_name:
+                    try:
+                        registry.unregister(
+                            OBS_REPLAY_SERVICE, owner=plugin_name
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "bettermas: 动态释放 obs.save_replay 失败",
+                            exc_info=True,
+                        )
+            if wants_own:
+                resolved[OBS_REPLAY_SERVICE] = "save_replay"
+            else:
+                resolved.pop(OBS_REPLAY_SERVICE, None)
+            self.provides_services = resolved
+            type(self).provides_services = dict(resolved)
+            self._owns_replay_service = wants_own
+            if wants_own:
+                self._replay_service_standby_key = ""
+            elif active:
+                self._replay_service_standby_key = "officialObsReplay"
+            else:
+                self._replay_service_standby_key = "legacyRecorder"
+        finally:
+            self._refreshing_replay_ownership = False
 
     def _recorder_dir(self) -> Path:
         """录屏目录：执行器子进程也尽量复用主数据目录，便于共用编译缓存与默认保存位置。"""
@@ -1146,7 +1433,7 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/recorder/open_location", methods=["POST"])
     async def recorder_open_location(self, request: Any) -> dict[str, Any]:
-        """在资源管理器中定位最近一次录屏文件。"""
+        """在资源管理器中定位最近一次录屏文件；尚无录制时打开保存目录。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权打开录屏位置"}
         controller = self._recorder_controller()
@@ -2588,9 +2875,10 @@ class BetterMasPlugin(ToolPlugin):
         }
 
 
-# 类级声明在导入时按环境裁剪：官方 SignFlow 已存在时，宿主收集 worker
-# 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的兼容声明。
-# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方 SignFlow，
+# 类级声明在导入时按环境裁剪：官方 SignFlow / OBS 失败回放插件已存在时，
+# 宿主收集 worker 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的
+# 兼容声明。
+# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方插件，
 # 需重载 BetterMas 或重启宿主才会重新计算类级声明。
 _DECLARED_SERVICES = dict(BetterMasPlugin.provides_services)
 BetterMasPlugin.provides_services = initial_provided_services(
