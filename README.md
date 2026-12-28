@@ -88,7 +88,7 @@
 
 - Windows 10 / 11
 - Python 3.12（AUTO-MAS 宿主环境）
-- AUTO-MAS 插件 API v6，依赖 `auto-mas-core>=5.10.0b1,<6`
+- AUTO-MAS 插件 API v6（兼容 `5.10.0-beta.4` / `5.10.0-beta.5`），依赖 `auto-mas-core>=5.10.0b1,<6`
 
 ---
 
