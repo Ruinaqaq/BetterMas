@@ -6380,22 +6380,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               messageText
             ),
             lastPath
-              ? h(
-                  antd.Tooltip,
-                  {
-                    title: h(
-                      'div',
-                      { class: 'bettermas-help-tooltip-content' },
-                      lastPath
-                    ),
-                    placement: 'top',
-                    trigger: ['hover', 'focus'],
-                    overlayClassName: 'bettermas-help-tooltip',
-                  },
-                  {
-                    default: () =>
-                      h('span', { class: 'bettermas-recorder-file' }, fileName),
-                  }
+              ? tooltipNode(
+                  lastPath,
+                  h('span', { class: 'bettermas-recorder-file' }, fileName),
+                  { single: true }
                 )
               : null,
           ]),

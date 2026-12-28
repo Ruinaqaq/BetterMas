@@ -652,5 +652,3 @@ def test_daemon_save_replay_token_handshake_survives_consecutive_saves(
 
     assert first.is_file() and second.is_file()
     assert len(tokens) == 2 and tokens[0] != tokens[1]
-
-
