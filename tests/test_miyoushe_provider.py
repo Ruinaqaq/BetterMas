@@ -720,6 +720,16 @@ def test_service_builtin_provider_metadata_and_account_options(sfmys, tmp_path):
     assert cleared["coinBlockedOn"] == ""
 
 
+def _proxy_authorization(client: httpx.AsyncClient) -> bytes | None:
+    """读取代理 transport 的 pool 中实际携带的 Proxy-Authorization 头。"""
+    for transport in client._mounts.values():
+        pool = getattr(transport, "_pool", None)
+        headers = dict(getattr(pool, "_proxy_headers", None) or [])
+        if b"Proxy-Authorization" in headers:
+            return headers[b"Proxy-Authorization"]
+    return None
+
+
 def test_resolve_proxy_passes_through_host_httpx_proxy(sfmys, monkeypatch):
     """宿主 Config.proxy 返回 httpx.Proxy 时应原样透传，而不是 str() 成 Proxy('...')。"""
     proxy = httpx.Proxy("http://user:pass@127.0.0.1:7890")
@@ -733,11 +743,15 @@ def test_resolve_proxy_passes_through_host_httpx_proxy(sfmys, monkeypatch):
     provider = sfmys.miyoushe.MiyousheProvider()
     assert provider._resolve_proxy() is proxy
 
+    expected_auth = b"Basic dXNlcjpwYXNz"  # base64("user:pass")
+
     async def scenario():
         async with sfmys.common.async_client() as client:
             assert isinstance(client, httpx.AsyncClient)
+            assert _proxy_authorization(client) == expected_auth
         async with provider._client() as client:
             assert isinstance(client, httpx.AsyncClient)
+            assert _proxy_authorization(client) == expected_auth
 
     __import__("asyncio").run(scenario())
 
