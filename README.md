@@ -1,4 +1,4 @@
-<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● 活动日历\n● 启动分辨率固定\n● 日志汇总\n● 输入法固定\n● Windows自动登录\n● 游戏社区签到\n● 失败录屏","en-US":"● Activity Calendar\n● Community Check-in\n● Input Method Lock\n● Log Summary\n● Startup Resolution Lock\n● Windows Auto Sign-in\n● Failure Replay","ja-JP":"● イベントカレンダー\n● 起動解像度固定\n● コミュニティチェックイン\n● 入力方式固定\n● ログ集計\n● Windows 自動サインイン\n● 失敗録画"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历","游戏社区签到","失败录屏"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar","Community Check-in","Failure Replay"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー","コミュニティチェックイン","失敗録画"]}} -->
+<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"更好的MAS","en-US":"Better MAS","ja-JP":"Better MAS"},"description_i18n":{"zh-CN":"● 活动日历\n● 启动分辨率固定\n● 日志汇总\n● 输入法固定\n● Windows自动登录\n● 游戏社区签到\n● 失败录屏\n● 工具页看板","en-US":"● Activity Calendar\n● Community Check-in\n● Input Method Lock\n● Log Summary\n● Startup Resolution Lock\n● Windows Auto Sign-in\n● Failure Replay\n● Tools Overview","ja-JP":"● イベントカレンダー\n● 起動解像度固定\n● コミュニティチェックイン\n● 入力方式固定\n● ログ集計\n● Windows 自動サインイン\n● 失敗録画\n● ツール概要"},"tags_i18n":{"zh-CN":["工具","自动登录","MAS","日志汇总","活动日历","游戏社区签到","失败录屏","工具页看板"],"en-US":["Tools","AutoLogin","MAS","Log Summary","Activity Calendar","Community Check-in","Failure Replay","Tools Overview"],"ja-JP":["ツール","自動サインイン","MAS","ログ集計","イベントカレンダー","コミュニティチェックイン","失敗録画","ツール概要"]}} -->
 
 <div align="center">
 
@@ -6,7 +6,7 @@
 
 # 更好的MAS · BetterMas
 
-**AUTO-MAS 插件 · 活动日历 / 启动分辨率固定 / 日志汇总 / 输入法固定 / Windows 自动登录 / 游戏社区签到 / 失败录屏**
+**AUTO-MAS 插件 · 活动日历 / 启动分辨率固定 / 日志汇总 / 输入法固定 / Windows 自动登录 / 游戏社区签到 / 失败录屏 / 工具页看板**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1677ff?style=flat-square)](#安装与启用)
 [![Plugin API](https://img.shields.io/badge/AUTO--MAS-plugin%20API%20v6-52c41a?style=flat-square)](#安装与启用)
@@ -20,7 +20,7 @@
 
 ---
 
-**更好的MAS** 是 [AUTO-MAS](https://github.com/AUTO-MAS/AUTO-MAS) 的第三方插件（插件 ID / 导入包：`bettermas`，PyPI 项目：`AutoMas-BetterMas`）。它把任务前后的环境保障、日志汇总与失败录屏放到插件中心统一配置，不修改 AUTO-MAS 宿主源码或宿主配置。
+**更好的MAS** 是 [AUTO-MAS](https://github.com/AUTO-MAS/AUTO-MAS) 的第三方插件（插件 ID / 导入包：`bettermas`，PyPI 项目：`AutoMas-BetterMas`）。它把任务前后的环境保障、日志汇总、失败录屏与工具页只读看板放到插件中心统一配置，不修改 AUTO-MAS 宿主源码或宿主配置。
 
 | 模块 | 解决问题 |
 | --- | --- |
@@ -318,11 +318,11 @@ uv build --python <Python 3.12 可执行文件>
 
 1. 确认 `pyproject.toml` 的 `name`、`version`、`authors`、`[project.urls]` 无误，并把 `version` 改为新版本号，同步更新 `CHANGELOG.md`。
 2. 提交并推送到 `main`。
-3. 打同名标签并推送（版本 `0.4.8` 对应 `v0.4.8`）：
+3. 打同名标签并推送（版本 `0.4.9` 对应 `v0.4.9`）：
 
    ```powershell
-   git tag v0.4.8
-   git push origin v0.4.8
+   git tag v0.4.9
+   git push origin v0.4.9
    ```
 
 4. GitHub Actions 工作流 `.github/workflows/publish.yml`（「构建并发布 PyPI 包」）会自动校验标签与版本号一致、构建并检查发行包，再通过 PyPI Trusted Publishing 发布到 PyPI，无需在本机保存或填写 PyPI API token；成功后仓库主页右侧「部署」会出现 `pypi` 记录。
