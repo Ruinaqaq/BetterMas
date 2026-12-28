@@ -37,6 +37,7 @@ def sfmys():
     modules.engine = importlib.import_module(f"{package_name}.engine")
     modules.accounts = importlib.import_module(f"{package_name}.accounts")
     modules.providers = importlib.import_module(f"{package_name}.providers")
+    modules.common = importlib.import_module(f"{package_name}.providers._common")
     modules.service = importlib.import_module(f"{package_name}.service")
     modules.miyoushe = importlib.import_module(f"{package_name}.providers.miyoushe")
     yield modules
@@ -717,3 +718,49 @@ def test_service_builtin_provider_metadata_and_account_options(sfmys, tmp_path):
     service._accounts.get("u-2").coin_blocked_on = "2026-12-22"
     cleared = service.save_account({"uid": "u-2", "clearCoinBlocked": True})
     assert cleared["coinBlockedOn"] == ""
+
+
+def test_resolve_proxy_passes_through_host_httpx_proxy(sfmys, monkeypatch):
+    """宿主 Config.proxy 返回 httpx.Proxy 时应原样透传，而不是 str() 成 Proxy('...')。"""
+    proxy = httpx.Proxy("http://user:pass@127.0.0.1:7890")
+    host = types.ModuleType("auto_mas_core")
+    host.Config = types.SimpleNamespace(proxy=proxy)
+    monkeypatch.setitem(sys.modules, "auto_mas_core", host)
+
+    assert sfmys.common.resolve_proxy() is proxy
+    assert proxy.auth == ("user", "pass")
+
+    provider = sfmys.miyoushe.MiyousheProvider()
+    assert provider._resolve_proxy() is proxy
+
+    async def scenario():
+        async with sfmys.common.async_client() as client:
+            assert isinstance(client, httpx.AsyncClient)
+        async with provider._client() as client:
+            assert isinstance(client, httpx.AsyncClient)
+
+    __import__("asyncio").run(scenario())
+
+
+def test_resolve_proxy_handles_string_empty_and_explicit_values(sfmys, monkeypatch):
+    host = types.ModuleType("auto_mas_core")
+    monkeypatch.setitem(sys.modules, "auto_mas_core", host)
+
+    host.Config = types.SimpleNamespace(proxy="  http://127.0.0.1:7890  ")
+    assert sfmys.common.resolve_proxy() == "http://127.0.0.1:7890"
+
+    host.Config = types.SimpleNamespace(proxy=None)
+    assert sfmys.common.resolve_proxy() is None
+
+    host.Config = types.SimpleNamespace(proxy="")
+    assert sfmys.common.resolve_proxy() is None
+
+    assert sfmys.common.resolve_proxy("") is None
+    assert sfmys.common.resolve_proxy("http://127.0.0.1:1080") == "http://127.0.0.1:1080"
+
+    provider = sfmys.miyoushe.MiyousheProvider(proxy="http://127.0.0.1:1080")
+    assert provider._resolve_proxy() == "http://127.0.0.1:1080"
+    assert sfmys.miyoushe.MiyousheProvider(proxy="")._resolve_proxy() is None
+
+    monkeypatch.setitem(sys.modules, "auto_mas_core", None)
+    assert sfmys.common.resolve_proxy() is None
