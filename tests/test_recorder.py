@@ -134,6 +134,27 @@ def test_buffer_seconds_options_and_normalization(recorder_modules, tmp_path):
     assert controller.snapshot()["bufferSeconds"] == 240
 
 
+def test_normalize_fps_options_and_legacy_fallback(
+    recorder_modules, tmp_path
+):
+    recorder, control = recorder_modules
+
+    assert recorder.FPS_OPTIONS == (30, 60, 90, 120)
+    assert [
+        recorder.normalize_fps(value)
+        for value in (15, 24, 30, 45, 60, 90, 120, "invalid", None)
+    ] == [30, 30, 30, 30, 60, 90, 120, 30, 30]
+
+    plugin, _replay_dir = _plugin_config(tmp_path, Fps=120)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    assert controller.options().fps == 120
+    assert controller.snapshot()["fps"] == 120
+
+    plugin.config.Recorder.Fps = 24
+    assert controller.options().fps == 30
+    assert controller.snapshot()["fps"] == 30
+
+
 def test_record_system_audio_option_and_cli_args(
     recorder_modules, monkeypatch, tmp_path
 ):

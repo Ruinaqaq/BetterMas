@@ -39,7 +39,7 @@ from pydantic import Field, model_validator
 
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
-from .recorder import RecorderError, ReplayResult
+from .recorder import RecorderError, ReplayResult, normalize_fps
 from .recorder_control import RecorderController
 from .runtime import RuntimeController, RuntimeSettings
 from .service_compat import (
@@ -619,10 +619,19 @@ class RecorderFields(ConfigGroup):
         default="original",
         description="录制分辨率（原始分辨率或按高度等比缩放）",
     )
-    Fps: Literal[15, 24, 30, 60] = Field(
+    Fps: Literal[30, 60, 90, 120] = Field(
         default=30,
-        description="录制帧率",
+        description="录制帧率（30/60/90/120，每 30 一档；旧配置的 15/24 帧自动回退到 30 帧）",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_fps(cls, data: Any) -> Any:
+        """旧配置的 15/24 帧等旧档位迁移到 30 帧，避免校验失败。"""
+        if isinstance(data, dict) and "Fps" in data:
+            return {**data, "Fps": normalize_fps(data.get("Fps"))}
+        return data
+
     BufferSeconds: int = Field(
         default=30,
         ge=15,

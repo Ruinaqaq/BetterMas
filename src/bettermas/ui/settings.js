@@ -251,7 +251,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       })
       const RECORDER_CAPTURE_MODES = ['fullscreen', 'window']
       const RECORDER_RESOLUTIONS = ['original', '1440p', '1080p', '720p', '480p']
-      const RECORDER_FPS_OPTIONS = [15, 24, 30, 60]
+      const RECORDER_FPS_OPTIONS = [30, 60, 90, 120]
       const RECORDER_BUFFER_OPTIONS = [30, 60, 90, 120, 150, 180, 210, 240]
       const RECORDER_SEGMENT_OPTIONS = [4, 6, 8, 10, 15]
       const RECORDER_CLEAN_MODES = ['off', 'time', 'size']
@@ -259,6 +259,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const numeric = Math.round(Number(value) || 30)
         const clamped = Math.max(30, Math.min(240, numeric))
         return Math.max(30, Math.min(240, Math.round((clamped + 15) / 30) * 30))
+      }
+      const normalizeFps = value => {
+        const numeric = Math.round(Number(value) || 30)
+        return RECORDER_FPS_OPTIONS.includes(numeric) ? numeric : 30
       }
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
       // 乐观开关：按卡片记录正在提交的开关字段；失败时回滚到点击前上下文并给出行内提示。
@@ -959,7 +963,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ? behavior.recorder.captureMode
             : 'fullscreen',
           resolution: String(behavior.recorder.resolution || 'original'),
-          fps: Number(behavior.recorder.fps) || 30,
+          fps: normalizeFps(behavior.recorder.fps),
           bufferSeconds: normalizeBufferSeconds(behavior.recorder.bufferSeconds),
           segmentSeconds: Number(behavior.recorder.segmentSeconds) || 8,
           showCursor: Boolean(behavior.recorder.showCursor),
@@ -2527,9 +2531,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.recorder.resolution = RECORDER_RESOLUTIONS.includes(recorderValues.Resolution)
           ? recorderValues.Resolution
           : 'original'
-        behavior.recorder.fps = RECORDER_FPS_OPTIONS.includes(Number(recorderValues.Fps))
-          ? Number(recorderValues.Fps)
-          : 30
+        behavior.recorder.fps = normalizeFps(recorderValues.Fps)
         behavior.recorder.bufferSeconds = normalizeBufferSeconds(recorderValues.BufferSeconds)
         const savedSegment = Number(recorderValues.SegmentSeconds)
         behavior.recorder.segmentSeconds = Number.isFinite(savedSegment) && savedSegment >= 3 && savedSegment <= 30
@@ -2903,7 +2905,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   : 'fullscreen',
               },
               { group: 'Recorder', field: 'Resolution', value: behavior.recorder.resolution },
-              { group: 'Recorder', field: 'Fps', value: Number(behavior.recorder.fps) || 30 },
+              { group: 'Recorder', field: 'Fps', value: normalizeFps(behavior.recorder.fps) },
               {
                 group: 'Recorder',
                 field: 'BufferSeconds',
@@ -6081,7 +6083,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
         const profileLabel = t('settings.recorder.profileTag', {
           resolution: resolutionLabel,
-          fps: behavior.recorder.fps,
+          fps: normalizeFps(behavior.recorder.fps),
         })
         const messageText = recorderMessageText()
         const lastPath = String(recorderRuntime.lastPath || '')
@@ -6297,13 +6299,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               'settings.recorder.fps.title',
               'settings.recorder.fps.help',
               selectControl(
-                behavior.recorder.fps,
+                normalizeFps(behavior.recorder.fps),
                 RECORDER_FPS_OPTIONS.map(fps => ({
                   value: fps,
                   label: t('settings.recorder.fpsValue', { fps }),
                 })),
                 value => {
-                  behavior.recorder.fps = Number(value) || 30
+                  behavior.recorder.fps = normalizeFps(value)
                 }
               )
             ),

@@ -59,6 +59,17 @@ BUFFER_SECONDS_MIN = 30
 BUFFER_SECONDS_MAX = 240
 BUFFER_SECONDS_STEP = 30
 
+FPS_OPTIONS = (30, 60, 90, 120)
+
+
+def normalize_fps(value: Any) -> int:
+    """规范化录制帧率：仅保留 30/60/90/120 档位，旧档位或其他值回退 30。"""
+    try:
+        fps = int(round(float(value)))
+    except (TypeError, ValueError):
+        return FPS_OPTIONS[0]
+    return fps if fps in FPS_OPTIONS else FPS_OPTIONS[0]
+
 
 def normalize_capture_mode(value: Any) -> str:
     """规范化录制范围配置值，未知值回退为全屏。"""

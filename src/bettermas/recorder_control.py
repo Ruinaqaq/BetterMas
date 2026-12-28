@@ -35,6 +35,7 @@ from .recorder import (
     ensure_executable,
     normalize_buffer_seconds,
     normalize_capture_mode,
+    normalize_fps,
     prune_recordings,
     record_once,
 )
@@ -410,7 +411,7 @@ class RecorderController:
         return RecorderOptions(
             buffer_seconds=buffer_seconds,
             segment_seconds=max(2, min(segment_seconds, buffer_seconds)),
-            fps=int(getattr(group, "Fps", 30) or 30),
+            fps=normalize_fps(getattr(group, "Fps", 30)),
             resolution=str(getattr(group, "Resolution", "original") or "original"),
             capture_mode=capture_mode,
             window_processes=(
@@ -849,7 +850,7 @@ class RecorderController:
                 getattr(group, "CaptureMode", CAPTURE_MODE_FULLSCREEN)
             ),
             "resolution": str(getattr(group, "Resolution", "original") or "original"),
-            "fps": int(getattr(group, "Fps", 30) or 30),
+            "fps": normalize_fps(getattr(group, "Fps", 30)),
             "bufferSeconds": normalize_buffer_seconds(
                 getattr(group, "BufferSeconds", 30)
             ),
