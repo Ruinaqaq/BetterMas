@@ -902,6 +902,7 @@ class RecorderController:
                 fps=options.fps,
                 resolution=options.resolution,
                 capture_mode=options.capture_mode,
+                window_processes=options.window_processes,
                 show_cursor=options.show_cursor,
                 record_system_audio=options.record_system_audio,
                 hardware_encoding=options.hardware_encoding,
@@ -1039,39 +1040,43 @@ class RecorderController:
         except Exception:
             logger.warning("bettermas: 随通知附送失败回放信息失败", exc_info=True)
 
+    async def _open_save_directory(self) -> None:
+        try:
+            directory = self.replays_dir()
+            directory.mkdir(parents=True, exist_ok=True)
+        except RecorderError:
+            raise
+        except OSError as exc:
+            raise RecorderError("无法创建录屏保存目录") from exc
+        try:
+            await _open_folder(directory)
+        except Exception as exc:
+            raise RecorderError("无法打开文件位置") from exc
+
     async def open_location(self) -> None:
         path = self._last_path
         if path is None:
-            try:
-                directory = self.replays_dir()
-                directory.mkdir(parents=True, exist_ok=True)
-            except RecorderError:
-                raise
-            except OSError as exc:
-                raise RecorderError("无法创建录屏保存目录") from exc
-            try:
-                await _open_folder(directory)
-            except Exception as exc:
-                raise RecorderError("无法打开文件位置") from exc
+            await self._open_save_directory()
             return
+        stale = False
+        resolved: Path | None = None
         try:
             resolved = path.resolve(strict=True)
-        except OSError as exc:
-            self._last_path = None
-            self._last_failed = True
-            self._message_key = "moved"
-            self._message_detail = ""
-            raise RecorderError("录制文件已被移动或删除") from exc
-        if (
+        except OSError:
+            stale = True
+        if stale or resolved is None or (
             not resolved.is_file()
             or resolved.suffix.lower() not in {".mp4", ".mkv", ".mov", ".ts"}
             or resolved != path.resolve()
         ):
+            # 最近录制文件已被移动/删除：清理失效路径并直接打开保存目录，
+            # 避免首次点击报错、第二次点击才打开目录的割裂体验。
             self._last_path = None
-            self._last_failed = True
-            self._message_key = "moved"
-            self._message_detail = ""
-            raise RecorderError("录制文件已被移动或删除")
+            if self._message_key == "moved":
+                self._message_key = "idle"
+                self._message_detail = ""
+            await self._open_save_directory()
+            return
         try:
             await _reveal(resolved)
         except Exception as exc:

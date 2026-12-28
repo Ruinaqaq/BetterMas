@@ -70,15 +70,8 @@ class Headless {
   }
 
   public static Rectangle FindTarget(HashSet<string> processNames){
+   if(processNames==null||processNames.Count==0)return Rectangle.Empty;
    P foreground=GetForegroundWindow();
-   bool filtered=processNames!=null&&processNames.Count>0;
-   if(!filtered&&foreground!=P.Zero){
-    Rectangle current;
-    if(ClientArea(foreground,out current)){
-     uint pid;string proc=ProcessName(foreground,out pid);
-     if(proc!="explorer"&&proc!="progman"&&proc!="shellhost")return current;
-    }
-   }
    Rectangle best=Rectangle.Empty;
    long bestArea=0;
    EnumWindows(delegate(P hwnd,P lparam){
@@ -86,13 +79,8 @@ class Headless {
     if(!ClientArea(hwnd,out rect))return true;
     uint pid;
     string proc=ProcessName(hwnd,out pid);
-    if(proc.Length==0)return true;
-    if(filtered){
-     if(!processNames.Contains(proc))return true;
-     if(hwnd==foreground){best=rect;bestArea=long.MaxValue;return false;}
-    }else{
-     if(proc=="explorer"||proc=="progman"||proc=="shellhost"||proc=="searchapp"||proc=="applicationframehost"||proc=="startmenuexperiencehost")return true;
-    }
+    if(proc.Length==0||!processNames.Contains(proc))return true;
+    if(hwnd==foreground){best=rect;bestArea=long.MaxValue;return false;}
     long area=(long)rect.Width*rect.Height;
     if(area>bestArea){best=rect;bestArea=area;}
     return true;

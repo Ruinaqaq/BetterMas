@@ -39,7 +39,12 @@ from pydantic import Field, model_validator
 
 from . import activity_calendar, log_summary
 from .catalog import build_catalog
-from .recorder import RecorderError, ReplayResult, normalize_fps
+from .recorder import (
+    RecorderError,
+    ReplayResult,
+    normalize_buffer_seconds,
+    normalize_fps,
+)
 from .recorder_control import RecorderController
 from .runtime import RuntimeController, RuntimeSettings
 from .service_compat import (
@@ -56,6 +61,17 @@ from .signflow import SignError, SignFlowBusyError, SignFlowService, SignFlowSet
 from .signflow.cleanup import assess_cleanup
 
 logger = logging.getLogger("bettermas")
+
+
+def _plugin_registry_collection() -> Any:
+    """返回主进程插件注册表集合；worker 子执行器或旧宿主无注册表时返回 None。"""
+
+    try:
+        from auto_mas_core import Config
+
+        return getattr(Config, "plugin_registry", None)
+    except Exception:
+        return None
 
 
 def _plugin_registry_records() -> tuple[Any, ...]:
@@ -630,15 +646,22 @@ class RecorderFields(ConfigGroup):
 
     @model_validator(mode="before")
     @classmethod
-    def _migrate_fps(cls, data: Any) -> Any:
-        """旧配置的 15/24 帧等旧档位迁移到 30 帧，避免校验失败。"""
-        if isinstance(data, dict) and "Fps" in data:
-            return {**data, "Fps": normalize_fps(data.get("Fps"))}
-        return data
+    def _migrate_legacy_options(cls, data: Any) -> Any:
+        """旧配置的 15/24 帧与 15/45 秒旧档位迁移到当前可选档位。"""
+        if not isinstance(data, dict):
+            return data
+        migrated = dict(data)
+        if "Fps" in migrated:
+            migrated["Fps"] = normalize_fps(migrated.get("Fps"))
+        if "BufferSeconds" in migrated:
+            migrated["BufferSeconds"] = normalize_buffer_seconds(
+                migrated.get("BufferSeconds")
+            )
+        return migrated
 
     BufferSeconds: int = Field(
         default=30,
-        ge=15,
+        ge=30,
         le=240,
         description="回放缓冲时长（秒，30-240，每 30 秒一档；旧配置的 15/45 秒会自动迁移到 30 秒档）",
     )
@@ -745,8 +768,10 @@ class BetterMasPlugin(ToolPlugin):
         self._owns_replay_service = True
         self._replay_service_standby_key = ""
         self._replay_service_registry: Any = None
-        self._obs_replay_record: Any = None
+        self._obs_state_signal_cls: Any = None
         self._obs_state_receiver: Any = None
+        self._registry_collection: Any = None
+        self._registry_receiver: Any = None
         self._service_changed_signal: Any = None
         self._service_changed_receiver: Any = None
         self._refreshing_replay_ownership = False
@@ -865,16 +890,30 @@ class BetterMasPlugin(ToolPlugin):
     # ── obs.save_replay 服务归属动态切换 ────────────────────────────────────
 
     def _disconnect_replay_watchers(self) -> None:
-        """断开官方 OBS 插件状态与宿主服务变更监听。"""
-        record = self._obs_replay_record
+        """断开官方 OBS 插件状态、插件注册表与服务表监听。"""
+        signal_cls = self._obs_state_signal_cls
         receiver = self._obs_state_receiver
-        if record is not None and receiver is not None:
+        if signal_cls is not None and receiver is not None:
             try:
-                record.disconnect(receiver, phase="runtime", kind="set")
+                signal_cls.disconnect(
+                    receiver, phase="runtime", kind="set", field="state"
+                )
             except Exception:  # noqa: BLE001 - 宿主正在卸载或旧版无信号
                 logger.debug("bettermas: 断开 OBS 插件状态监听失败", exc_info=True)
-        self._obs_replay_record = None
+        self._obs_state_signal_cls = None
         self._obs_state_receiver = None
+        collection = self._registry_collection
+        registry_receiver = self._registry_receiver
+        if collection is not None and registry_receiver is not None:
+            for kind in ("add", "remove"):
+                try:
+                    collection.disconnect(
+                        registry_receiver, phase="runtime", kind=kind
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("bettermas: 断开插件注册表监听失败", exc_info=True)
+        self._registry_collection = None
+        self._registry_receiver = None
         signal = self._service_changed_signal
         host_receiver = self._service_changed_receiver
         if signal is not None and host_receiver is not None:
@@ -886,34 +925,65 @@ class BetterMasPlugin(ToolPlugin):
         self._service_changed_receiver = None
 
     def _connect_replay_watchers(self) -> None:
-        """监听官方 OBS 插件启停及宿主服务表变化，实时切换回放服务归属。"""
+        """监听官方 OBS 插件启停（含后续安装记录）、注册表和服务表变化。"""
         self._disconnect_replay_watchers()
         records = _plugin_registry_records()
-        for record in records:
-            info = getattr(record, "info", None)
-            if (
-                str(getattr(info, "plugin_name", "") or "")
-                != OFFICIAL_OBS_REPLAY_PLUGIN
-            ):
-                continue
-            connect = getattr(record, "connect", None)
-            if callable(connect):
+        # 在注册表类级别订阅状态字段：既覆盖现有记录，也能自动收到之后安装/重装
+        # 的新 obs_replay 记录，无需在插件新增时重新 attach 监听。
+        record_cls = type(records[0]) if records else None
+        connect = getattr(record_cls, "connect", None) if record_cls else None
+        if callable(connect):
 
-                def obs_record_receiver(
-                    sender: Any, event: Any = None, *args: Any, **kwargs: Any
-                ) -> None:
-                    self._on_obs_record_changed(sender, event)
+            def obs_record_receiver(
+                sender: Any, event: Any = None, *args: Any, **kwargs: Any
+            ) -> None:
+                info = getattr(sender, "info", None)
+                if (
+                    str(getattr(info, "plugin_name", "") or "")
+                    != OFFICIAL_OBS_REPLAY_PLUGIN
+                ):
+                    return
+                self._on_obs_record_changed(sender, event)
 
-                receiver = obs_record_receiver
-                try:
-                    self._obs_replay_record = record
-                    self._obs_state_receiver = receiver
-                    connect(receiver, phase="runtime", kind="set")
-                except Exception:  # noqa: BLE001 - 旧宿主或测试桩没有配置信号
-                    self._obs_replay_record = None
-                    self._obs_state_receiver = None
-                    logger.debug("bettermas: 订阅 OBS 插件状态失败", exc_info=True)
-            break
+            receiver = obs_record_receiver
+            try:
+                connect(receiver, phase="runtime", kind="set", field="state")
+                self._obs_state_signal_cls = record_cls
+                self._obs_state_receiver = receiver
+            except Exception:  # noqa: BLE001 - 旧宿主或测试桩没有配置信号
+                self._obs_state_signal_cls = None
+                self._obs_state_receiver = None
+                logger.debug("bettermas: 订阅 OBS 插件状态失败", exc_info=True)
+
+        collection = _plugin_registry_collection()
+        collection_connect = getattr(collection, "connect", None)
+        if collection is not None and callable(collection_connect):
+
+            def registry_receiver(
+                sender: Any, event: Any = None, *args: Any, **kwargs: Any
+            ) -> None:
+                self._on_plugin_registry_changed(event)
+
+            registry_receiver_fn = registry_receiver
+            try:
+                collection_connect(registry_receiver_fn, phase="runtime", kind="add")
+                collection_connect(
+                    registry_receiver_fn, phase="runtime", kind="remove"
+                )
+                self._registry_collection = collection
+                self._registry_receiver = registry_receiver_fn
+            except Exception:  # noqa: BLE001 - 旧宿主或测试桩无注册表信号
+                for kind in ("add", "remove"):
+                    try:
+                        collection.disconnect(
+                            registry_receiver_fn, phase="runtime", kind=kind
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._registry_collection = None
+                self._registry_receiver = None
+                logger.debug("bettermas: 订阅插件注册表变化失败", exc_info=True)
+
         try:
             from app.plugin.signals import service_changed
 
@@ -925,6 +995,12 @@ class BetterMasPlugin(ToolPlugin):
             self._service_changed_signal = None
             self._service_changed_receiver = None
             logger.debug("bettermas: 订阅宿主服务变更失败", exc_info=True)
+
+    def _on_plugin_registry_changed(self, event: Any = None) -> None:
+        """插件注册表新增/移除记录后重新计算服务归属。"""
+        kind = str(getattr(event, "kind", "") or "")
+        if kind in {"add", "remove"}:
+            self._refresh_replay_service_ownership()
 
     def _on_obs_record_changed(
         self, sender: Any, event: Any = None, *args: Any, **kwargs: Any

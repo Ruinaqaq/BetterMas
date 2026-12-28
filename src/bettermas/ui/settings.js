@@ -6088,6 +6088,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const messageText = recorderMessageText()
         const lastPath = String(recorderRuntime.lastPath || '')
         const fileName = lastPath.split(/[\\/]/).filter(Boolean).pop() || lastPath
+        const bufferSeconds = normalizeBufferSeconds(behavior.recorder.bufferSeconds)
         const busy = behaviorSaving.recorder || behaviorSwitchBusy('recorder')
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
@@ -6216,7 +6217,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const captureMode = RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
           ? behavior.recorder.captureMode
           : 'fullscreen'
-        const bufferSeconds = normalizeBufferSeconds(behavior.recorder.bufferSeconds)
         const configuredCleanDays = recorderCleanDays()
         const cleanDays = Math.max(
           1,

@@ -624,8 +624,9 @@ def test_bettermas_plugin_no_record_worker_on_enable(
     BetterMasPlugin = plugin_module.BetterMasPlugin
     live_compat = importlib.import_module("bettermas.service_compat")
 
-    # 旧宿主无官方 SignFlow：旧 worker 仍由 BetterMas 兼容提供服务。
+    # 旧宿主无官方 SignFlow 与官方 OBS 包：旧 worker 仍由 BetterMas 兼容提供服务。
     monkeypatch.setattr(live_compat, "official_signflow_available", lambda *a, **k: False)
+    monkeypatch.setattr(live_compat, "_official_obs_replay_installed", lambda: False)
     legacy = BetterMasPlugin(config=None, record=None)
     _patch_plugin_startup(legacy)
     asyncio.run(legacy.on_enable())
@@ -663,6 +664,25 @@ def test_bettermas_plugin_no_record_worker_on_enable(
         "signflow.skland.progression": "signflow",
         "obs.save_replay": "bettermas",
     }
+
+
+def test_worker_yields_obs_service_when_official_obs_package_installed(
+    plugin_module, monkeypatch
+):
+    """即使测试环境装了官方 OBS 包，无 plugin_registry 的 worker 也应让出。"""
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    live_compat = importlib.import_module("bettermas.service_compat")
+    monkeypatch.setattr(live_compat, "official_signflow_available", lambda *a, **k: True)
+    monkeypatch.setattr(live_compat, "_official_obs_replay_installed", lambda: True)
+    services = _FakeServiceRegistry()
+    plugin = BetterMasPlugin(config=None, record=None)
+    plugin.bind_services(services)
+    _patch_plugin_startup(plugin)
+
+    _worker_enable_stub("bettermas", plugin, services)
+
+    assert plugin.provides_services == {}
+    assert BetterMasPlugin.provides_services == {}
 
 
 def test_bettermas_plugin_yields_obs_service_when_legacy_enabled(
@@ -744,6 +764,153 @@ def test_bettermas_plugin_switches_obs_service_with_official_state(
     assert plugin._owns_replay_service is True
     assert plugin._replay_service_standby_key == ""
     assert services._owners == {"obs.save_replay": "bettermas"}
+
+
+def test_service_registry_fallback_without_registry_capability(
+    compat, monkeypatch
+):
+    """宿主只有 get/require 时不应抛错，应返回 None 走可控降级。"""
+
+    class _ResolverOnly:
+        def get(self, _name, default=None):
+            return default
+
+    monkeypatch.setitem(
+        sys.modules,
+        "auto_mas_core",
+        types.SimpleNamespace(plugin=types.SimpleNamespace()),
+    )
+    assert compat.resolve_service_registry(_ResolverOnly()) is None
+
+
+def test_bettermas_plugin_tracks_official_obs_added_after_enable(
+    plugin_module, monkeypatch
+):
+    """先启用 BetterMas、后安装/启用官方 OBS 时也能动态让位并恢复接管。"""
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    live_compat = importlib.import_module("bettermas.service_compat")
+    monkeypatch.setattr(live_compat, "official_signflow_available", lambda *a, **k: True)
+    monkeypatch.setattr(live_compat, "_official_obs_replay_installed", lambda: False)
+
+    class _FakeRecord:
+        receivers: list[tuple] = []
+
+        def __init__(self, name, *, enabled, state):
+            self.info = types.SimpleNamespace(
+                plugin_name=name,
+                enabled=enabled,
+                state=state,
+                source="installed",
+            )
+            self._plugin_cls = None
+
+        @classmethod
+        def connect(cls, receiver, *, phase="runtime", kind=None, group=None, field=None):
+            cls.receivers.append((receiver, phase, kind, field))
+            return receiver
+
+        @classmethod
+        def disconnect(cls, receiver, *, phase="runtime", kind=None, group=None, field=None):
+            cls.receivers = [
+                item
+                for item in cls.receivers
+                if not (
+                    item[0] is receiver
+                    and item[1] == phase
+                    and item[2] == kind
+                    and item[3] == field
+                )
+            ]
+
+        def emit_state(self, state: str) -> None:
+            self.info.state = state
+            event = types.SimpleNamespace(kind="set", field="state", value=state)
+            for receiver, phase, kind, field in list(type(self).receivers):
+                if phase == "runtime" and kind == "set" and field == "state":
+                    receiver(self, event=event)
+
+    class _FakeRegistry:
+        def __init__(self, records):
+            self.records = list(records)
+            self.receivers: dict[tuple, object] = {}
+
+        def values(self):
+            return iter(list(self.records))
+
+        def connect(self, receiver, *, phase="runtime", kind=None, **kwargs):
+            self.receivers[(phase, kind)] = receiver
+            return receiver
+
+        def disconnect(self, receiver, *, phase="runtime", kind=None, **kwargs):
+            if self.receivers.get((phase, kind)) is receiver:
+                self.receivers.pop((phase, kind), None)
+
+        def _emit(self, kind: str, entry) -> None:
+            receiver = self.receivers.get(("runtime", kind))
+            if receiver is not None:
+                receiver(
+                    self,
+                    event=types.SimpleNamespace(kind=kind, entry=entry),
+                )
+
+        def add(self, record) -> None:
+            self.records.append(record)
+            self._emit("add", record)
+
+        def remove(self, record) -> None:
+            self.records.remove(record)
+            self._emit("remove", record)
+
+    records = [_FakeRecord("bettermas", enabled=True, state="enabled")]
+    registry = _FakeRegistry(records)
+    fake = sys.modules["auto_mas_core"]
+    monkeypatch.setattr(fake.Config, "plugin_registry", registry, raising=False)
+    services = _FakeServiceRegistry()
+    plugin = BetterMasPlugin(config=None, record=None)
+    plugin.bind_services(services)
+    _patch_plugin_startup(plugin)
+
+    asyncio.run(plugin.on_enable())
+    assert plugin.provides_services == RECORDER
+    assert plugin._owns_replay_service is True
+    services.register("obs.save_replay", plugin.save_replay, owner="bettermas")
+
+    # 安装官方插件（此时默认停用）：BetterMas 保持服务所有权。
+    obs = _FakeRecord("obs_replay", enabled=False, state="disabled")
+    registry.add(obs)
+    assert plugin._owns_replay_service is True
+    assert services._owners == {"obs.save_replay": "bettermas"}
+
+    # 之后启用官方 OBS：类级状态订阅生效，在官方注册服务前释放同名服务。
+    obs.info.enabled = True
+    obs.emit_state("enabling")
+    assert plugin._owns_replay_service is False
+    assert plugin.provides_services == {}
+    assert "obs.save_replay" not in services._owners
+    services.register("obs.save_replay", object(), owner="obs_replay")
+
+    # 禁用官方 OBS：宿主注销其服务后 BetterMas 自动接管。
+    obs.info.enabled = False
+    services.unregister("obs.save_replay", owner="obs_replay")
+    obs.emit_state("disabled")
+    assert plugin._owns_replay_service is True
+    assert plugin.provides_services == RECORDER
+    assert services._owners == {"obs.save_replay": "bettermas"}
+
+    # 卸载官方插件记录后仍能稳定接管。
+    registry.remove(obs)
+    assert plugin._owns_replay_service is True
+    plugin._disconnect_replay_watchers()
+
+
+def test_recorder_fields_migrates_legacy_buffer_and_fps(plugin_module):
+    RecorderFields = plugin_module.RecorderFields
+
+    migrated = RecorderFields(Fps=24, BufferSeconds=15)
+    assert migrated.Fps == 30
+    assert migrated.BufferSeconds == 30
+    assert RecorderFields(BufferSeconds=45).BufferSeconds == 60
+    assert RecorderFields(BufferSeconds=300).BufferSeconds == 240
 
 
 def test_manifest_binds_settings_and_tools_overview():

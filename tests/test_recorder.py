@@ -188,6 +188,7 @@ def test_record_system_audio_option_and_cli_args(
             fps=15,
             resolution="original",
             capture_mode="window",
+            window_processes=("YuanShen.exe", "StarRail.exe"),
             show_cursor=True,
             record_system_audio=True,
             hardware_encoding=False,
@@ -197,6 +198,10 @@ def test_record_system_audio_option_and_cli_args(
     assert args[args.index("--system-audio") + 1] == "1"
     assert args[args.index("--hw") + 1] == "0"
     assert args[args.index("--capture-mode") + 1] == "window"
+    assert (
+        args[args.index("--window-processes") + 1]
+        == "YuanShen.exe,StarRail.exe"
+    )
 
 
 def test_open_location_without_replay_opens_save_directory(
@@ -244,6 +249,31 @@ def test_open_location_with_replay_reveals_file(recorder_modules, monkeypatch, t
     asyncio.run(controller.open_location())
 
     assert revealed == [replay.resolve()]
+
+
+def test_open_location_stale_replay_falls_back_to_save_directory(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    plugin, replay_dir = _plugin_config(tmp_path)
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+    controller._last_path = replay_dir / "missing_replay.mp4"
+    opened: list[Path] = []
+
+    async def fake_open_folder(folder: Path):
+        opened.append(Path(folder))
+
+    async def fake_reveal(_path: Path):
+        raise AssertionError("失效录制文件不应调用 _reveal")
+
+    monkeypatch.setattr(control, "_open_folder", fake_open_folder)
+    monkeypatch.setattr(control, "_reveal", fake_reveal)
+
+    asyncio.run(controller.open_location())
+
+    assert opened == [replay_dir]
+    assert controller._last_path is None
 
 
 def test_controller_window_capture_passes_process_names_to_daemon(
