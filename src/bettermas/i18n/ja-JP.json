@@ -633,6 +633,7 @@
   "plugins.bettermas.config.settings.recorder.openFailed": "ファイルの場所を開けませんでした",
   "plugins.bettermas.config.settings.recorder.msg.idle": "失敗録画を有効にすると、バックグラウンドで直近の画面をバッファします",
   "plugins.bettermas.config.settings.recorder.msg.standby": "対応するゲームやエミュレーターが起動していないため、負荷を抑えるために録画を停止しています。ゲームの起動またはスクリプトの実行時に自動で再開します",
+  "plugins.bettermas.config.settings.recorder.msg.legacyRecorder": "旧版の失敗録画プラグインが有効なため、リプレイ保存は旧版が担当します。内蔵レコーダーは起動しません。旧版プラグインを無効化するか AUTO-MAS を再起動してください",
   "plugins.bettermas.config.settings.recorder.msg.sessionRecording": "デスクトップセッションは別のセッションで実行中のため、失敗録画はそのセッション内のレコーダーが担当します。メインデスクトップでは重複録画しません",
   "plugins.bettermas.config.settings.recorder.msg.starting": "内蔵レコーダーを起動しています…",
   "plugins.bettermas.config.settings.recorder.msg.buffering": "直近 {seconds} 秒の画面をバックグラウンドでバッファ中",

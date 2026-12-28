@@ -633,6 +633,7 @@
   "plugins.bettermas.config.settings.recorder.openFailed": "无法打开文件位置",
   "plugins.bettermas.config.settings.recorder.msg.idle": "开启失败录屏后会在后台持续缓冲最近画面",
   "plugins.bettermas.config.settings.recorder.msg.standby": "当前未检测到支持的游戏或模拟器，录屏已暂停以节省占用；启动游戏或运行脚本后会自动开始缓冲",
+  "plugins.bettermas.config.settings.recorder.msg.legacyRecorder": "检测到旧版失败录屏插件仍在启用，当前由旧版接管回放，BetterMas 不会启动内置录屏；请先停用旧版插件或重启 AUTO-MAS",
   "plugins.bettermas.config.settings.recorder.msg.sessionRecording": "桌面分身正在独立会话中运行，失败录屏由会话内录制器接管，主桌面不再重复录制",
   "plugins.bettermas.config.settings.recorder.msg.starting": "正在启动内置录屏…",
   "plugins.bettermas.config.settings.recorder.msg.buffering": "正在后台缓冲最近 {seconds} 秒画面",

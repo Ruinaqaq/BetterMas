@@ -10,9 +10,8 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-import cv2
 from auto_mas_core.host.utils import ProcessRunner, get_logger
 
 logger = get_logger("BetterMas")
@@ -24,6 +23,17 @@ _SOURCE_FILES = ("Capture.cs", "Media.cs", "Sound.cs", "Headless.cs")
 
 class RecorderError(RuntimeError):
     """内置录屏后端无法启动或保存视频。"""
+
+
+def _require_cv2() -> Any:
+    """延迟加载 OpenCV：仅在读取 / 合并视频时需要，不阻塞插件导入。"""
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RecorderError(
+            "缺少 OpenCV 依赖（opencv-python），无法读取或合并录屏"
+        ) from exc
+    return cv2
 
 
 _RESOLUTION_HEIGHTS = {
@@ -230,6 +240,7 @@ async def ensure_executable(data_dir: Path) -> Path:
 
 def _video_probe(path: Path) -> tuple[int, float, int, int]:
     """读取片段帧数、帧率与画面尺寸；无法打开时返回 0。"""
+    cv2 = _require_cv2()
     capture = cv2.VideoCapture(str(path))
     try:
         if not capture.isOpened():
@@ -279,6 +290,7 @@ def merge_video_segments(
     """把分段片段按顺序重编码为一个 MP4 文件。"""
     if not segments:
         raise RecorderError("没有可合并的录屏片段")
+    cv2 = _require_cv2()
     output.parent.mkdir(parents=True, exist_ok=True)
     temp = output.with_name(output.stem + ".tmp.mp4")
     for path in (temp, output):
@@ -287,7 +299,7 @@ def merge_video_segments(
                 path.unlink()
         except OSError:
             pass
-    writer: cv2.VideoWriter | None = None
+    writer: Any = None
     size: tuple[int, int] | None = None
     frames = 0
     try:
@@ -399,10 +411,31 @@ class DaemonRecorder:
         self.save_request = self.buffer_dir / "save.request"
         self.save_ready = self.buffer_dir / "save.ready"
         self.save_done = self.buffer_dir / "save.done"
+        self.save_ack = self.buffer_dir / "save.ack"
         self.error_file = self.buffer_dir / "error.txt"
         self._task: asyncio.Task | None = None
+        self._save_lock: asyncio.Lock | None = None
         self._error: str = ""
         self._exe: Path | None = None
+
+    def _save_mutex(self) -> asyncio.Lock:
+        if self._save_lock is None:
+            self._save_lock = asyncio.Lock()
+        return self._save_lock
+
+    @staticmethod
+    def _write_control(path: Path, text: str) -> None:
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, path)
+
+    def _read_control(self, path: Path) -> str:
+        try:
+            if path.is_file():
+                return path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            pass
+        return ""
 
     @property
     def running(self) -> bool:
@@ -530,49 +563,76 @@ class DaemonRecorder:
         if not self.running:
             raise RecorderError(self.consume_error() if self._task is not None else "内置录屏尚未启动")
         target_dir = Path(output_dir) if output_dir is not None else self.replays_dir
-        for path in (self.save_request, self.save_ready, self.save_done):
-            try:
-                if path.exists():
-                    path.unlink()
-            except OSError:
-                pass
         target_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
         output = target_dir / f"replay_{stamp}.mp4"
-        try:
-            self.save_request.write_text("save", encoding="utf-8")
-        except OSError as exc:
-            raise RecorderError(f"无法请求内置录屏保存片段：{exc}") from exc
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + 12.0
-        while loop.time() < deadline:
-            if self.save_ready.is_file():
-                break
-            if self._task is None or self._task.done():
-                raise RecorderError(self.consume_error())
-            await asyncio.sleep(0.05)
-        else:
-            raise RecorderError("等待内置录屏保存片段超时")
-        try:
-            output = await asyncio.to_thread(
-                _merge_for_options,
-                self.buffer_dir,
-                output,
-                self.options.buffer_seconds,
-                self.options.fps,
-            )
-            # 合并成功后清空缓冲分段；此时后台进程正等待 save.done，不会写入新分段。
-            for segment in self.buffer_dir.glob("seg_*.mp4"):
+        async with self._save_mutex():
+            # 每次保存使用唯一 token 握手：save.request / save.ready / save.done / save.ack
+            # 都携带同一 token，避免连续保存时上一轮清理尚未结束就删掉新的握手文件。
+            token = f"{time.time_ns()}-{os.getpid()}"
+            for path in (
+                self.save_request,
+                self.save_ready,
+                self.save_done,
+                self.save_ack,
+            ):
                 try:
-                    segment.unlink()
+                    if path.exists():
+                        path.unlink()
                 except OSError:
                     pass
-            return output
-        finally:
+            request_written = False
             try:
-                self.save_done.write_text("done", encoding="utf-8")
-            except OSError:
-                pass
+                self._write_control(self.save_request, token)
+                request_written = True
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 12.0
+                while loop.time() < deadline:
+                    if self._read_control(self.save_ready) == token:
+                        break
+                    if self._task is None or self._task.done():
+                        raise RecorderError(self.consume_error())
+                    await asyncio.sleep(0.05)
+                else:
+                    raise RecorderError("等待内置录屏保存片段超时")
+                output = await asyncio.to_thread(
+                    _merge_for_options,
+                    self.buffer_dir,
+                    output,
+                    self.options.buffer_seconds,
+                    self.options.fps,
+                )
+                # 合并成功后清空缓冲分段；此时后台进程正等待 save.done，不会写入新分段。
+                for segment in self.buffer_dir.glob("seg_*.mp4"):
+                    try:
+                        segment.unlink()
+                    except OSError:
+                        pass
+                return output
+            finally:
+                if request_written:
+                    await self._finish_save_handshake(token)
+
+    async def _finish_save_handshake(self, token: str) -> None:
+        """写入带 token 的完成信号，并等待 daemon 清理握手文件后确认。"""
+        try:
+            self._write_control(self.save_done, token)
+        except OSError:
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while loop.time() < deadline:
+            if self._read_control(self.save_ack) == token:
+                try:
+                    if self.save_ack.exists():
+                        self.save_ack.unlink()
+                except OSError:
+                    pass
+                return
+            if self._task is None or self._task.done() or self.stop_request.exists():
+                return
+            await asyncio.sleep(0.03)
+        logger.warning("bettermas: 等待内置录屏确认保存握手超时")
 
 
 def _merge_for_options(buffer_dir: Path, output: Path, buffer_seconds: int, fps: int) -> Path:

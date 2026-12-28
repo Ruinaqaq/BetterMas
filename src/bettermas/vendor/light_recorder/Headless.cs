@@ -111,9 +111,10 @@ class Headless {
   string saveRequest=Path.Combine(bufferDir,"save.request");
   string saveReady=Path.Combine(bufferDir,"save.ready");
   string saveDone=Path.Combine(bufferDir,"save.done");
+  string saveAck=Path.Combine(bufferDir,"save.ack");
   string stopRequest=Path.Combine(bufferDir,"stop.request");
   string errorFile=Path.Combine(bufferDir,"error.txt");
-  foreach(string f in new string[]{readyFile,saveRequest,saveReady,saveDone,stopRequest,errorFile}){
+  foreach(string f in new string[]{readyFile,saveRequest,saveReady,saveDone,saveAck,stopRequest,errorFile}){
    try{if(File.Exists(f))File.Delete(f);}catch{}
   }
   Rectangle area;int width,height;TargetArea(maxHeight,out area,out width,out height);
@@ -129,6 +130,7 @@ class Headless {
    Stopwatch wall=Stopwatch.StartNew();
    Stopwatch active=new Stopwatch();
    bool readyWritten=false, savePending=false;
+   string saveToken="";
    Thread worker=new Thread(new ThreadStart(delegate{
     try{session.Run();}catch(Exception e){err=e;}
    }));
@@ -143,7 +145,10 @@ class Headless {
      }
     }
     if(File.Exists(stopRequest)){stop=true;session.stop=true;}
-    if(File.Exists(saveRequest)&&!savePending){savePending=true;session.stop=true;}
+    if(File.Exists(saveRequest)&&!savePending){
+     saveToken=SafeRead(saveRequest).Trim();
+     if(saveToken.Length>0){savePending=true;session.stop=true;}
+    }
     if(active.IsRunning&&active.Elapsed.TotalSeconds>=segmentSeconds)session.stop=true;
     if(wall.Elapsed.TotalSeconds>=segmentSeconds+20){session.stop=true;break;}
     Thread.Sleep(15);
@@ -179,14 +184,17 @@ class Headless {
    if(stop)break;
    if(savePending){
     // 通知插件当前分段落盘完成；等待插件合并完所有片段后再继续录制。
-    WriteAtomic(saveReady,path);
-    while(!File.Exists(saveDone)){
+    WriteAtomic(saveReady,saveToken);
+    while(SafeRead(saveDone).Trim()!=saveToken){
      if(File.Exists(stopRequest)){stop=true;break;}
      Thread.Sleep(25);
     }
-    try{if(File.Exists(saveRequest))File.Delete(saveRequest);}catch{}
-    try{if(File.Exists(saveReady))File.Delete(saveReady);}catch{}
-    try{if(File.Exists(saveDone))File.Delete(saveDone);}catch{}
+    if(!stop){
+     try{if(SafeRead(saveRequest).Trim()==saveToken)File.Delete(saveRequest);}catch{}
+     try{if(SafeRead(saveReady).Trim()==saveToken)File.Delete(saveReady);}catch{}
+     try{if(SafeRead(saveDone).Trim()==saveToken)File.Delete(saveDone);}catch{}
+     try{WriteAtomic(saveAck,saveToken);}catch{}
+    }
    }
   }
   try{if(File.Exists(readyFile))File.Delete(readyFile);}catch{}

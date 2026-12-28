@@ -720,6 +720,7 @@ class BetterMasPlugin(ToolPlugin):
         super().__init__(config=config, record=record)
         self._runtime: RuntimeController | None = None
         self._recorder: RecorderController | None = None
+        self._owns_replay_service = True
         self._activity_task: asyncio.Task[None] | None = None
         self._activity_lock = asyncio.Lock()
         self._activity_startup_sync_done = False
@@ -753,6 +754,9 @@ class BetterMasPlugin(ToolPlugin):
         # 宿主 collect_service_plugins() 读的是类属性，同步写回确保它按
         # 当前环境选择官方 SignFlow，而不是继续把 BetterMas 当作服务提供者。
         type(self).provides_services = dict(resolved)
+        # 旧版 light_recorder 仍启用或服务已被其他插件占用时，BetterMas 让出
+        # obs.save_replay；此时控制器不能启动本地录屏，避免双录屏与资源浪费。
+        self._owns_replay_service = "obs.save_replay" in resolved
         try:
             runtime = self._get_runtime()
             runtime.attach()

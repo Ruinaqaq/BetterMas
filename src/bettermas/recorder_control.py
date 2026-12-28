@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -131,18 +132,17 @@ def scan_running_supported_processes(
     return found
 
 
-def _topmost_explorer_window(hwnd: int) -> bool:
-    """把资源管理器窗口提到最前并置顶，避免被 AUTO-MAS 主窗口挡住。"""
-    if not hwnd:
+EXPLORER_TOPMOST_SECONDS = 1.5
+
+
+def _set_explorer_window_topmost(hwnd: int, topmost: bool) -> bool:
+    """设置 / 恢复资源管理器窗口的置顶状态。"""
+    if not hwnd or sys.platform != "win32":
         return False
     import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
-    user32.IsIconic.argtypes = [wintypes.HWND]
-    user32.IsIconic.restype = wintypes.BOOL
-    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.ShowWindow.restype = wintypes.BOOL
     user32.SetWindowPos.argtypes = [
         wintypes.HWND,
         wintypes.HWND,
@@ -153,26 +153,16 @@ def _topmost_explorer_window(hwnd: int) -> bool:
         ctypes.c_uint,
     ]
     user32.SetWindowPos.restype = wintypes.BOOL
-    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-    user32.SetForegroundWindow.restype = wintypes.BOOL
-    user32.BringWindowToTop.argtypes = [wintypes.HWND]
-    user32.BringWindowToTop.restype = wintypes.BOOL
-    SW_RESTORE = 9
-    SW_SHOW = 5
     SWP_NOSIZE = 0x0001
     SWP_NOMOVE = 0x0002
     SWP_SHOWWINDOW = 0x0040
     hwnd_value = wintypes.HWND(hwnd)
-    if user32.IsIconic(hwnd_value):
-        user32.ShowWindow(hwnd_value, SW_RESTORE)
-    else:
-        user32.ShowWindow(hwnd_value, SW_SHOW)
-    # HWND_TOPMOST 为 -1，必须按指针宽度传参，否则 Win64 上 SetWindowPos 会失败。
-    topmost = wintypes.HWND(ctypes.c_void_p(-1).value)
-    placed = bool(
+    # HWND_TOPMOST = -1，HWND_NOTOPMOST = -2；必须按指针宽度传参。
+    after = wintypes.HWND(ctypes.c_void_p(-1 if topmost else -2).value)
+    return bool(
         user32.SetWindowPos(
             hwnd_value,
-            topmost,
+            after,
             0,
             0,
             0,
@@ -180,6 +170,54 @@ def _topmost_explorer_window(hwnd: int) -> bool:
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         )
     )
+
+
+def _restore_explorer_window(hwnd: int) -> None:
+    try:
+        _set_explorer_window_topmost(int(hwnd), False)
+    except Exception:
+        logger.debug("bettermas: 恢复资源管理器窗口置顶状态失败", exc_info=True)
+
+
+def _topmost_explorer_window(hwnd: int) -> bool:
+    """把资源管理器窗口短暂提到最前并置顶，避免被 AUTO-MAS 主窗口挡住。"""
+    if not hwnd:
+        return False
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    SW_RESTORE = 9
+    SW_SHOW = 5
+    hwnd_value = wintypes.HWND(hwnd)
+    if user32.IsIconic(hwnd_value):
+        user32.ShowWindow(hwnd_value, SW_RESTORE)
+    else:
+        user32.ShowWindow(hwnd_value, SW_SHOW)
+    placed = _set_explorer_window_topmost(hwnd, True)
+    if placed:
+        # 只短暂置顶，随后恢复非置顶，避免资源管理器永久盖住其他窗口 / 游戏。
+        try:
+            timer = threading.Timer(
+                EXPLORER_TOPMOST_SECONDS,
+                _restore_explorer_window,
+                args=(int(hwnd),),
+            )
+            timer.daemon = True
+            timer.start()
+        except Exception:
+            logger.debug("bettermas: 调度资源管理器窗口恢复置顶失败", exc_info=True)
+            _restore_explorer_window(hwnd)
     user32.SetForegroundWindow(hwnd_value)
     user32.BringWindowToTop(hwnd_value)
     return placed
@@ -320,6 +358,7 @@ class RecorderController:
         self._next_trigger_scan = 0.0
         self._cached_processes: list[RunningSupportedProcess] = []
         self._remote_active = False
+        self._notify_tasks: set[asyncio.Task[Any]] = set()
 
     # ── 配置映射 ────────────────────────────────────────────────────────────
 
@@ -361,6 +400,13 @@ class RecorderController:
 
     def attach_to_notification(self) -> bool:
         return bool(getattr(self._group(), "AttachToNotification", False))
+
+    def _owns_replay_service(self) -> bool:
+        """旧版 light_recorder 或其他插件占用 obs.save_replay 时由对方接管。"""
+        plugin = self._plugin
+        if hasattr(plugin, "_owns_replay_service"):
+            return bool(getattr(plugin, "_owns_replay_service"))
+        return True
 
     def configured_clean_days(self) -> int:
         """自动清理单独设置的保留天数；0 表示跟随日志汇总天数。"""
@@ -507,6 +553,7 @@ class RecorderController:
         elif self._runtime is not None:
             await self._runtime.stop()
             self._runtime = None
+        await self._drain_notifications(timeout=5.0)
         self._retry_after = 0.0
         self._idle_since = None
         self._remote_active = False
@@ -570,6 +617,17 @@ class RecorderController:
             self._idle_since = None
             self._remote_active = False
             self._set_state("stopped")
+            return
+        if not self._owns_replay_service():
+            if self._runtime is not None:
+                await self._runtime.stop()
+                self._runtime = None
+            self._retry_after = 0.0
+            self._idle_since = None
+            self._remote_active = False
+            self._set_state("standby")
+            self._message_key = "legacyRecorder"
+            self._message_detail = ""
             return
         try:
             options = self.options()
@@ -833,11 +891,50 @@ class RecorderController:
             self._message_detail = str(path)
             self._last_path = path
             await self.cleanup_cache(protected=(path,))
-            if notify and not self._worker:
-                await self._notify_replay_saved(path)
+            if notify:
+                self._schedule_replay_notification(path)
             return ReplayResult(path=path, archive_mode="move")
 
-    async def _notify_replay_saved(self, path: Path) -> None:
+    def _replay_notification_detail(self, path: Path) -> str:
+        try:
+            size_bytes = int(path.stat().st_size)
+        except OSError:
+            size_bytes = 0
+        size_text = f"{size_bytes / (1024 * 1024):.1f} MB" if size_bytes else ""
+        return f"{path.name}（{size_text}）" if size_text else path.name
+
+    def _schedule_replay_notification(self, path: Path) -> None:
+        """异步发送附送通知，不阻塞 save_replay 返回与宿主归档。"""
+        if not self.attach_to_notification():
+            return
+        detail = self._replay_notification_detail(path)
+        try:
+            task = asyncio.create_task(
+                self._notify_replay_saved(path, detail=detail),
+                name="bettermas-replay-notify",
+            )
+        except RuntimeError:
+            return
+        self._notify_tasks.add(task)
+        task.add_done_callback(self._notify_tasks.discard)
+
+    async def _drain_notifications(self, timeout: float | None = None) -> None:
+        tasks = tuple(self._notify_tasks)
+        if not tasks:
+            return
+        gather = asyncio.gather(*tasks, return_exceptions=True)
+        if timeout is None:
+            await gather
+            return
+        try:
+            await asyncio.wait_for(gather, timeout=timeout)
+        except TimeoutError:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _notify_replay_saved(self, path: Path, *, detail: str = "") -> None:
         """随通知附送：把失败回放文件信息发送到 AUTO-MAS 全局通知渠道。"""
         if not self.attach_to_notification():
             return
@@ -846,13 +943,10 @@ class RecorderController:
         except Exception as exc:  # pragma: no cover - 宿主外独立运行
             logger.debug("bettermas: 随通知附送不可用: %s", exc)
             return
-        try:
-            size_bytes = int(path.stat().st_size)
-        except OSError:
-            size_bytes = 0
-        size_text = f"{size_bytes / (1024 * 1024):.1f} MB" if size_bytes else ""
-        detail = f"{path.name}（{size_text}）" if size_text else path.name
-        text = f"已保存失败回放：{detail}\n保存位置：{path}"
+        detail = detail or self._replay_notification_detail(path)
+        # 宿主归档时会以 archive_mode="move" 将原文件移入历史附件目录，
+        # 因此通知不再引用临时保存位置，只提示可在失败历史记录中查看。
+        text = f"已保存失败回放：{detail}\n可在 AUTO-MAS 失败历史记录中查看"
         try:
             dispatch = await Notify.send_global(
                 NotifyPayload(title="失败回放已保存 · BetterMas", text=text),

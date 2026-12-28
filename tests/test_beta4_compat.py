@@ -102,6 +102,25 @@ def test_legacy_light_recorder_record_does_not_block_obs_service(compat):
     assert compat.resolve_provided_services(RECORDER, services, records) == {}
 
 
+def test_legacy_light_recorder_enabled_yields_obs_service(compat):
+    """旧版 light_recorder 仍启用时，BetterMas 必须让出 obs.save_replay。"""
+    records = [
+        _record("bettermas"),
+        _record("light_recorder", enabled=True, provides=RECORDER),
+    ]
+    services = _FakeServiceRegistry()
+    assert compat.resolve_provided_services(RECORDER, services, records) == {}
+    # 旧插件停用后（仅剩注册表记录），BetterMas 才能安全接管并注册。
+    compat_enabled = [
+        _record("bettermas"),
+        _record("light_recorder", enabled=False, provides=RECORDER),
+    ]
+    provided = compat.resolve_provided_services(RECORDER, services, compat_enabled)
+    assert provided == RECORDER
+    _register_all(services, provided, owner="bettermas")
+    assert services._owners == {"obs.save_replay": "bettermas"}
+
+
 def test_signflow_enabled_first_then_bettermas(compat):
     """官方 SignFlow 先启用并注册服务，BetterMas 后启用不冲突。"""
     services = _FakeServiceRegistry()
@@ -429,6 +448,8 @@ def plugin_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "auto_mas_core.host.utils", utils_mod)
     monkeypatch.setitem(sys.modules, "auto_mas_core.execution_session", exec_mod)
     monkeypatch.setitem(sys.modules, "auto_mas_core", fake)
+    # 与 Windows CI 一致：测试环境不安装 opencv-python 时，插件也必须能正常导入。
+    monkeypatch.setitem(sys.modules, "cv2", None)
     monkeypatch.syspath_prepend(str(ROOT / "src"))
     existing = {
         name: module
@@ -533,6 +554,31 @@ def test_bettermas_plugin_no_record_worker_on_enable(
         "signflow.skland.progression": "signflow",
         "obs.save_replay": "bettermas",
     }
+
+
+def test_bettermas_plugin_yields_obs_service_when_legacy_enabled(
+    plugin_module, monkeypatch
+):
+    """旧版 light_recorder 仍启用时插件让出 obs.save_replay 且不启动本地录屏。"""
+    BetterMasPlugin = plugin_module.BetterMasPlugin
+    live_compat = importlib.import_module("bettermas.service_compat")
+    monkeypatch.setattr(live_compat, "official_signflow_available", lambda *a, **k: True)
+    monkeypatch.setattr(
+        plugin_module,
+        "_plugin_registry_records",
+        lambda: (
+            _record("bettermas", enabled=True),
+            _record("light_recorder", enabled=True, provides=RECORDER),
+        ),
+    )
+    plugin = BetterMasPlugin(config=None, record=None)
+    plugin.bind_services(_FakeServiceRegistry())
+    _patch_plugin_startup(plugin)
+
+    asyncio.run(plugin.on_enable())
+
+    assert plugin.provides_services == {}
+    assert plugin._owns_replay_service is False
 
 
 def test_manifest_binds_settings_and_tools_overview():

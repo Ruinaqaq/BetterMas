@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def recorder_modules(monkeypatch):
-    pytest.importorskip("cv2")
     fake = types.ModuleType("auto_mas_core")
     fake.__path__ = []
 
@@ -97,6 +96,15 @@ def _plugin_config(tmp_path: Path, **overrides):
         )
     )
     return plugin, replay_dir
+
+
+def test_video_probe_requires_opencv_lazily(recorder_modules, monkeypatch):
+    recorder, _control = recorder_modules
+    monkeypatch.setitem(sys.modules, "cv2", None)
+    with pytest.raises(recorder.RecorderError, match="OpenCV"):
+        recorder._video_probe(Path("missing.mp4"))
+    with pytest.raises(recorder.RecorderError, match="OpenCV"):
+        recorder.merge_video_segments([Path("segment.mp4")], Path("out.mp4"), 30)
 
 
 def test_prune_recordings_time_mode_keeps_recent_and_unrelated_files(
@@ -293,6 +301,9 @@ def test_attach_to_notification_sends_replay_info(recorder_modules, monkeypatch,
     assert payload.title == "失败回放已保存 · BetterMas"
     assert "replay_demo.mp4" in payload.text
     assert "2.0 MB" in payload.text
+    assert "失败历史记录" in payload.text
+    assert "保存位置" not in payload.text
+    assert str(replay) not in payload.text
     assert options["include_system"] is False
     assert options["attempts"] == 1
 
@@ -497,5 +508,147 @@ def test_worker_controller_starts_and_saves_replay_locally(
     assert result.path == replay_dir / "replay_fake.mp4"
     assert result.archive_mode == "move"
     assert result.path.exists()
+
+
+def test_controller_defers_to_legacy_recorder_when_service_yielded(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    plugin._owns_replay_service = False
+    process = control.RunningSupportedProcess("BetterGI.exe", 1234, 1)
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [process])
+    monkeypatch.setattr(control, "current_process_session_id", lambda: 1)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "standby"
+    assert snapshot["messageKey"] == "legacyRecorder"
+    assert fake_daemon.instances == []
+    assert controller._runtime is None
+
+
+def test_worker_controller_sends_notification_asynchronously(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    _install_fake_daemon(monkeypatch, control)
+    plugin, replay_dir = _plugin_config(
+        tmp_path, Enabled=True, AttachToNotification=True
+    )
+    replay_dir.mkdir(parents=True)
+    calls = []
+
+    class _NotifyPayload:
+        def __init__(self, *, title, text, **kwargs):
+            self.title = title
+            self.text = text
+            self.kwargs = kwargs
+
+    class _Notify:
+        @staticmethod
+        async def send_global(payload, **options):
+            calls.append((payload, options))
+            return types.SimpleNamespace(succeeded=["test"], attempted=1, failed=[])
+
+    notify_mod = types.ModuleType("auto_mas_core.notify")
+    notify_mod.Notify = _Notify
+    notify_mod.NotifyPayload = _NotifyPayload
+    monkeypatch.setitem(sys.modules, "auto_mas_core.notify", notify_mod)
+    controller = control.RecorderController(
+        plugin, tmp_path / "recorder", worker=True
+    )
+
+    async def run():
+        await controller._tick()
+        result = await controller.save_replay(notify=True)
+        # 通知异步发送，不阻塞 save_replay 返回。
+        assert len(controller._notify_tasks) == 1
+        await controller._drain_notifications(timeout=2.0)
+        return result
+
+    result = asyncio.run(run())
+
+    assert result is not None
+    assert len(calls) == 1
+    payload, _options = calls[0]
+    assert "replay_fake.mp4" in payload.text
+    assert "失败历史记录" in payload.text
+    assert str(result.path) not in payload.text
+
+
+def test_restore_explorer_window_clears_topmost(recorder_modules, monkeypatch):
+    _recorder, control = recorder_modules
+    calls: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        control,
+        "_set_explorer_window_topmost",
+        lambda hwnd, topmost: calls.append((hwnd, topmost)) or True,
+    )
+
+    control._restore_explorer_window(4321)
+
+    assert calls == [(4321, False)]
+
+
+def test_daemon_save_replay_token_handshake_survives_consecutive_saves(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+    daemon = recorder.DaemonRecorder(
+        tmp_path / "data",
+        recorder.RecorderOptions(buffer_seconds=4, segment_seconds=2, fps=30),
+    )
+    daemon.buffer_dir.mkdir(parents=True)
+    daemon.ready_file.write_text("ok", encoding="utf-8")
+    daemon._task = types.SimpleNamespace(done=lambda: False)
+    tokens: list[str] = []
+
+    async def fake_daemon():
+        for _ in range(2):
+            deadline = time.monotonic() + 3.0
+            while not daemon.save_request.exists():
+                assert time.monotonic() < deadline, "save.request timeout"
+                await asyncio.sleep(0.01)
+            token = daemon.save_request.read_text(encoding="utf-8").strip()
+            tokens.append(token)
+            daemon.save_ready.write_text(token, encoding="utf-8")
+            deadline = time.monotonic() + 3.0
+            while True:
+                done_token = (
+                    daemon.save_done.read_text(encoding="utf-8").strip()
+                    if daemon.save_done.exists()
+                    else ""
+                )
+                if done_token == token:
+                    break
+                assert time.monotonic() < deadline, "save.done timeout"
+                await asyncio.sleep(0.01)
+            for path in (daemon.save_request, daemon.save_ready, daemon.save_done):
+                if path.exists():
+                    path.unlink()
+            daemon.save_ack.write_text(token, encoding="utf-8")
+
+    def fake_merge(buffer_dir, output, buffer_seconds, fps):
+        output.write_bytes(b"mp4")
+        return output
+
+    monkeypatch.setattr(recorder, "_merge_for_options", fake_merge)
+
+    async def run():
+        sim = asyncio.create_task(fake_daemon())
+        first = await daemon.save_replay(tmp_path / "out1")
+        assert not daemon.save_ack.exists()
+        second = await daemon.save_replay(tmp_path / "out2")
+        await asyncio.wait_for(sim, 2.0)
+        return first, second
+
+    first, second = asyncio.run(run())
+
+    assert first.is_file() and second.is_file()
+    assert len(tokens) == 2 and tokens[0] != tokens[1]
 
 
