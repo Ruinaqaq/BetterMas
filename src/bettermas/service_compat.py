@@ -7,14 +7,16 @@ BetterMas 先启用、官方插件后启用，冲突会转移到官方插件身�
 规则：
 - 注册表中只要存在官方 ``signflow`` 插件（无论当前启用还是停用），
   ``signflow.*`` 服务都由官方插件独占，BetterMas 不声明这些服务；
-- 官方 ``obs_replay``（OBS 失败回放）插件存在或已安装 ``auto_mas_obs_replay``
-  时，``obs.save_replay`` 由官方插件独占：BetterMas 不声明该服务也不启动
-  本地录屏，避免两个插件同时启用时抢注服务失败（OBS 失败回放不可用）；
+- 官方 ``obs_replay``（OBS 失败回放）插件**启用或正在切换**时，
+  ``obs.save_replay`` 由官方插件独占：BetterMas 不声明该服务也不启动
+  本地录屏；官方插件停用后，BetterMas 接管该服务并启用内置录屏；
+- worker 子执行器没有插件注册表时，为防与已安装官方包争抢，仍按安装状态
+  让出 ``obs.save_replay``；
 - 旧版 ``light_recorder`` 仅剩停用记录时不妨碍 BetterMas 接管
   ``obs.save_replay``；若旧插件仍启用（或状态未知），该服务仍归旧插件，
   BetterMas 让出并避免启动本地录屏形成双录屏；
 - 其他已加载插件声明了同名服务时同样让出；
-- 其余情况下，若服务解析器已能查到同名服务，也让出；
+- 其余情况下，若服务解析器已能查到同名服务，也让出（自己已注册的服务除外）；
 - 服务解析器查询抛异常时按“已占用”处理并记录 warning，不再继续冒险注册。
 """
 
@@ -34,6 +36,9 @@ OBS_REPLAY_SERVICE = "obs.save_replay"
 # 占用服务，下面查询服务解析器时仍会让出。
 LEGACY_RECORDER_PLUGIN = "light_recorder"
 PLUGIN_NAME_FALLBACK = "bettermas"
+OBS_REPLAY_ACTIVE_STATES = frozenset(
+    {"enabled", "enabling", "reloading", "disabling"}
+)
 
 logger = logging.getLogger("bettermas")
 
@@ -54,6 +59,81 @@ def _official_obs_replay_installed() -> bool:
         return importlib.util.find_spec(OFFICIAL_OBS_REPLAY_PACKAGE) is not None
     except (ImportError, ValueError):
         return False
+
+
+def _state_text(value: Any) -> str:
+    """把宿主 PluginState 枚举或字符串统一转成小写状态名。"""
+    return str(getattr(value, "value", value) or "").strip().lower()
+
+
+def official_obs_replay_active(
+    plugin_registry: Iterable[Any] | None = None,
+    *,
+    state_override: Any = None,
+) -> bool:
+    """官方 OBS 失败回放插件当前是否启用或处于启停切换中。
+
+    主进程按注册表记录的状态判断：官方插件停用时返回 False，让 BetterMas
+    接管 ``obs.save_replay``；官方插件启用/启用中/重载中/停用中时返回 True，
+    BetterMas 让出服务。旧版记录没有 ``state`` 字段时回退到 ``enabled``。
+    """
+    if state_override is not None:
+        return _state_text(state_override) in OBS_REPLAY_ACTIVE_STATES
+    for record in tuple(plugin_registry or ()):
+        info = getattr(record, "info", None)
+        if (
+            str(getattr(info, "plugin_name", "") or "")
+            != OFFICIAL_OBS_REPLAY_PLUGIN
+        ):
+            continue
+        state = getattr(info, "state", None)
+        if state is not None and _state_text(state):
+            return _state_text(state) in OBS_REPLAY_ACTIVE_STATES
+        enabled = getattr(info, "enabled", None)
+        if enabled is not None:
+            return bool(enabled)
+        return True
+    return False
+
+
+def resolve_service_registry(services: Any = None) -> Any:
+    """取得宿主真实的服务注册表，供运行期在官方 OBS 启停时切换服务归属。"""
+    candidates: list[Any] = []
+    if services is not None:
+        candidates.append(services)
+        candidates.append(getattr(services, "_registry", None))
+    try:
+        from auto_mas_core import plugin as plugin_sdk
+
+        candidates.append(getattr(plugin_sdk, "services", None))
+    except Exception:  # noqa: BLE001 - 旧宿主/worker 没有 SDK 注册表
+        pass
+    for registry in candidates:
+        if registry is None:
+            continue
+        if callable(getattr(registry, "register", None)) and callable(
+            getattr(registry, "unregister", None)
+        ):
+            return registry
+    return None
+
+
+def service_owner(services: Any, service_name: str) -> str | None:
+    """查询服务当前所有者；宿主不支持或被弱引用回收时返回 None。"""
+    if services is None:
+        return None
+    registry = getattr(services, "_registry", None) or services
+    lister = getattr(registry, "list_services", None)
+    if not callable(lister):
+        return None
+    try:
+        owners = lister()
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(owners, Mapping):
+        owner = owners.get(service_name)
+        return str(owner) if owner else None
+    return None
 
 
 def official_obs_replay_available(
@@ -108,6 +188,7 @@ def initial_provided_services(
     *,
     official_installed: bool | None = None,
     obs_replay_installed: bool | None = None,
+    obs_active_override: bool | None = None,
 ) -> dict[str, str]:
     """决定插件类级 ``provides_services`` 是否向宿主声明。
 
@@ -127,7 +208,18 @@ def initial_provided_services(
             for service_name, method_name in available.items()
             if not service_name.startswith("signflow.")
         }
-    if official_obs_replay_available(records, installed=obs_replay_installed):
+    if obs_active_override is not None:
+        obs_blocked = obs_active_override
+    elif records:
+        obs_blocked = official_obs_replay_active(records)
+    else:
+        installed = (
+            _official_obs_replay_installed()
+            if obs_replay_installed is None
+            else obs_replay_installed
+        )
+        obs_blocked = bool(installed)
+    if obs_blocked:
         available.pop(OBS_REPLAY_SERVICE, None)
     return available
 
@@ -151,6 +243,7 @@ def resolve_provided_services(
     plugin_registry: Iterable[Any] | None = None,
     *,
     plugin_name: str = "bettermas",
+    obs_active_override: bool | None = None,
 ) -> dict[str, str]:
     """按插件注册表与运行时服务表裁剪 BetterMas 实际声明的服务。
 
@@ -181,10 +274,15 @@ def resolve_provided_services(
                     available.pop(service_name, None)
             continue
         if other_name == OFFICIAL_OBS_REPLAY_PLUGIN:
-            # 官方 OBS 失败回放插件是 obs.save_replay 的标准所有者；即使它
-            # 当前停用，BetterMas 也始终让出，避免用户随后启用 OBS 失败回放时
-            # 因同名服务已被 bettermas 注册而启用失败。
-            available.pop(OBS_REPLAY_SERVICE, None)
+            # 官方 OBS 失败回放插件启用/切换中时让出；官方停用时由 BetterMas
+            # 接管 obs.save_replay，并监听状态变化在切换前释放服务。
+            active = (
+                obs_active_override
+                if obs_active_override is not None
+                else official_obs_replay_active((record,))
+            )
+            if active:
+                available.pop(OBS_REPLAY_SERVICE, None)
             continue
         if other_name == LEGACY_RECORDER_PLUGIN:
             info = getattr(record, "info", None)
@@ -219,6 +317,6 @@ def resolve_provided_services(
             )
             available.pop(service_name, None)
             continue
-        if occupied:
+        if occupied and service_owner(services, service_name) != plugin_name:
             available.pop(service_name, None)
     return available

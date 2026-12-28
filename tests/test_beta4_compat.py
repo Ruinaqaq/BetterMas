@@ -51,10 +51,21 @@ class _FakeServiceRegistry:
         self._services[name] = value
         self._owners[name] = owner
 
+    def unregister(self, name: str, *, owner: str | None = None) -> None:
+        if name not in self._services:
+            return
+        if owner is not None and self._owners.get(name) != owner:
+            return
+        self._services.pop(name, None)
+        self._owners.pop(name, None)
+
     def unregister_owner(self, owner: str) -> None:
         for name in [n for n, o in self._owners.items() if o == owner]:
             self._services.pop(name, None)
             self._owners.pop(name, None)
+
+    def list_services(self) -> dict[str, str]:
+        return dict(self._owners)
 
     def get(self, name: str, default: object = None) -> object:
         return self._services.get(name, default)
@@ -65,12 +76,15 @@ def _record(
     *,
     enabled: bool = True,
     provides: dict[str, str] | None = None,
+    state: str | None = None,
 ) -> types.SimpleNamespace:
     info = types.SimpleNamespace(
         plugin_name=plugin_name,
         enabled=enabled,
         source="installed",
     )
+    if state is not None:
+        info.state = state
     plugin_cls = None
     if provides is not None:
         plugin_cls = type(
@@ -124,7 +138,7 @@ def test_legacy_light_recorder_enabled_yields_obs_service(compat):
 
 
 def test_initial_services_yield_obs_when_official_obs_replay_present(compat):
-    """官方 OBS 失败回放插件存在或已安装时，类级也不声明 obs.save_replay。"""
+    """官方 OBS 启用/切换时让出；停用时允许接管；worker 仍按安装状态让出。"""
     assert (
         compat.initial_provided_services(
             RECORDER, [], obs_replay_installed=False
@@ -137,13 +151,14 @@ def test_initial_services_yield_obs_when_official_obs_replay_present(compat):
     )
     records = [
         _record("bettermas"),
-        _record("obs_replay", enabled=False, provides=RECORDER),
+        _record("obs_replay", enabled=False, state="disabled", provides=RECORDER),
     ]
+    # 官方 OBS 插件停用时，BetterMas 可以声明并接管 obs.save_replay。
     assert (
         compat.initial_provided_services(
             RECORDER, records, obs_replay_installed=False
         )
-        == {}
+        == RECORDER
     )
     mixed = {**DECLARED, **RECORDER}
     assert compat.initial_provided_services(
@@ -151,27 +166,60 @@ def test_initial_services_yield_obs_when_official_obs_replay_present(compat):
         records,
         official_installed=False,
         obs_replay_installed=False,
-    ) == DECLARED
+    ) == mixed
+    # 官方 OBS 启用后必须让出。
+    records[1] = _record(
+        "obs_replay", enabled=True, state="enabled", provides=RECORDER
+    )
+    assert (
+        compat.initial_provided_services(
+            mixed,
+            records,
+            official_installed=False,
+            obs_replay_installed=False,
+        )
+        == DECLARED
+    )
 
 
 def test_resolve_yields_obs_service_to_official_obs_replay(compat):
-    """官方 obs_replay 插件在注册表中（即使停用）时 BetterMas 始终让出回放服务。"""
+    """官方 obs_replay 停用时 BetterMas 接管，启用后让出。"""
     services = _FakeServiceRegistry()
     records = [
         _record("bettermas", enabled=True),
-        _record("obs_replay", enabled=False, provides=RECORDER),
+        _record("obs_replay", enabled=False, state="disabled", provides=RECORDER),
     ]
-    assert compat.resolve_provided_services(RECORDER, services, records) == {}
+    assert (
+        compat.resolve_provided_services(RECORDER, services, records) == RECORDER
+    )
+    # BetterMas 自己注册后再次判定仍应保留该服务，不应把自己的服务当占用。
+    _register_all(services, RECORDER, owner="bettermas")
+    assert (
+        compat.resolve_provided_services(RECORDER, services, records) == RECORDER
+    )
+    services.unregister_owner("bettermas")
 
-    # BetterMas 让出后，官方 OBS 插件可以正常注册并启用，不会撞名。
+    # 官方 OBS 启用后 BetterMas 让出，由官方注册同名服务。
+    records[1] = _record(
+        "obs_replay", enabled=True, state="enabled", provides=RECORDER
+    )
+    assert compat.resolve_provided_services(RECORDER, services, records) == {}
     _register_all(services, RECORDER, owner="obs_replay")
     assert services._owners == {"obs.save_replay": "obs_replay"}
 
-    records[1] = _record("obs_replay", enabled=True, provides=RECORDER)
-    provided = compat.resolve_provided_services(
-        {**DECLARED, **RECORDER}, services, records, plugin_name="bettermas"
-    )
-    assert provided == DECLARED
+
+def test_obs_replay_active_state_transitions(compat):
+    """官方 OBS 启停切换过程中保持让出，真正落 disabled 后才允许接管。"""
+    record = _record("obs_replay", enabled=False, state="disabled")
+    records = [_record("bettermas"), record]
+    for state in ("enabling", "enabled", "reloading", "disabling"):
+        record.info.state = state
+        assert compat.official_obs_replay_active(records) is True
+    for state in ("disabled", "unloaded", "fault_runtime"):
+        record.info.state = state
+        assert compat.official_obs_replay_active(records) is False
+    assert compat.official_obs_replay_active([], state_override="enabling") is True
+    assert compat.official_obs_replay_active([], state_override="disabled") is False
 
 
 def test_signflow_enabled_first_then_bettermas(compat):
@@ -643,20 +691,21 @@ def test_bettermas_plugin_yields_obs_service_when_legacy_enabled(
     assert plugin._replay_service_standby_key == "legacyRecorder"
 
 
-def test_bettermas_plugin_yields_obs_service_to_official_obs_replay(
+def test_bettermas_plugin_switches_obs_service_with_official_state(
     plugin_module, monkeypatch
 ):
-    """官方 OBS 失败回放插件存在时 BetterMas 让出 obs.save_replay 且不启动本地录屏。"""
+    """官方 OBS 停用时 BetterMas 接管录屏，官方启用时动态让出并可再接管。"""
     BetterMasPlugin = plugin_module.BetterMasPlugin
     live_compat = importlib.import_module("bettermas.service_compat")
     monkeypatch.setattr(live_compat, "official_signflow_available", lambda *a, **k: True)
+    records = [
+        _record("bettermas", enabled=True),
+        _record("obs_replay", enabled=False, state="disabled", provides=RECORDER),
+    ]
     monkeypatch.setattr(
         plugin_module,
         "_plugin_registry_records",
-        lambda: (
-            _record("bettermas", enabled=True),
-            _record("obs_replay", enabled=False, provides=RECORDER),
-        ),
+        lambda: tuple(records),
     )
     services = _FakeServiceRegistry()
     plugin = BetterMasPlugin(config=None, record=None)
@@ -665,12 +714,36 @@ def test_bettermas_plugin_yields_obs_service_to_official_obs_replay(
 
     asyncio.run(plugin.on_enable())
 
+    # 官方 OBS 禁用：BetterMas 接管并被宿主登记 obs.save_replay。
+    assert plugin.provides_services == RECORDER
+    assert plugin._owns_replay_service is True
+    assert plugin._replay_service_standby_key == ""
+    services.register("obs.save_replay", object(), owner="bettermas")
+
+    # 官方 OBS 开始启用：在它注册服务前，BetterMas 立即释放同名服务。
+    records[1].info.enabled = True
+    records[1].info.state = "enabling"
+    plugin._on_obs_record_changed(
+        None, types.SimpleNamespace(field="state", value="enabling")
+    )
     assert plugin.provides_services == {}
     assert plugin._owns_replay_service is False
     assert plugin._replay_service_standby_key == "officialObsReplay"
-    # BetterMas 让出后，官方 OBS 失败回放插件注册同名服务不会冲突。
+    assert "obs.save_replay" not in services._owners
     services.register("obs.save_replay", object(), owner="obs_replay")
     assert services._owners == {"obs.save_replay": "obs_replay"}
+
+    # 官方 OBS 禁用：宿主先注销官方服务，BetterMas 自动接管并恢复内置录屏。
+    records[1].info.enabled = False
+    records[1].info.state = "disabled"
+    services.unregister("obs.save_replay", owner="obs_replay")
+    plugin._on_obs_record_changed(
+        None, types.SimpleNamespace(field="state", value="disabled")
+    )
+    assert plugin.provides_services == RECORDER
+    assert plugin._owns_replay_service is True
+    assert plugin._replay_service_standby_key == ""
+    assert services._owners == {"obs.save_replay": "bettermas"}
 
 
 def test_manifest_binds_settings_and_tools_overview():

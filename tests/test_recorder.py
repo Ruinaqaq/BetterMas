@@ -956,6 +956,15 @@ def test_controller_defers_to_official_obs_replay_when_service_yielded(
     # 让出服务后即使被调用也不能保存本地回放。
     assert asyncio.run(controller.save_replay(notify=False)) is None
 
+    # 官方 OBS 停用、BetterMas 重新接管后，下一次巡检应清除让位提示。
+    plugin._owns_replay_service = True
+    plugin._replay_service_standby_key = ""
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [])
+    asyncio.run(controller._tick())
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "standby"
+    assert snapshot["messageKey"] == "standby"
+
 
 def test_worker_controller_sends_notification_asynchronously(
     recorder_modules, monkeypatch, tmp_path

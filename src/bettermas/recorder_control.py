@@ -723,6 +723,13 @@ class RecorderController:
                 if self._runtime is None:
                     self._idle_since = None
                     self._set_state("standby")
+                    if self._message_key in {
+                        "officialObsReplay",
+                        "legacyRecorder",
+                    }:
+                        # 官方 OBS 停用后重新拿回回放服务时，清除之前让位提示。
+                        self._message_key = "standby"
+                        self._message_detail = ""
                     return
                 if self._idle_since is None:
                     self._idle_since = loop.time()
