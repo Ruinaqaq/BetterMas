@@ -532,6 +532,30 @@ def test_controller_defers_to_legacy_recorder_when_service_yielded(
     assert controller._runtime is None
 
 
+def test_controller_defers_to_official_obs_replay_when_service_yielded(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    plugin._owns_replay_service = False
+    plugin._replay_service_standby_key = "officialObsReplay"
+    process = control.RunningSupportedProcess("BetterGI.exe", 1234, 1)
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [process])
+    monkeypatch.setattr(control, "current_process_session_id", lambda: 1)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    snapshot = controller.snapshot()
+    assert snapshot["state"] == "standby"
+    assert snapshot["messageKey"] == "officialObsReplay"
+    assert fake_daemon.instances == []
+    assert controller._runtime is None
+    # 让出服务后即使被调用也不能保存本地回放。
+    assert asyncio.run(controller.save_replay(notify=False)) is None
+
+
 def test_worker_controller_sends_notification_asynchronously(
     recorder_modules, monkeypatch, tmp_path
 ):

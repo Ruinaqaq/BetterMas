@@ -634,6 +634,7 @@
   "plugins.bettermas.config.settings.recorder.msg.idle": "Enable the failure recorder to keep recent footage buffered in the background",
   "plugins.bettermas.config.settings.recorder.msg.standby": "No supported game or emulator is running, so recording is paused to save resources. Buffering starts automatically when you start a game or run a script",
   "plugins.bettermas.config.settings.recorder.msg.legacyRecorder": "The legacy failure recorder plugin is still enabled and owns replay saving, so the built-in recorder will not start. Disable the legacy plugin first or restart AUTO-MAS",
+  "plugins.bettermas.config.settings.recorder.msg.officialObsReplay": "The official OBS Failure Replay plugin is detected and owns replay saving, so the built-in recorder will not start. Use the official OBS Failure Replay tool to save failure replays",
   "plugins.bettermas.config.settings.recorder.msg.sessionRecording": "A desktop session is running in a separate session. Failure recording is handled inside that session, so the main desktop is not recorded again",
   "plugins.bettermas.config.settings.recorder.msg.starting": "Starting built-in recorder…",
   "plugins.bettermas.config.settings.recorder.msg.buffering": "Buffering the last {seconds} seconds in the background",

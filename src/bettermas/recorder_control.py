@@ -402,11 +402,17 @@ class RecorderController:
         return bool(getattr(self._group(), "AttachToNotification", False))
 
     def _owns_replay_service(self) -> bool:
-        """旧版 light_recorder 或其他插件占用 obs.save_replay 时由对方接管。"""
+        """官方 OBS 回放 / 旧版 light_recorder 或其他插件占用 obs.save_replay 时由对方接管。"""
         plugin = self._plugin
         if hasattr(plugin, "_owns_replay_service"):
             return bool(getattr(plugin, "_owns_replay_service"))
         return True
+
+    def _standby_message_key(self) -> str:
+        """录制器让出回放服务时的待命提示：官方 OBS 插件与旧版插件区分显示。"""
+        plugin = self._plugin
+        key = str(getattr(plugin, "_replay_service_standby_key", "") or "")
+        return key or "legacyRecorder"
 
     def configured_clean_days(self) -> int:
         """自动清理单独设置的保留天数；0 表示跟随日志汇总天数。"""
@@ -626,7 +632,7 @@ class RecorderController:
             self._idle_since = None
             self._remote_active = False
             self._set_state("standby")
-            self._message_key = "legacyRecorder"
+            self._message_key = self._standby_message_key()
             self._message_detail = ""
             return
         try:
@@ -850,7 +856,7 @@ class RecorderController:
     async def save_replay(self, *, notify: bool = True) -> ReplayResult | None:
         if sys.platform != "win32":
             return None
-        if not self.enabled():
+        if not self.enabled() or not self._owns_replay_service():
             return None
         lock = self._ensure_lock()
         async with lock:

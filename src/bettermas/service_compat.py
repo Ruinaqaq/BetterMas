@@ -1,12 +1,15 @@
-"""跨插件服务让位规则：避免与新版官方 SignFlow 重名。
+"""跨插件服务让位规则：避免与官方插件重名。
 
 AUTO-MAS 的插件服务注册表不允许不同所有者注册同名服务，而且注册发生在
 ``on_enable()`` 之后。因此 BetterMas 不能只看“此刻是否已被占用”——如果
-BetterMas 先启用、官方 SignFlow 后启用，冲突会转移到官方插件身上。
+BetterMas 先启用、官方插件后启用，冲突会转移到官方插件身上。
 
 规则：
 - 注册表中只要存在官方 ``signflow`` 插件（无论当前启用还是停用），
   ``signflow.*`` 服务都由官方插件独占，BetterMas 不声明这些服务；
+- 官方 ``obs_replay``（OBS 失败回放）插件存在或已安装 ``auto_mas_obs_replay``
+  时，``obs.save_replay`` 由官方插件独占：BetterMas 不声明该服务也不启动
+  本地录屏，避免两个插件同时启用时抢注服务失败（OBS 失败回放不可用）；
 - 旧版 ``light_recorder`` 仅剩停用记录时不妨碍 BetterMas 接管
   ``obs.save_replay``；若旧插件仍启用（或状态未知），该服务仍归旧插件，
   BetterMas 让出并避免启动本地录屏形成双录屏；
@@ -23,6 +26,9 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 OFFICIAL_SIGNFLOW_PLUGIN = "signflow"
+OFFICIAL_OBS_REPLAY_PLUGIN = "obs_replay"
+OFFICIAL_OBS_REPLAY_PACKAGE = "auto_mas_obs_replay"
+OBS_REPLAY_SERVICE = "obs.save_replay"
 # 旧版独立「失败录屏」插件已并入 BetterMas：其本地目录记录在停用后仍留在
 # 注册表中，不再允许它挡住 BetterMas 的 obs.save_replay；若它仍在运行并
 # 占用服务，下面查询服务解析器时仍会让出。
@@ -39,6 +45,40 @@ def _official_signflow_installed() -> bool:
         return importlib.util.find_spec(OFFICIAL_SIGNFLOW_PLUGIN) is not None
     except (ImportError, ValueError):
         return False
+
+
+def _official_obs_replay_installed() -> bool:
+    """环境中是否已安装官方 OBS 失败回放包 ``auto_mas_obs_replay``。"""
+
+    try:
+        return importlib.util.find_spec(OFFICIAL_OBS_REPLAY_PACKAGE) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def official_obs_replay_available(
+    plugin_registry: Iterable[Any] | None = None,
+    *,
+    installed: bool | None = None,
+) -> bool:
+    """官方 OBS 失败回放插件是否存在。
+
+    主进程可读取插件注册表，worker 子执行器没有 ``plugin_registry``，按环境
+    中是否已安装官方 ``auto_mas_obs_replay`` 包判断。任一来源为真即视为官方
+    插件存在，由官方独占 ``obs.save_replay``，保证两个插件无论启用顺序都能
+    共存而不是在注册同名服务时失败。
+    """
+
+    for record in tuple(plugin_registry or ()):
+        info = getattr(record, "info", None)
+        if (
+            str(getattr(info, "plugin_name", "") or "")
+            == OFFICIAL_OBS_REPLAY_PLUGIN
+        ):
+            return True
+    if installed is None:
+        installed = _official_obs_replay_installed()
+    return bool(installed)
 
 
 def official_signflow_available(
@@ -67,11 +107,12 @@ def initial_provided_services(
     plugin_registry: Iterable[Any] | None = None,
     *,
     official_installed: bool | None = None,
+    obs_replay_installed: bool | None = None,
 ) -> dict[str, str]:
     """决定插件类级 ``provides_services`` 是否向宿主声明。
 
     宿主在主进程收集 worker 的服务插件时读的是**类属性**而不是实例属性，
-    因此官方 SignFlow 存在时必须在类级就不再声明 ``signflow.*``；否则
+    因此官方插件存在时必须在类级就不再声明同名服务；否则
     ``collect_service_plugins()`` 可能把 BetterMas 选成服务提供者，worker
     内又会与官方插件争抢同名服务。
     """
@@ -79,15 +120,16 @@ def initial_provided_services(
     available = dict(declared)
     if not available:
         return available
-    if not official_signflow_available(
-        plugin_registry, installed=official_installed
-    ):
-        return available
-    return {
-        service_name: method_name
-        for service_name, method_name in available.items()
-        if not service_name.startswith("signflow.")
-    }
+    records = tuple(plugin_registry or ())
+    if official_signflow_available(records, installed=official_installed):
+        available = {
+            service_name: method_name
+            for service_name, method_name in available.items()
+            if not service_name.startswith("signflow.")
+        }
+    if official_obs_replay_available(records, installed=obs_replay_installed):
+        available.pop(OBS_REPLAY_SERVICE, None)
+    return available
 
 
 def plugin_name_or_default(
@@ -138,6 +180,12 @@ def resolve_provided_services(
                 if service_name.startswith("signflow."):
                     available.pop(service_name, None)
             continue
+        if other_name == OFFICIAL_OBS_REPLAY_PLUGIN:
+            # 官方 OBS 失败回放插件是 obs.save_replay 的标准所有者；即使它
+            # 当前停用，BetterMas 也始终让出，避免用户随后启用 OBS 失败回放时
+            # 因同名服务已被 bettermas 注册而启用失败。
+            available.pop(OBS_REPLAY_SERVICE, None)
+            continue
         if other_name == LEGACY_RECORDER_PLUGIN:
             info = getattr(record, "info", None)
             enabled = getattr(info, "enabled", None)
@@ -148,7 +196,7 @@ def resolve_provided_services(
                 continue
             # 旧插件仍启用 / 状态未知：obs.save_replay 仍归旧插件，BetterMas 让出，
             # 避免后启用的旧插件与 BetterMas 注册同名服务冲突或形成双录屏。
-            available.pop("obs.save_replay", None)
+            available.pop(OBS_REPLAY_SERVICE, None)
             continue
         other_cls = getattr(record, "_plugin_cls", None)
         other_provides = getattr(other_cls, "provides_services", None) or ()

@@ -44,6 +44,7 @@ from .recorder_control import RecorderController
 from .runtime import RuntimeController, RuntimeSettings
 from .service_compat import (
     initial_provided_services,
+    official_obs_replay_available,
     plugin_name_or_default,
     resolve_provided_services,
 )
@@ -721,6 +722,7 @@ class BetterMasPlugin(ToolPlugin):
         self._runtime: RuntimeController | None = None
         self._recorder: RecorderController | None = None
         self._owns_replay_service = True
+        self._replay_service_standby_key = ""
         self._activity_task: asyncio.Task[None] | None = None
         self._activity_lock = asyncio.Lock()
         self._activity_startup_sync_done = False
@@ -754,9 +756,15 @@ class BetterMasPlugin(ToolPlugin):
         # 宿主 collect_service_plugins() 读的是类属性，同步写回确保它按
         # 当前环境选择官方 SignFlow，而不是继续把 BetterMas 当作服务提供者。
         type(self).provides_services = dict(resolved)
-        # 旧版 light_recorder 仍启用或服务已被其他插件占用时，BetterMas 让出
-        # obs.save_replay；此时控制器不能启动本地录屏，避免双录屏与资源浪费。
+        # 官方 OBS 失败回放插件或旧版 light_recorder 存在/占用时让出
+        # obs.save_replay；此时控制器不能启动本地录屏，避免服务注册冲突与双录屏。
         self._owns_replay_service = "obs.save_replay" in resolved
+        if self._owns_replay_service:
+            self._replay_service_standby_key = ""
+        elif official_obs_replay_available(records):
+            self._replay_service_standby_key = "officialObsReplay"
+        else:
+            self._replay_service_standby_key = "legacyRecorder"
         try:
             runtime = self._get_runtime()
             runtime.attach()
@@ -2588,9 +2596,10 @@ class BetterMasPlugin(ToolPlugin):
         }
 
 
-# 类级声明在导入时按环境裁剪：官方 SignFlow 已存在时，宿主收集 worker
-# 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的兼容声明。
-# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方 SignFlow，
+# 类级声明在导入时按环境裁剪：官方 SignFlow / OBS 失败回放插件已存在时，
+# 宿主收集 worker 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的
+# 兼容声明。
+# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方插件，
 # 需重载 BetterMas 或重启宿主才会重新计算类级声明。
 _DECLARED_SERVICES = dict(BetterMasPlugin.provides_services)
 BetterMasPlugin.provides_services = initial_provided_services(
