@@ -15,10 +15,16 @@ keywords = [
   "auto-mas-plugin",
   "auto-mas-id:bettermas",
 ]
-dependencies = ["auto-mas-core>=5.10.0b1,<6", "httpx>=0.25", "pycryptodome>=3.20"]
+dependencies = [
+  "auto-mas-core>=5.10.0b1,<6",
+  "httpx>=0.25",
+  "pycryptodome>=3.20",
+  "opencv-python==4.10.0.84; sys_platform == 'win32'",
+  "pywin32==310; sys_platform == 'win32'",
+]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.25", "pycryptodome>=3.20", "pillow>=10"]
+dev = ["pytest>=8", "httpx>=0.25", "pycryptodome>=3.20", "pillow>=10", "opencv-python==4.10.0.84; sys_platform == 'win32'"]
 
 [project.urls]
 Homepage = "https://github.com/Ruinaqaq/BetterMas"
@@ -31,4 +37,4 @@ where = ["src"]
 include = ["bettermas", "bettermas.*"]
 
 [tool.setuptools.package-data]
-bettermas = ["ui/*", "ui/assets/*", "ui/assets/activity/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png", "item_icons.json", "builtin_icons/*.png"]
+bettermas = ["ui/*", "ui/assets/*", "ui/assets/activity/*", "i18n/*.json", "bin/*.exe", "auto_mas_icon.png", "item_icons.json", "builtin_icons/*.png", "vendor/light_recorder/*.cs", "vendor/light_recorder/*.cmd", "vendor/light_recorder/*.md", "vendor/light_recorder/*.ico"]

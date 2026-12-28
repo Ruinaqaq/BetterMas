@@ -28,6 +28,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     const act = (d && d.activity) || {}
     const actSummary = act.summary || {}
     const log = (d && d.log) || {}
+    const rec = (d && d.recorder) || {}
     const sf = (d && d.signflow) || {}
     const sfSummary = sf.summary || {}
     const on = t('tools.common.on')
@@ -126,6 +127,53 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       },
     ]
 
+    const recState = String(rec.state || 'stopped')
+    const recResolution = ['original', '1440p', '1080p', '720p', '480p'].includes(rec.resolution)
+      ? rec.resolution
+      : 'original'
+    const recorderTags = [
+      { label: rec.enabled ? enabled : disabled, tone: rec.enabled ? 'emerald' : 'slate' },
+    ]
+    if (rec.enabled) {
+      const recStateLabel =
+        recState === 'running'
+          ? t('settings.recorder.status.running')
+          : recState === 'starting'
+            ? t('settings.recorder.status.starting')
+            : recState === 'error'
+              ? t('settings.recorder.status.error')
+              : t('settings.recorder.status.waiting')
+      recorderTags.push({
+        label: recStateLabel,
+        tone:
+          recState === 'running'
+            ? 'emerald'
+            : recState === 'starting'
+              ? 'sky'
+              : recState === 'error'
+                ? 'rose'
+                : 'slate',
+      })
+    }
+    recorderTags.push(
+      {
+        label: t('settings.recorder.profileTag', {
+          resolution: t(`settings.recorder.resolution.${recResolution}`),
+          fps: Number(rec.fps) || 30,
+        }),
+        tone: 'indigo',
+      },
+      {
+        label: t('settings.recorder.bufferTag', {
+          seconds: Number(rec.bufferSeconds) || 30,
+        }),
+        tone: 'amber',
+      }
+    )
+    if (rec.enabled && recState === 'error') {
+      recorderTags.push({ label: t('tools.kanban.chip.attention'), tone: 'rose' })
+    }
+
     const sfDone = Number(sfSummary.done) || 0
     const sfTotal = Number(sfSummary.total) || 0
     const sfCommunities = Array.isArray(sf.communities)
@@ -202,7 +250,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         id: 'log',
         title: t('tools.kanban.col.log'),
         accent: '#10b981',
-        cards: [card('log', t('settings.log.title'), logTags)],
+        cards: [
+          card('log', t('settings.log.title'), logTags),
+          card('recorder', t('settings.recorder.title'), recorderTags),
+        ],
       },
     ]
   }

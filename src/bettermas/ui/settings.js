@@ -60,7 +60,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     }
   }
 
-  const FOCUS_SETTING_KEYS = ['autoLogin', 'resolution', 'ime', 'activity', 'log', 'signflow']
+  const FOCUS_SETTING_KEYS = ['autoLogin', 'resolution', 'ime', 'activity', 'log', 'signflow', 'recorder']
 
   function readFocusSettingKey() {
     try {
@@ -215,8 +215,44 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         resolution: { enabled: false, restore: true, rules: [] },
         ime: { enabled: false, lock: false, restore: true },
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
+        recorder: {
+          enabled: false,
+          resolution: 'original',
+          fps: 30,
+          bufferSeconds: 30,
+          segmentSeconds: 8,
+          showCursor: true,
+          hardwareEncoding: true,
+          attachToNotification: false,
+          saveDir: '',
+          autoCleanMode: 'off',
+          autoCleanDays: 0,
+          autoCleanSizeGB: 5,
+        },
       })
-      const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
+      // 录屏运行状态（与可编辑配置分开：状态由后台录屏进程巡检刷新，不参与自动保存快照）。
+      const recorderRuntime = reactive({
+        loaded: false,
+        loading: false,
+        state: 'stopped',
+        error: '',
+        messageKey: 'idle',
+        messageDetail: '',
+        lastFailed: false,
+        lastPath: '',
+        testing: false,
+        savingReplay: false,
+        pickingDir: false,
+        effectiveSaveDir: '',
+        saveDirError: '',
+        cleanupDays: 7,
+      })
+      const RECORDER_RESOLUTIONS = ['original', '1440p', '1080p', '720p', '480p']
+      const RECORDER_FPS_OPTIONS = [15, 24, 30, 60]
+      const RECORDER_BUFFER_OPTIONS = [15, 30, 45, 60]
+      const RECORDER_SEGMENT_OPTIONS = [4, 6, 8, 10, 15]
+      const RECORDER_CLEAN_MODES = ['off', 'time', 'size']
+      const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
       // 乐观开关：按卡片记录正在提交的开关字段；失败时回滚到点击前上下文并给出行内提示。
       const behaviorToggleUi = reactive({
         resolution: { pending: false, field: '', error: '', errorField: '' },
@@ -224,21 +260,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         log: { pending: false, field: '', error: '', errorField: '' },
         activity: { pending: false, field: '', error: '', errorField: '' },
         signflow: { pending: false, field: '', error: '', errorField: '' },
+        recorder: { pending: false, field: '', error: '', errorField: '' },
       })
-      const behaviorWatchSuppressed = { resolution: false, ime: false, log: false, activity: false, signflow: false }
+      const behaviorWatchSuppressed = { resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false }
       // 签到账号开关：按账号 uid 单独维护乐观 pending / 失败回滚提示。
       const signflowAccountOptimistic = reactive({})
       const EMPTY_ACCOUNT_OPTIMISTIC = { pending: false, error: '' }
       const accountOptimisticOf = uid => signflowAccountOptimistic[String(uid || '')] || EMPTY_ACCOUNT_OPTIMISTIC
       // 各功能卡片每次进入设置页都默认收起（无论是否启用）。
-      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
+      const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
       // 各功能卡片各自的已保存快照，用于判断是否存在未保存修改。
-      const behaviorBaseline = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '' })
-      const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false })
-      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '' })
-      const behaviorSavePromises = { resolution: null, ime: null, log: null, activity: null, signflow: null }
+      const behaviorBaseline = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '', recorder: '' })
+      const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
+      const behaviorAutoError = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '', recorder: '' })
+      const behaviorSavePromises = { resolution: null, ime: null, log: null, activity: null, signflow: null, recorder: null }
       const BEHAVIOR_AUTO_SAVE_DELAY = 600
-      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null, signflow: null }
+      const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null, signflow: null, recorder: null }
       let behaviorSaveChain = Promise.resolve()
       let focusApplied = false
       const focusExpandingKey = ref('')
@@ -893,6 +930,36 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           autoAfterTask: Boolean(behavior.log.autoAfterTask),
           days: Number(behavior.log.days) || 7,
           attachToNotification: Boolean(behavior.log.attachToNotification),
+        })
+      }
+
+      function recorderCleanSizeGB() {
+        const value = Number(behavior.recorder.autoCleanSizeGB)
+        if (!Number.isFinite(value) || value <= 0) return 5
+        return Math.round(Math.max(0.1, Math.min(500, value)) * 100) / 100
+      }
+
+      function recorderCleanDays() {
+        const value = Math.round(Number(behavior.recorder.autoCleanDays) || 0)
+        return Math.max(0, Math.min(30, value))
+      }
+
+      function recorderSnapshot() {
+        return JSON.stringify({
+          enabled: Boolean(behavior.recorder.enabled),
+          resolution: String(behavior.recorder.resolution || 'original'),
+          fps: Number(behavior.recorder.fps) || 30,
+          bufferSeconds: Number(behavior.recorder.bufferSeconds) || 30,
+          segmentSeconds: Number(behavior.recorder.segmentSeconds) || 8,
+          showCursor: Boolean(behavior.recorder.showCursor),
+          hardwareEncoding: Boolean(behavior.recorder.hardwareEncoding),
+          attachToNotification: Boolean(behavior.recorder.attachToNotification),
+          saveDir: String(behavior.recorder.saveDir || '').trim(),
+          autoCleanMode: RECORDER_CLEAN_MODES.includes(behavior.recorder.autoCleanMode)
+            ? behavior.recorder.autoCleanMode
+            : 'off',
+          autoCleanDays: recorderCleanDays(),
+          autoCleanSizeGB: recorderCleanSizeGB(),
         })
       }
 
@@ -2440,6 +2507,36 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.log.attachToNotification = logValues.AttachToNotification === true
         const savedDays = Number(logValues.Days)
         behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
+        const recorderValues = values.Recorder || {}
+        behavior.recorder.enabled = Boolean(recorderValues.Enabled)
+        behavior.recorder.resolution = RECORDER_RESOLUTIONS.includes(recorderValues.Resolution)
+          ? recorderValues.Resolution
+          : 'original'
+        behavior.recorder.fps = RECORDER_FPS_OPTIONS.includes(Number(recorderValues.Fps))
+          ? Number(recorderValues.Fps)
+          : 30
+        const savedBuffer = Number(recorderValues.BufferSeconds)
+        behavior.recorder.bufferSeconds = Number.isFinite(savedBuffer) && savedBuffer >= 5 && savedBuffer <= 60
+          ? Math.round(savedBuffer)
+          : 30
+        const savedSegment = Number(recorderValues.SegmentSeconds)
+        behavior.recorder.segmentSeconds = Number.isFinite(savedSegment) && savedSegment >= 3 && savedSegment <= 30
+          ? Math.round(savedSegment)
+          : 8
+        behavior.recorder.showCursor = recorderValues.ShowCursor !== false
+        behavior.recorder.hardwareEncoding = recorderValues.HardwareEncoding !== false
+        behavior.recorder.attachToNotification = recorderValues.AttachToNotification === true
+        behavior.recorder.saveDir = String(recorderValues.SaveDir || '').trim()
+        behavior.recorder.autoCleanMode = RECORDER_CLEAN_MODES.includes(
+          recorderValues.AutoCleanMode
+        )
+          ? recorderValues.AutoCleanMode
+          : 'off'
+        const savedCleanDays = Math.round(Number(recorderValues.AutoCleanDays) || 0)
+        behavior.recorder.autoCleanDays = Math.max(0, Math.min(30, savedCleanDays))
+        const savedCleanSize = Number(recorderValues.AutoCleanSizeGB)
+        behavior.recorder.autoCleanSizeGB =
+          Number.isFinite(savedCleanSize) && savedCleanSize > 0 ? savedCleanSize : 5
         const signflowValues = values.SignFlow || {}
         signflow.enabled = Boolean(signflowValues.Enabled)
         signflow.autoOnStartup = signflowValues.AutoOnStartup !== false
@@ -2456,14 +2553,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behaviorBaseline.ime = imeSnapshot()
         behaviorBaseline.log = logSnapshot()
         behaviorBaseline.signflow = signflowSnapshot()
+        behaviorBaseline.recorder = recorderSnapshot()
         behaviorLeaveAlert.resolution = false
         behaviorLeaveAlert.ime = false
         behaviorLeaveAlert.log = false
         behaviorLeaveAlert.signflow = false
+        behaviorLeaveAlert.recorder = false
         behaviorAutoError.resolution = ''
         behaviorAutoError.ime = ''
         behaviorAutoError.log = ''
         behaviorAutoError.signflow = ''
+        behaviorAutoError.recorder = ''
         Object.keys(behaviorToggleUi).forEach(key => {
           const ui = behaviorToggleUi[key]
           ui.pending = false
@@ -2486,6 +2586,134 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (Number.isNaN(date.getTime())) return String(isoText)
         const pad = value => String(value).padStart(2, '0')
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+      }
+
+      function applyRecorderStatus(data) {
+        if (!data || typeof data !== 'object') return
+        recorderRuntime.state = String(data.state || 'stopped')
+        recorderRuntime.error = String(data.error || '')
+        recorderRuntime.messageKey = String(data.messageKey || 'idle')
+        recorderRuntime.messageDetail = String(data.messageDetail || '')
+        recorderRuntime.lastFailed = Boolean(data.lastFailed)
+        recorderRuntime.lastPath = String(data.lastPath || '')
+        recorderRuntime.testing = Boolean(data.testing)
+        recorderRuntime.savingReplay = Boolean(data.savingReplay)
+        recorderRuntime.effectiveSaveDir = String(data.effectiveSaveDir || '')
+        recorderRuntime.saveDirError = String(data.saveDirError || '')
+        const cleanupDays = Number(data.cleanupDays)
+        if (Number.isFinite(cleanupDays) && cleanupDays > 0) {
+          recorderRuntime.cleanupDays = Math.round(cleanupDays)
+        }
+        recorderRuntime.loaded = true
+      }
+
+      function recorderMessageText() {
+        const key = recorderRuntime.messageKey || 'idle'
+        return t(`settings.recorder.msg.${key}`, {
+          detail: recorderRuntime.messageDetail || '',
+          seconds: behavior.recorder.bufferSeconds,
+        })
+      }
+
+      async function loadRecorderStatus(silent = false) {
+        if (recorderRuntime.loading) return
+        if (!silent) recorderRuntime.loading = true
+        try {
+          const result = await panel.request('GET', '/recorder')
+          if (result?.ok && result.data?.code === 200) {
+            applyRecorderStatus(result.data.data)
+          }
+        } catch {
+          // 状态读取失败不影响设置页其它卡片；展开录屏卡片或手动操作时会再次刷新。
+        } finally {
+          if (!silent) recorderRuntime.loading = false
+        }
+      }
+
+      async function ensureRecorderSaved() {
+        if (!behaviorDirty.recorder.value) return true
+        return await autoSaveBehavior('recorder')
+      }
+
+      async function testRecorder() {
+        if (recorderRuntime.testing) return
+        if (!(await ensureRecorderSaved())) return
+        recorderRuntime.testing = true
+        try {
+          const result = await panel.request('POST', '/recorder/test', {})
+          const snapshot = result?.data?.data
+          if (snapshot) applyRecorderStatus(snapshot)
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.recorder.testFailed'))
+          }
+          showVerifyToast('ok', t('settings.recorder.testSavedToast'))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.recorder.testFailed'))
+          )
+        } finally {
+          recorderRuntime.testing = false
+          await loadRecorderStatus(true)
+        }
+      }
+
+      async function openRecorderLocation() {
+        try {
+          const result = await panel.request('POST', '/recorder/open_location', {})
+          const snapshot = result?.data?.data
+          if (snapshot) applyRecorderStatus(snapshot)
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.recorder.openFailed'))
+          }
+          showVerifyToast('ok', t('settings.recorder.opened'))
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.recorder.openFailed'))
+          )
+        }
+      }
+
+      async function pickRecorderDir() {
+        if (recorderRuntime.pickingDir) return
+        recorderRuntime.pickingDir = true
+        try {
+          try {
+            window.focus()
+          } catch {
+            // 某些内嵌/浏览器环境不允许脚本主动聚焦窗口，忽略即可。
+          }
+          const current = String(behavior.recorder.saveDir || '').trim()
+          const result = await panel.pickPath({
+            mode: 'folder',
+            title: t('settings.recorder.chooseDirTitle'),
+            defaultPath: current || String(recorderRuntime.effectiveSaveDir || '').trim() || undefined,
+          })
+          if (!result || result.cancelled) return
+          if (result.ok === false) {
+            showVerifyToast(
+              'fail',
+              t(
+                result.code === 'unavailable'
+                  ? 'settings.recorder.pickUnavailable'
+                  : 'settings.recorder.pickDirFailed'
+              )
+            )
+            return
+          }
+          const selected = String(result.path || '').trim()
+          if (!selected) return
+          behavior.recorder.saveDir = selected
+          await autoSaveBehavior('recorder')
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.recorder.pickDirFailed'))
+          )
+        } finally {
+          recorderRuntime.pickingDir = false
+        }
       }
 
       // 活动日历的时间都是后端按北京时间（+08:00）输出的 ISO 串，直接截取月日时分，避免受本机时区影响。
@@ -2643,6 +2871,78 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         } catch {
           // 刷新失败不影响已保存结果，下次进入设置页会重新拉取。
+        }
+      }
+
+      async function saveRecorder() {
+        const savedSnapshot = recorderSnapshot()
+        behaviorSaving.recorder = true
+        behaviorAutoError.recorder = ''
+        try {
+          const saved = await panel.saveConfig(
+            [
+              { group: 'Recorder', field: 'Enabled', value: behavior.recorder.enabled },
+              { group: 'Recorder', field: 'Resolution', value: behavior.recorder.resolution },
+              { group: 'Recorder', field: 'Fps', value: Number(behavior.recorder.fps) || 30 },
+              {
+                group: 'Recorder',
+                field: 'BufferSeconds',
+                value: Number(behavior.recorder.bufferSeconds) || 30,
+              },
+              {
+                group: 'Recorder',
+                field: 'SegmentSeconds',
+                value: Number(behavior.recorder.segmentSeconds) || 8,
+              },
+              { group: 'Recorder', field: 'ShowCursor', value: behavior.recorder.showCursor },
+              {
+                group: 'Recorder',
+                field: 'HardwareEncoding',
+                value: behavior.recorder.hardwareEncoding,
+              },
+              {
+                group: 'Recorder',
+                field: 'AttachToNotification',
+                value: behavior.recorder.attachToNotification,
+              },
+              { group: 'Recorder', field: 'SaveDir', value: String(behavior.recorder.saveDir || '').trim() },
+              {
+                group: 'Recorder',
+                field: 'AutoCleanMode',
+                value: RECORDER_CLEAN_MODES.includes(behavior.recorder.autoCleanMode)
+                  ? behavior.recorder.autoCleanMode
+                  : 'off',
+              },
+              {
+                group: 'Recorder',
+                field: 'AutoCleanDays',
+                value: recorderCleanDays(),
+              },
+              {
+                group: 'Recorder',
+                field: 'AutoCleanSizeGB',
+                value: recorderCleanSizeGB(),
+              },
+            ],
+            'commit'
+          )
+          dismissHostMessage()
+          if (!saved?.ok) {
+            throw new Error(saved?.message || t('settings.behavior.saveFailed'))
+          }
+          behaviorBaseline.recorder = savedSnapshot
+          behaviorLeaveAlert.recorder = false
+          await loadRecorderStatus(true)
+          return true
+        } catch (exception) {
+          const message = String(
+            exception?.message || exception || t('settings.behavior.saveFailed')
+          )
+          behaviorAutoError.recorder = message
+          showVerifyToast('fail', message)
+          return false
+        } finally {
+          behaviorSaving.recorder = false
         }
       }
 
@@ -2810,6 +3110,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await loadLogSummary()
           await loadActivity()
           await loadSignflow()
+          await loadRecorderStatus(true)
           return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
@@ -2959,12 +3260,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const logDirty = computed(() => logSnapshot() !== behaviorBaseline.log)
       const activityDirty = computed(() => activitySnapshot() !== behaviorBaseline.activity)
       const signflowDirty = computed(() => signflowSnapshot() !== behaviorBaseline.signflow)
+      const recorderDirty = computed(() => recorderSnapshot() !== behaviorBaseline.recorder)
       const behaviorDirty = {
         resolution: resolutionDirty,
         ime: imeDirty,
         log: logDirty,
         activity: activityDirty,
         signflow: signflowDirty,
+        recorder: recorderDirty,
       }
       const anyDirty = computed(
         () =>
@@ -2973,7 +3276,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           imeDirty.value ||
           logDirty.value ||
           activityDirty.value ||
-          signflowDirty.value
+          signflowDirty.value ||
+          recorderDirty.value
       )
 
       function triggerShake() {
@@ -3058,7 +3362,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 ? saveActivity
                 : key === 'signflow'
                   ? saveSignflow
-                  : saveLogSummary
+                  : key === 'recorder'
+                    ? saveRecorder
+                    : saveLogSummary
         // 串行写入配置，避免分辨率 / 输入法 / 日志汇总几乎同时保存时互相覆盖宿主配置。
         const promise = behaviorSaveChain.then(runner, runner)
         behaviorSaveChain = promise.catch(() => false)
@@ -3079,7 +3385,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
         // 同步把所有待保存项排入 behaviorSaveChain（宿主写入仍保持串行），
         // 避免卸载 / 关闭页面时只来得及发起第一张卡片的保存。
-        const keys = ['resolution', 'ime', 'log', 'activity', 'signflow'].filter(
+        const keys = ['resolution', 'ime', 'log', 'activity', 'signflow', 'recorder'].filter(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
         if (!keys.length) return true
@@ -3134,6 +3440,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             attachToNotification: activity.attachToNotification,
           }
         }
+        if (key === 'recorder') {
+          return {
+            enabled: behavior.recorder.enabled,
+            showCursor: behavior.recorder.showCursor,
+            hardwareEncoding: behavior.recorder.hardwareEncoding,
+            attachToNotification: behavior.recorder.attachToNotification,
+          }
+        }
         return {
           enabled: signflow.enabled,
           autoOnStartup: signflow.autoOnStartup,
@@ -3168,6 +3482,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           activity.enabled = snapshot.enabled
           activity.autoSync = snapshot.autoSync
           activity.attachToNotification = snapshot.attachToNotification
+          return
+        }
+        if (key === 'recorder') {
+          behavior.recorder.enabled = snapshot.enabled
+          behavior.recorder.showCursor = snapshot.showCursor
+          behavior.recorder.hardwareEncoding = snapshot.hardwareEncoding
+          if (snapshot.attachToNotification !== undefined) {
+            behavior.recorder.attachToNotification = snapshot.attachToNotification
+          }
           return
         }
         signflow.enabled = snapshot.enabled
@@ -3388,7 +3711,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function showUnsavedWarning(autoOnly = false) {
         // 只有自动登录卡片是手动保存；下面几张卡片尽量先自动保存，仅在规则不完整 / 保存失败时弹窗。
-        const dirtyBehaviorKeys = ['resolution', 'ime', 'log', 'activity', 'signflow'].filter(
+        const dirtyBehaviorKeys = ['resolution', 'ime', 'log', 'activity', 'signflow', 'recorder'].filter(
           key => behaviorDirty[key].value
         )
         if (dirty.value) expanded.value = true
@@ -3448,7 +3771,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let unregisterBeforeLeave = null
 
       function behaviorNeedsFlush() {
-        return ['resolution', 'ime', 'log', 'activity', 'signflow'].some(
+        return ['resolution', 'ime', 'log', 'activity', 'signflow', 'recorder'].some(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
       }
@@ -3601,9 +3924,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behaviorSaving.ime ||
             behaviorSaving.log ||
             behaviorSaving.activity ||
-            behaviorSaving.signflow
+            behaviorSaving.signflow ||
+            behaviorSaving.recorder
           ) return
-          if (resolutionDirty.value || imeDirty.value || logDirty.value || activityDirty.value || signflowDirty.value) return
+          if (
+            resolutionDirty.value ||
+            imeDirty.value ||
+            logDirty.value ||
+            activityDirty.value ||
+            signflowDirty.value ||
+            recorderDirty.value
+          ) return
           applyBehavior()
         }
       )
@@ -3613,6 +3944,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       watch(logSnapshot, () => handleBehaviorSnapshotChange('log'))
       watch(activitySnapshot, () => handleBehaviorSnapshotChange('activity'))
       watch(signflowSnapshot, () => handleBehaviorSnapshotChange('signflow'))
+      watch(recorderSnapshot, () => handleBehaviorSnapshotChange('recorder'))
       // 活动日历的游戏选择器收起时视为选完，统一保存一次（选择过程中不写入）。
       watch(
         () => activityView.gamesExpanded,
@@ -3641,6 +3973,28 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         () => behaviorExpanded.signflow,
         expanded => {
           if (expanded && signflow.loaded && !signflow.loading) void loadSignflow(true, true)
+        }
+      )
+
+      // 录屏卡片展开时每 4 秒刷新一次后台录制进程状态。
+      let recorderPollTimer = null
+      function startRecorderPolling() {
+        if (recorderPollTimer) return
+        recorderPollTimer = window.setInterval(() => {
+          if (behaviorExpanded.recorder && recorderRuntime.loaded && !recorderRuntime.loading) {
+            void loadRecorderStatus(true)
+          }
+        }, 4000)
+      }
+      function stopRecorderPolling() {
+        if (!recorderPollTimer) return
+        window.clearInterval(recorderPollTimer)
+        recorderPollTimer = null
+      }
+      watch(
+        () => behaviorExpanded.recorder,
+        expanded => {
+          if (expanded) void loadRecorderStatus(true)
         }
       )
 
@@ -4108,6 +4462,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         applyBehavior()
         void load()
         startSignflowPolling()
+        startRecorderPolling()
       })
       onBeforeUnmount(() => {
         disposed = true
@@ -4133,6 +4488,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           disposeScrollReveal = null
         }
         stopSignflowPolling()
+        stopRecorderPolling()
         cancelActivityCoverageSync()
         cleanupHeaderBadge()
         document.removeEventListener('click', onDocumentClick, true)
@@ -5665,6 +6021,414 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           sourcesPanel,
           runtimeNote(),
           actionBar,
+        ]
+      }
+
+      const renderRecorderBody = () => {
+        const enabled = behavior.recorder.enabled
+        const state = recorderRuntime.state
+        const stateTone = !enabled
+          ? 'neutral'
+          : state === 'error'
+            ? 'error'
+            : state === 'running'
+              ? 'success'
+              : state === 'starting'
+                ? 'processing'
+                : 'neutral'
+        const stateText = !enabled
+          ? t('settings.disabled')
+          : state === 'error'
+            ? t('settings.recorder.status.error')
+            : state === 'running'
+              ? t('settings.recorder.status.running')
+              : state === 'starting'
+                ? t('settings.recorder.status.starting')
+                : state === 'standby'
+                  ? t('settings.recorder.status.standby')
+                  : t('settings.recorder.status.waiting')
+        const resolutionLabel = t(
+          `settings.recorder.resolution.${RECORDER_RESOLUTIONS.includes(behavior.recorder.resolution) ? behavior.recorder.resolution : 'original'}`
+        )
+        const profileLabel = t('settings.recorder.profileTag', {
+          resolution: resolutionLabel,
+          fps: behavior.recorder.fps,
+        })
+        const messageText = recorderMessageText()
+        const lastPath = String(recorderRuntime.lastPath || '')
+        const fileName = lastPath.split(/[\\/]/).filter(Boolean).pop() || lastPath
+        const busy = behaviorSaving.recorder || behaviorSwitchBusy('recorder')
+
+        const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(ui.StatusChip, { tone: stateTone }, { default: () => stateText }),
+            h(
+              antd.Tag,
+              { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
+              {
+                default: () => [
+                  h(icons.DesktopOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h('span', {}, profileLabel),
+                ],
+              }
+            ),
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Tag,
+              {
+                color: recorderRuntime.lastFailed ? 'red' : state === 'running' ? 'green' : 'default',
+                bordered: false,
+                class: 'bettermas-account-tag',
+              },
+              {
+                default: () => [
+                  h(icons.ClockCircleOutlined, { class: 'bettermas-account-tag-icon' }),
+                  h(
+                    'span',
+                    {},
+                    t('settings.recorder.bufferTag', {
+                      seconds: behavior.recorder.bufferSeconds,
+                    })
+                  ),
+                ],
+              }
+            ),
+          ]),
+        ])
+
+        const optionsPanel = h('div', { class: 'bettermas-recorder-options' }, [
+          switchRow(
+            'settings.recorder.showCursor.title',
+            'settings.recorder.showCursor.help',
+            behavior.recorder.showCursor,
+            optimisticBehaviorHandler('recorder', 'showCursor', value => {
+              behavior.recorder.showCursor = value
+            }),
+            behaviorSwitchBusy('recorder'),
+            {
+              pending: behaviorSwitchPending('recorder', 'showCursor'),
+              error: behaviorSwitchError('recorder', 'showCursor'),
+            }
+          ),
+          switchRow(
+            'settings.recorder.hardware.title',
+            'settings.recorder.hardware.help',
+            behavior.recorder.hardwareEncoding,
+            optimisticBehaviorHandler('recorder', 'hardwareEncoding', value => {
+              behavior.recorder.hardwareEncoding = value
+            }),
+            behaviorSwitchBusy('recorder'),
+            {
+              pending: behaviorSwitchPending('recorder', 'hardwareEncoding'),
+              error: behaviorSwitchError('recorder', 'hardwareEncoding'),
+            }
+          ),
+          switchRow(
+            'settings.recorder.attach.title',
+            'settings.recorder.attach.help',
+            behavior.recorder.attachToNotification,
+            optimisticBehaviorHandler('recorder', 'attachToNotification', value => {
+              behavior.recorder.attachToNotification = value
+            }),
+            behaviorSwitchBusy('recorder'),
+            {
+              pending: behaviorSwitchPending('recorder', 'attachToNotification'),
+              error: behaviorSwitchError('recorder', 'attachToNotification'),
+            }
+          ),
+        ])
+
+        const numberOptions = (presets, current, unitKey) =>
+          Array.from(new Set([...presets, Number(current) || 0]))
+            .filter(value => Number.isFinite(value) && value > 0)
+            .sort((a, b) => a - b)
+            .map(seconds => ({
+              value: seconds,
+              label: t(unitKey, { seconds }),
+            }))
+
+        const selectControl = (value, options, onChange) =>
+          h(antd.Select, {
+            value,
+            options,
+            style: { width: '100%' },
+            getPopupContainer: resolvePopupContainer,
+            onChange,
+          })
+
+        const fieldNode = (labelKey, helpKey, control, extraClass = '') =>
+          h('div', { class: ['bettermas-field', extraClass] }, [
+            h('label', { class: 'bettermas-field-label' }, [
+              h('span', {}, t(labelKey)),
+              helpKey ? inlineHelp(labelKey, helpKey) : null,
+            ]),
+            h('div', { class: 'bettermas-field-control' }, [control]),
+          ])
+
+        const cleanMode = RECORDER_CLEAN_MODES.includes(behavior.recorder.autoCleanMode)
+          ? behavior.recorder.autoCleanMode
+          : 'off'
+        const configuredCleanDays = recorderCleanDays()
+        const cleanDays = Math.max(
+          1,
+          Math.min(30, Math.round(Number(behavior.log.days) || Number(recorderRuntime.cleanupDays) || 7))
+        )
+        const cleanRetentionOptions = [
+          {
+            value: 0,
+            label: t('settings.recorder.cleanDaysValue', { days: cleanDays }),
+          },
+          ...Array.from(new Set([...LOG_DAYS_OPTIONS, configuredCleanDays]))
+            .filter(days => days > 0)
+            .sort((a, b) => a - b)
+            .map(days => ({
+              value: days,
+              label: t('settings.recorder.cleanDaysOption', { days }),
+            })),
+        ]
+        const cleanConditionField =
+          cleanMode === 'size'
+            ? fieldNode(
+                'settings.recorder.cleanSize.title',
+                'settings.recorder.cleanSize.help',
+                h(antd.Input, {
+                  value:
+                    behavior.recorder.autoCleanSizeGB === 0 ||
+                    behavior.recorder.autoCleanSizeGB === ''
+                      ? ''
+                      : behavior.recorder.autoCleanSizeGB,
+                  type: 'number',
+                  min: 0.1,
+                  max: 500,
+                  step: 0.5,
+                  suffix: 'GB',
+                  onChange: event => {
+                    const raw = String(event?.target?.value ?? '').trim()
+                    behavior.recorder.autoCleanSizeGB = raw === '' ? 0 : Number(raw)
+                  },
+                })
+              )
+            : cleanMode === 'time'
+              ? fieldNode(
+                  'settings.recorder.cleanRetention.title',
+                  'settings.recorder.cleanRetention.help',
+                  selectControl(configuredCleanDays, cleanRetentionOptions, value => {
+                    const days = Math.round(Number(value) || 0)
+                    behavior.recorder.autoCleanDays = Math.max(0, Math.min(30, days))
+                  })
+                )
+              : fieldNode(
+                  'settings.recorder.cleanCondition.title',
+                  'settings.recorder.cleanCondition.help',
+                  h(antd.Input, {
+                    value: t('settings.recorder.cleanDisabled'),
+                    disabled: true,
+                  })
+                )
+
+        const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
+          h('div', { class: 'bettermas-log-section-title' }, [
+            h(icons.DesktopOutlined, { class: 'bettermas-log-section-icon' }),
+            h('span', {}, t('settings.recorder.section.record')),
+          ]),
+          h('div', { class: 'bettermas-fields bettermas-recorder-fields' }, [
+            fieldNode(
+              'settings.recorder.resolution.title',
+              'settings.recorder.resolution.help',
+              selectControl(
+                behavior.recorder.resolution,
+                RECORDER_RESOLUTIONS.map(value => ({
+                  value,
+                  label: t(`settings.recorder.resolution.${value}`),
+                })),
+                value => {
+                  behavior.recorder.resolution = String(value || 'original')
+                }
+              )
+            ),
+            fieldNode(
+              'settings.recorder.fps.title',
+              'settings.recorder.fps.help',
+              selectControl(
+                behavior.recorder.fps,
+                RECORDER_FPS_OPTIONS.map(fps => ({
+                  value: fps,
+                  label: t('settings.recorder.fpsValue', { fps }),
+                })),
+                value => {
+                  behavior.recorder.fps = Number(value) || 30
+                }
+              )
+            ),
+            fieldNode(
+              'settings.recorder.buffer.title',
+              'settings.recorder.buffer.help',
+              selectControl(
+                behavior.recorder.bufferSeconds,
+                numberOptions(
+                  RECORDER_BUFFER_OPTIONS,
+                  behavior.recorder.bufferSeconds,
+                  'settings.recorder.secondsValue'
+                ),
+                value => {
+                  const seconds = Number(value) || 30
+                  behavior.recorder.bufferSeconds = seconds
+                  if (Number(behavior.recorder.segmentSeconds) > seconds) {
+                    behavior.recorder.segmentSeconds = seconds
+                  }
+                }
+              )
+            ),
+            fieldNode(
+              'settings.recorder.segment.title',
+              'settings.recorder.segment.help',
+              selectControl(
+                behavior.recorder.segmentSeconds,
+                numberOptions(
+                  RECORDER_SEGMENT_OPTIONS,
+                  behavior.recorder.segmentSeconds,
+                  'settings.recorder.secondsValue'
+                ).filter(option => option.value <= (Number(behavior.recorder.bufferSeconds) || 30)),
+                value => {
+                  behavior.recorder.segmentSeconds = Number(value) || 8
+                }
+              )
+            ),
+            fieldNode(
+              'settings.recorder.clean.title',
+              'settings.recorder.clean.help',
+              selectControl(
+                cleanMode,
+                RECORDER_CLEAN_MODES.map(value => ({
+                  value,
+                  label: t(`settings.recorder.clean.mode.${value}`),
+                })),
+                value => {
+                  behavior.recorder.autoCleanMode = RECORDER_CLEAN_MODES.includes(value)
+                    ? String(value)
+                    : 'off'
+                }
+              )
+            ),
+            cleanConditionField,
+            fieldNode(
+              'settings.recorder.saveDir.title',
+              'settings.recorder.saveDir.help',
+              h('div', { class: 'bettermas-recorder-path-row' }, [
+                h(antd.Input, {
+                  value: behavior.recorder.saveDir,
+                  placeholder: recorderRuntime.effectiveSaveDir
+                    ? t('settings.recorder.effectiveDir', {
+                        path: recorderRuntime.effectiveSaveDir,
+                      })
+                    : t('settings.recorder.saveDirPlaceholder'),
+                  title: recorderRuntime.effectiveSaveDir
+                    ? t('settings.recorder.effectiveDir', {
+                        path: recorderRuntime.effectiveSaveDir,
+                      })
+                    : undefined,
+                  allowClear: true,
+                  autocomplete: 'off',
+                  onChange: event => {
+                    behavior.recorder.saveDir = String(event?.target?.value ?? '')
+                  },
+                }),
+                h(
+                  antd.Button,
+                  {
+                    icon: h(icons.FolderOutlined),
+                    loading: recorderRuntime.pickingDir,
+                    disabled: busy || recorderRuntime.testing || recorderRuntime.savingReplay,
+                    onClick: () => {
+                      void pickRecorderDir()
+                    },
+                  },
+                  { default: () => t('settings.recorder.chooseDir') }
+                ),
+              ]),
+              'bettermas-field--path'
+            ),
+            recorderRuntime.saveDirError
+              ? h(
+                  'div',
+                  {
+                    class: [
+                      'bettermas-recorder-path-hint',
+                      'bettermas-field--wide',
+                      'is-error',
+                    ],
+                  },
+                  recorderRuntime.saveDirError
+                )
+              : null,
+          ]),
+        ])
+
+        const actionBar = h('div', { class: 'bettermas-action-bar bettermas-recorder-action-bar' }, [
+          h('div', { class: 'bettermas-recorder-result' }, [
+            h(
+              'span',
+              {
+                class: [
+                  'bettermas-recorder-message',
+                  { 'is-error': recorderRuntime.lastFailed },
+                ],
+                role: 'status',
+                'aria-live': 'polite',
+              },
+              messageText
+            ),
+            lastPath
+              ? tooltipNode(
+                  lastPath,
+                  h('span', { class: 'bettermas-recorder-file' }, fileName),
+                  { single: true }
+                )
+              : null,
+          ]),
+          h('div', { class: 'bettermas-status-actions bettermas-recorder-buttons' }, [
+            h(
+              antd.Button,
+              {
+                icon: h(icons.FolderOpenOutlined),
+                disabled: !lastPath || busy || recorderRuntime.testing || recorderRuntime.savingReplay,
+                onClick: () => {
+                  void openRecorderLocation()
+                },
+              },
+              { default: () => t('settings.recorder.openLocation') }
+            ),
+            h(
+              antd.Button,
+              {
+                type: 'primary',
+                icon: h(icons.DesktopOutlined),
+                loading: recorderRuntime.testing || behaviorSaving.recorder,
+                disabled: busy || recorderRuntime.savingReplay,
+                onClick: () => {
+                  void testRecorder()
+                },
+              },
+              {
+                default: () =>
+                  recorderRuntime.testing
+                    ? t('settings.recorder.testing')
+                    : t('settings.recorder.test'),
+              }
+            ),
+          ]),
+        ])
+
+        return [
+          statusBanner,
+          optionsPanel,
+          settingsPanel,
+          actionBar,
+          runtimeNote(),
+          h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
+            autoSaveStatus('recorder'),
+          ]),
         ]
       }
 
@@ -8928,6 +9692,16 @@ if (visibleRows.length) {
             behavior.log.enabled,
             value => {
               behavior.log.enabled = value
+            }
+          ),
+          behaviorCard(
+            'recorder',
+            'settings.recorder.title',
+            'settings.recorder.help',
+            renderRecorderBody(),
+            behavior.recorder.enabled,
+            value => {
+              behavior.recorder.enabled = value
             }
           ),
           behaviorCard(

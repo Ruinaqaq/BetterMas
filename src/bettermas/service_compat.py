@@ -7,6 +7,9 @@ BetterMas 先启用、官方 SignFlow 后启用，冲突会转移到官方插件
 规则：
 - 注册表中只要存在官方 ``signflow`` 插件（无论当前启用还是停用），
   ``signflow.*`` 服务都由官方插件独占，BetterMas 不声明这些服务；
+- 旧版 ``light_recorder`` 仅剩停用记录时不妨碍 BetterMas 接管
+  ``obs.save_replay``；若旧插件仍启用（或状态未知），该服务仍归旧插件，
+  BetterMas 让出并避免启动本地录屏形成双录屏；
 - 其他已加载插件声明了同名服务时同样让出；
 - 其余情况下，若服务解析器已能查到同名服务，也让出；
 - 服务解析器查询抛异常时按“已占用”处理并记录 warning，不再继续冒险注册。
@@ -20,6 +23,10 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 OFFICIAL_SIGNFLOW_PLUGIN = "signflow"
+# 旧版独立「失败录屏」插件已并入 BetterMas：其本地目录记录在停用后仍留在
+# 注册表中，不再允许它挡住 BetterMas 的 obs.save_replay；若它仍在运行并
+# 占用服务，下面查询服务解析器时仍会让出。
+LEGACY_RECORDER_PLUGIN = "light_recorder"
 PLUGIN_NAME_FALLBACK = "bettermas"
 
 logger = logging.getLogger("bettermas")
@@ -130,6 +137,18 @@ def resolve_provided_services(
             for service_name in list(available):
                 if service_name.startswith("signflow."):
                     available.pop(service_name, None)
+            continue
+        if other_name == LEGACY_RECORDER_PLUGIN:
+            info = getattr(record, "info", None)
+            enabled = getattr(info, "enabled", None)
+            if enabled is None:
+                enabled = getattr(record, "enabled", None)
+            if enabled is False:
+                # 仅剩停用记录时不再挡路，BetterMas 可以安全接管 obs.save_replay。
+                continue
+            # 旧插件仍启用 / 状态未知：obs.save_replay 仍归旧插件，BetterMas 让出，
+            # 避免后启用的旧插件与 BetterMas 注册同名服务冲突或形成双录屏。
+            available.pop("obs.save_replay", None)
             continue
         other_cls = getattr(record, "_plugin_cls", None)
         other_provides = getattr(other_cls, "provides_services", None) or ()

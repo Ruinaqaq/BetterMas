@@ -256,6 +256,57 @@ def _pick_emulator_process(candidates: list[str]) -> str:
     return candidates[0]
 
 
+def _execution_session_kind(source: Any) -> str:
+    """判断任务当前所使用的执行会话（main / child_session / local_user）。"""
+
+    def _kind_of(obj: Any) -> str:
+        try:
+            info = getattr(obj, "info", None)
+            spec = getattr(info, "execution_session", None) if info is not None else None
+            if spec is None:
+                spec = getattr(obj, "execution_session", None)
+            kind = getattr(spec, "kind", None) if spec is not None else None
+            if kind:
+                return str(kind)
+        except Exception:
+            pass
+        return ""
+
+    if source is None:
+        return "main"
+    direct = _kind_of(source)
+    if direct:
+        return direct
+    task_info = getattr(source, "task_info", None)
+    if task_info is None:
+        return "main"
+    try:
+        current = getattr(task_info, "current", None)
+        index = getattr(current, "index", None) if current is not None else None
+        scripts = getattr(task_info, "script_list", None)
+        if scripts is None:
+            collection = getattr(task_info, "scripts", None)
+            scripts = (
+                list(collection.values())
+                if collection is not None and hasattr(collection, "values")
+                else collection
+            )
+        ordered = list(scripts or ())
+        if index is not None:
+            for item in ordered:
+                if str(getattr(item, "uid", "")) == str(index):
+                    kind = _kind_of(item)
+                    if kind:
+                        return kind
+        for item in ordered:
+            kind = _kind_of(item)
+            if kind:
+                return kind
+    except Exception:
+        pass
+    return "main"
+
+
 # ── 持久化 journal ──────────────────────────────────────────────────────────
 
 
@@ -599,6 +650,15 @@ class RuntimeController:
 
     # ── 任务级：输入法锁定 / 归还 ────────────────────────────────────────
 
+    def active_task_info(self) -> dict[str, Any]:
+        """供失败录屏判断：当前是否有 BetterMas 任务在跑，以及任务所在执行会话。"""
+        with self._lock:
+            active = self._task_depth > 0 and self._task_session is not None
+            source = self._task_session.get("executionSource") if active else None
+        if not active:
+            return {"active": False, "executionSession": "main"}
+        return {"active": True, "executionSession": _execution_session_kind(source)}
+
     def _begin_task_session(self, expander: Any = None) -> dict[str, Any] | None:
         with self._lock:
             self._task_depth += 1
@@ -613,6 +673,7 @@ class RuntimeController:
                 "taskId": str(
                     getattr(getattr(expander, "task_info", None), "task_id", "") or ""
                 ),
+                "executionSource": expander,
                 "ime": None,
                 "imeLockEnabled": bool(settings.ime_enabled and settings.ime_lock_english),
                 "imeRestoreEnabled": bool(settings.ime_restore_after_task),
