@@ -50,6 +50,29 @@ def resolution_max_height(resolution: str) -> int:
     return max(0, int(_RESOLUTION_HEIGHTS.get(resolution, 0)))
 
 
+CAPTURE_MODE_FULLSCREEN = "fullscreen"
+CAPTURE_MODE_WINDOW = "window"
+CAPTURE_MODES = frozenset({CAPTURE_MODE_FULLSCREEN, CAPTURE_MODE_WINDOW})
+
+
+def normalize_capture_mode(value: Any) -> str:
+    """规范化录制范围配置值，未知值回退为全屏。"""
+    mode = str(value or "").strip().lower()
+    return mode if mode in CAPTURE_MODES else CAPTURE_MODE_FULLSCREEN
+
+
+def _capture_args(capture_mode: str, window_processes: tuple[str, ...] = ()) -> list[str]:
+    """生成控制录制范围的无界面录制器参数。"""
+    mode = normalize_capture_mode(capture_mode)
+    args = ["--capture-mode", mode]
+    names = tuple(
+        str(name).strip() for name in (window_processes or ()) if str(name).strip()
+    )
+    if mode == CAPTURE_MODE_WINDOW and names:
+        args.extend(["--window-processes", ",".join(names)])
+    return args
+
+
 def _source_digest() -> str:
     digest = hashlib.sha256()
     for name in _SOURCE_FILES:
@@ -69,6 +92,8 @@ class RecorderOptions:
     segment_seconds: int = 8
     fps: int = 30
     resolution: str = "original"
+    capture_mode: str = CAPTURE_MODE_FULLSCREEN
+    window_processes: tuple[str, ...] = ()
     show_cursor: bool = True
     hardware_encoding: bool = True
 
@@ -284,10 +309,19 @@ def collect_recent_segments(
     return selected
 
 
+def _target_video_size(segments: list[Path]) -> tuple[int, int] | None:
+    """取最近一段有效片段的分辨率，窗口模式切换目标后仍保持清晰度。"""
+    for segment in reversed(segments):
+        frames, _fps, width, height = _video_probe(segment)
+        if frames > 0 and width > 0 and height > 0:
+            return width, height
+    return None
+
+
 def merge_video_segments(
     segments: list[Path], output: Path, fps: int
 ) -> Path:
-    """把分段片段按顺序重编码为一个 MP4 文件。"""
+    """把分段片段按顺序重编码为一个 MP4 文件；尺寸不一致时缩放到目标尺寸。"""
     if not segments:
         raise RecorderError("没有可合并的录屏片段")
     cv2 = _require_cv2()
@@ -300,7 +334,7 @@ def merge_video_segments(
         except OSError:
             pass
     writer: Any = None
-    size: tuple[int, int] | None = None
+    size: tuple[int, int] | None = _target_video_size(segments)
     frames = 0
     try:
         for segment in segments:
@@ -313,8 +347,9 @@ def merge_video_segments(
                 if not ok or frame is None or frame.size == 0:
                     break
                 height, width = frame.shape[:2]
-                if writer is None:
+                if size is None:
                     size = (width, height)
+                if writer is None:
                     writer = cv2.VideoWriter(
                         str(temp),
                         cv2.VideoWriter_fourcc(*"mp4v"),
@@ -324,7 +359,12 @@ def merge_video_segments(
                     if not writer.isOpened():
                         raise RecorderError("无法创建合并后的视频文件")
                 if (width, height) != size:
-                    continue
+                    shrinking = width * height > size[0] * size[1]
+                    frame = cv2.resize(
+                        frame,
+                        size,
+                        interpolation=cv2.INTER_AREA if shrinking else cv2.INTER_LINEAR,
+                    )
                 writer.write(frame)
                 frames += 1
             capture.release()
@@ -352,6 +392,7 @@ async def record_once(
     seconds: float,
     fps: int,
     resolution: str,
+    capture_mode: str = CAPTURE_MODE_FULLSCREEN,
     show_cursor: bool,
     hardware_encoding: bool,
 ) -> Path:
@@ -373,6 +414,7 @@ async def record_once(
             str(fps),
             "--max-height",
             str(resolution_max_height(resolution)),
+            *_capture_args(capture_mode),
             "--cursor",
             "1" if show_cursor else "0",
             "--hw",
@@ -504,6 +546,9 @@ class DaemonRecorder:
             str(self.options.fps),
             "--max-height",
             str(resolution_max_height(self.options.resolution)),
+            *_capture_args(
+                self.options.capture_mode, self.options.window_processes
+            ),
             "--cursor",
             "1" if self.options.show_cursor else "0",
             "--hw",

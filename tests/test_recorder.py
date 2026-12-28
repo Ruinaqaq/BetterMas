@@ -76,6 +76,7 @@ def _plugin_config(tmp_path: Path, **overrides):
     replay_dir = tmp_path / "replays"
     recorder_values = {
         "Enabled": False,
+        "CaptureMode": "fullscreen",
         "Resolution": "original",
         "Fps": 30,
         "BufferSeconds": 30,
@@ -96,6 +97,135 @@ def _plugin_config(tmp_path: Path, **overrides):
         )
     )
     return plugin, replay_dir
+
+
+def test_capture_cli_args_normalize_and_include_window_processes(recorder_modules):
+    recorder, _control = recorder_modules
+
+    assert recorder.normalize_capture_mode("WINDOW") == "window"
+    assert recorder.normalize_capture_mode("invalid") == "fullscreen"
+    assert recorder._capture_args("window", ("YuanShen.exe", "BetterGI.exe")) == [
+        "--capture-mode",
+        "window",
+        "--window-processes",
+        "YuanShen.exe,BetterGI.exe",
+    ]
+    assert recorder._capture_args("fullscreen", ("YuanShen.exe",)) == [
+        "--capture-mode",
+        "fullscreen",
+    ]
+
+
+def test_controller_window_capture_passes_process_names_to_daemon(
+    recorder_modules, monkeypatch, tmp_path
+):
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True, CaptureMode="window")
+    process = control.RunningSupportedProcess("YuanShen.exe", 1234, 1)
+    monkeypatch.setattr(control, "scan_running_supported_processes", lambda: [process])
+    monkeypatch.setattr(control, "current_process_session_id", lambda: 1)
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    asyncio.run(controller._tick())
+
+    assert controller.snapshot()["captureMode"] == "window"
+    assert len(fake_daemon.instances) == 1
+    options = fake_daemon.instances[0].options
+    assert options.capture_mode == "window"
+    assert "yuanshen.exe" in options.window_processes
+
+
+def test_merge_video_segments_resizes_window_and_fullscreen_segments(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+
+    class _Frame:
+        def __init__(self, width: int, height: int):
+            self.shape = (height, width, 3)
+            self.size = width * height * 3
+
+    class _Capture:
+        def __init__(self, path: str):
+            self.path = Path(path)
+            self.frames = 1
+            self.read_count = 0
+
+        def isOpened(self) -> bool:
+            return True
+
+        def read(self):
+            if self.read_count >= self.frames:
+                return False, None
+            self.read_count += 1
+            if self.path.name == "fullscreen.mp4":
+                return True, _Frame(1920, 1080)
+            return True, _Frame(800, 600)
+
+        def release(self) -> None:
+            return None
+
+    class _Writer:
+        instances: list["_Writer"] = []
+
+        def __init__(self, path: str, _fourcc, _fps, size):
+            self.path = Path(path)
+            self.size = size
+            self.written = 0
+            self.path.write_bytes(b"mp4")
+            type(self).instances.append(self)
+
+        def isOpened(self) -> bool:
+            return True
+
+        def write(self, _frame) -> None:
+            self.written += 1
+
+        def release(self) -> None:
+            return None
+
+    resized: list[tuple[int, int]] = []
+
+    def fake_resize(frame, size, interpolation=None):
+        resized.append(tuple(size))
+        return _Frame(*size)
+
+    fake_cv2 = types.SimpleNamespace(
+        VideoCapture=_Capture,
+        VideoWriter=_Writer,
+        VideoWriter_fourcc=lambda *_args: 0,
+        resize=fake_resize,
+        INTER_AREA=1,
+        INTER_LINEAR=2,
+        CAP_PROP_FRAME_COUNT=7,
+        CAP_PROP_FPS=5,
+        CAP_PROP_FRAME_WIDTH=3,
+        CAP_PROP_FRAME_HEIGHT=4,
+    )
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    probe_sizes = {
+        "fullscreen.mp4": (1, 30.0, 1920, 1080),
+        "window.mp4": (1, 30.0, 800, 600),
+    }
+    monkeypatch.setattr(
+        recorder,
+        "_video_probe",
+        lambda path: probe_sizes.get(Path(path).name, (2, 30.0, 800, 600)),
+    )
+    first = tmp_path / "fullscreen.mp4"
+    second = tmp_path / "window.mp4"
+    first.write_bytes(b"seg")
+    second.write_bytes(b"seg")
+    output = tmp_path / "merged.mp4"
+
+    recorder.merge_video_segments([first, second], output, 30)
+
+    assert output.is_file()
+    # 目标尺寸取最新窗口分段的 800x600，旧的全屏分段被缩放而不是丢弃。
+    assert _Writer.instances[0].size == (800, 600)
+    assert _Writer.instances[0].written == 2
+    assert resized == [(800, 600)]
 
 
 def test_video_probe_requires_opencv_lazily(recorder_modules, monkeypatch):

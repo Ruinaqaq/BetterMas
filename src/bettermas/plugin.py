@@ -611,6 +611,10 @@ class RecorderFields(ConfigGroup):
         default=False,
         description="启用失败录屏：后台持续录制最近一段画面，任务失败时保存回放",
     )
+    CaptureMode: Literal["fullscreen", "window"] = Field(
+        default="fullscreen",
+        description="录制范围：fullscreen 全屏，window 仅录制游戏/模拟器窗口（未找到时回退全屏）",
+    )
     Resolution: Literal["original", "1440p", "1080p", "720p", "480p"] = Field(
         default="original",
         description="录制分辨率（原始分辨率或按高度等比缩放）",

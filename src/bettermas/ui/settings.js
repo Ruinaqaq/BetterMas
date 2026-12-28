@@ -217,6 +217,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         log: { enabled: true, autoAfterTask: true, days: 7, attachToNotification: false },
         recorder: {
           enabled: false,
+          captureMode: 'fullscreen',
           resolution: 'original',
           fps: 30,
           bufferSeconds: 30,
@@ -247,6 +248,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         saveDirError: '',
         cleanupDays: 7,
       })
+      const RECORDER_CAPTURE_MODES = ['fullscreen', 'window']
       const RECORDER_RESOLUTIONS = ['original', '1440p', '1080p', '720p', '480p']
       const RECORDER_FPS_OPTIONS = [15, 24, 30, 60]
       const RECORDER_BUFFER_OPTIONS = [15, 30, 45, 60]
@@ -947,6 +949,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function recorderSnapshot() {
         return JSON.stringify({
           enabled: Boolean(behavior.recorder.enabled),
+          captureMode: RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
+            ? behavior.recorder.captureMode
+            : 'fullscreen',
           resolution: String(behavior.recorder.resolution || 'original'),
           fps: Number(behavior.recorder.fps) || 30,
           bufferSeconds: Number(behavior.recorder.bufferSeconds) || 30,
@@ -2509,6 +2514,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.log.days = LOG_DAYS_OPTIONS.includes(savedDays) ? savedDays : 7
         const recorderValues = values.Recorder || {}
         behavior.recorder.enabled = Boolean(recorderValues.Enabled)
+        behavior.recorder.captureMode = RECORDER_CAPTURE_MODES.includes(recorderValues.CaptureMode)
+          ? recorderValues.CaptureMode
+          : 'fullscreen'
         behavior.recorder.resolution = RECORDER_RESOLUTIONS.includes(recorderValues.Resolution)
           ? recorderValues.Resolution
           : 'original'
@@ -2882,6 +2890,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const saved = await panel.saveConfig(
             [
               { group: 'Recorder', field: 'Enabled', value: behavior.recorder.enabled },
+              {
+                group: 'Recorder',
+                field: 'CaptureMode',
+                value: RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
+                  ? behavior.recorder.captureMode
+                  : 'fullscreen',
+              },
               { group: 'Recorder', field: 'Resolution', value: behavior.recorder.resolution },
               { group: 'Recorder', field: 'Fps', value: Number(behavior.recorder.fps) || 30 },
               {
@@ -6169,6 +6184,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const cleanMode = RECORDER_CLEAN_MODES.includes(behavior.recorder.autoCleanMode)
           ? behavior.recorder.autoCleanMode
           : 'off'
+        const captureMode = RECORDER_CAPTURE_MODES.includes(behavior.recorder.captureMode)
+          ? behavior.recorder.captureMode
+          : 'fullscreen'
         const configuredCleanDays = recorderCleanDays()
         const cleanDays = Math.max(
           1,
@@ -6312,6 +6330,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               )
             ),
             cleanConditionField,
+            fieldNode(
+              'settings.recorder.captureMode.title',
+              'settings.recorder.captureMode.help',
+              selectControl(
+                captureMode,
+                RECORDER_CAPTURE_MODES.map(value => ({
+                  value,
+                  label: t(`settings.recorder.captureMode.${value}`),
+                })),
+                value => {
+                  behavior.recorder.captureMode = RECORDER_CAPTURE_MODES.includes(value)
+                    ? String(value)
+                    : 'fullscreen'
+                }
+              )
+            ),
             fieldNode(
               'settings.recorder.saveDir.title',
               'settings.recorder.saveDir.help',

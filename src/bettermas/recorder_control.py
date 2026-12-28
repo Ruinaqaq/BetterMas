@@ -26,11 +26,14 @@ from auto_mas_core.host.utils import (
 from .log_summary import DEFAULT_DAYS as LOG_DEFAULT_DAYS
 from .log_summary import MAX_DAYS as LOG_MAX_DAYS
 from .recorder import (
+    CAPTURE_MODE_FULLSCREEN,
+    CAPTURE_MODE_WINDOW,
     DaemonRecorder,
     RecorderError,
     RecorderOptions,
     ReplayResult,
     ensure_executable,
+    normalize_capture_mode,
     prune_recordings,
     record_once,
 )
@@ -357,6 +360,8 @@ class RecorderController:
         self._idle_since: float | None = None
         self._next_trigger_scan = 0.0
         self._cached_processes: list[RunningSupportedProcess] = []
+        self._window_processes_cache: tuple[str, ...] = ()
+        self._next_window_processes_scan = 0.0
         self._remote_active = False
         self._notify_tasks: set[asyncio.Task[Any]] = set()
 
@@ -373,14 +378,32 @@ class RecorderController:
         group = self._group()
         buffer_seconds = int(getattr(group, "BufferSeconds", 30) or 30)
         segment_seconds = int(getattr(group, "SegmentSeconds", 8) or 8)
+        capture_mode = normalize_capture_mode(getattr(group, "CaptureMode", ""))
         return RecorderOptions(
             buffer_seconds=buffer_seconds,
             segment_seconds=max(2, min(segment_seconds, buffer_seconds)),
             fps=int(getattr(group, "Fps", 30) or 30),
             resolution=str(getattr(group, "Resolution", "original") or "original"),
+            capture_mode=capture_mode,
+            window_processes=(
+                self._window_process_names()
+                if capture_mode == CAPTURE_MODE_WINDOW
+                else ()
+            ),
             show_cursor=bool(getattr(group, "ShowCursor", True)),
             hardware_encoding=bool(getattr(group, "HardwareEncoding", True)),
         )
+
+    def _window_process_names(self) -> tuple[str, ...]:
+        """窗口模式下的目标进程名列表；定期刷新避免每个巡检周期重复扫描配置。"""
+        now = time.monotonic()
+        if now >= self._next_window_processes_scan:
+            try:
+                self._window_processes_cache = tuple(sorted(supported_process_names()))
+            except Exception:
+                self._window_processes_cache = ()
+            self._next_window_processes_scan = now + 5.0
+        return self._window_processes_cache
 
     def configured_save_dir(self) -> str:
         group = self._group()
@@ -793,6 +816,9 @@ class RecorderController:
             "lastPath": str(self._last_path) if local_ui and self._last_path else "",
             "testing": self._testing,
             "savingReplay": self._saving_replay,
+            "captureMode": normalize_capture_mode(
+                getattr(group, "CaptureMode", CAPTURE_MODE_FULLSCREEN)
+            ),
             "resolution": str(getattr(group, "Resolution", "original") or "original"),
             "fps": int(getattr(group, "Fps", 30) or 30),
             "bufferSeconds": int(getattr(group, "BufferSeconds", 30) or 30),
@@ -833,6 +859,7 @@ class RecorderController:
                 seconds=seconds,
                 fps=options.fps,
                 resolution=options.resolution,
+                capture_mode=options.capture_mode,
                 show_cursor=options.show_cursor,
                 hardware_encoding=options.hardware_encoding,
             )

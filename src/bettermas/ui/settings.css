@@ -6599,9 +6599,9 @@ html.dark .bettermas-sf-editor-section {
     line-height: 19px;
   }
 
-  /* 保存位置横跨前两列，按钮右边与上方「自动清理」右线对齐；尾列留空。 */
+  /* 录制范围占第 1 列，保存位置横跨后两列，按钮右边与上方字段右线对齐。 */
   .bettermas-settings-page .bettermas-recorder-fields > .bettermas-field--path {
-    grid-column: 1 / span 2;
+    grid-column: span 2;
   }
 
   .bettermas-settings-page .bettermas-recorder-path-row {
