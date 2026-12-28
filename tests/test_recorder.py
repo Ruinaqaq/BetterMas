@@ -493,6 +493,7 @@ def test_worker_controller_starts_and_saves_replay_locally(
 ):
     _recorder, control = recorder_modules
     fake_daemon = _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
     plugin, replay_dir = _plugin_config(tmp_path, Enabled=True)
     controller = control.RecorderController(
         plugin, tmp_path / "recorder", worker=True
@@ -536,6 +537,7 @@ def test_worker_controller_sends_notification_asynchronously(
 ):
     _recorder, control = recorder_modules
     _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
     plugin, replay_dir = _plugin_config(
         tmp_path, Enabled=True, AttachToNotification=True
     )
