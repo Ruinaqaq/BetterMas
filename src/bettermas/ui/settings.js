@@ -141,6 +141,61 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     window.setTimeout(trySelect, 30)
   }
 
+  // 跳到宿主 AUTO-MAS 的「设置 → 通知」页：先切路由（附带 tab 查询便于宿主后续直接支持），
+  // 当前宿主版本不解析 tab=notify 时再点击设置页的通知标签兜底。
+  function openHostNotifySettings() {
+    try {
+      if (typeof window !== 'undefined') window.location.hash = '#/settings?tab=notify'
+    } catch {
+      return
+    }
+    if (typeof document === 'undefined') return
+    let attempts = 0
+    const isNotifyTab = tab => {
+      const dataKey = tab.getAttribute('data-node-key') || (tab.dataset && tab.dataset.nodeKey) || ''
+      if (dataKey === 'notify') return true
+      const button = tab.querySelector('.ant-tabs-tab-btn')
+      const id = String((button && button.getAttribute('id')) || '')
+      const controls = String((button && button.getAttribute('aria-controls')) || '')
+      return (
+        id.endsWith('-tab-notify') ||
+        id.endsWith('-notify') ||
+        controls.endsWith('-panel-notify') ||
+        controls.endsWith('-notify')
+      )
+    }
+    const trySelect = () => {
+      attempts += 1
+      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
+      if (!hash.startsWith('#/settings')) return
+      let matched = null
+      document.querySelectorAll('.settings-tabs .ant-tabs-tab').forEach(tab => {
+        if (matched) return
+        if (isNotifyTab(tab)) matched = tab
+      })
+      if (!matched) {
+        if (attempts < 100) window.setTimeout(trySelect, 50)
+        return
+      }
+      if (matched.classList.contains('ant-tabs-tab-active')) return
+      const clickTarget = matched.querySelector('.ant-tabs-tab-btn') || matched
+      try {
+        clickTarget.click()
+      } catch {
+        // 忽略：稍后尝试点击外层标签。
+      }
+      window.setTimeout(() => {
+        if (!matched.isConnected || matched.classList.contains('ant-tabs-tab-active')) return
+        try {
+          matched.click()
+        } catch {
+          // 忽略
+        }
+      }, 120)
+    }
+    window.setTimeout(trySelect, 30)
+  }
+
   function versionLine(version) {
     const match = /^\s*[vV]?(\d+)\.(\d+)/.exec(String(version || ''))
     return match ? `${Number(match[1])}.${Number(match[2])}` : ''
@@ -5389,6 +5444,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ...badge(40, 37),
           ]
         }
+        if (kind === 'qqbot') {
+          return [
+            h('path', {
+              d: 'M10 12h32a6 6 0 0 1 6 6v15a6 6 0 0 1-6 6H24l-9 8v-8h-5a6 6 0 0 1-6-6V18a6 6 0 0 1 6-6Z',
+              ...fill,
+              ...line,
+            }),
+            h('circle', { cx: 18, cy: 25, r: 2.2, fill: '#52648a' }),
+            h('circle', { cx: 27, cy: 25, r: 2.2, fill: '#52648a' }),
+            h('circle', { cx: 36, cy: 25, r: 2.2, fill: '#93a2bd' }),
+            ...badge(42, 39),
+          ]
+        }
         if (kind === 'materials') {
           return [
             h('path', { d: 'M10 22l18-8 18 8-18 8-18-8Z', ...fill, ...line }),
@@ -6236,6 +6304,35 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       const renderQQBotBody = () => {
+        // 宿主尚未启用 QQ 官方机器人通知或未绑定管理员时，用引导式空状态替代状态条与权限开关，
+        // 用户可直接跳到 AUTO-MAS「设置 → 通知」完成配置，返回后再刷新状态。
+        if (qqBot.loaded && qqBot.supported && (!qqBot.hostEnabled || !qqBot.hostBound)) {
+          const errorNode = qqBot.lastError
+            ? h(antd.Alert, {
+                type: 'warning',
+                showIcon: true,
+                class: 'bettermas-qqbot-alert',
+                message: qqBot.lastError,
+              })
+            : null
+          return [
+            h('div', { class: 'bettermas-qqbot bettermas-qqbot-unconfigured' }, [
+              renderEmptyState({
+                kind: 'qqbot',
+                title: t('settings.qqbot.emptyTitle'),
+                description: t('settings.qqbot.emptyDesc'),
+                actionLabel: t('settings.qqbot.emptyAction'),
+                actionIcon: h(icons.SettingOutlined),
+                onAction: openHostNotifySettings,
+                secondaryLabel: t('settings.qqbot.refresh'),
+                secondaryIcon: h(icons.ReloadOutlined),
+                secondaryDisabled: qqBot.loading,
+                onSecondary: () => void loadQQBotStatus(true),
+              }),
+              errorNode,
+            ]),
+          ]
+        }
         const stateKey = !qqBot.enabled
           ? 'disabled'
           : !qqBot.supported

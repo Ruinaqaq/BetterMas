@@ -1011,6 +1011,29 @@ def test_tools_overview_kanban_stays_clean_and_animated():
     assert "focusExpandResolve" in settings_js
 
 
+def test_qq_unconfigured_empty_state_and_notify_navigation():
+    js = (ROOT / "src" / "bettermas" / "ui" / "settings.js").read_text(encoding="utf-8")
+    assert "function openHostNotifySettings()" in js
+    assert "#/settings?tab=notify" in js
+    assert "dataKey === 'notify'" in js
+    assert "kind: 'qqbot'" in js
+    assert "settings.qqbot.emptyTitle" in js
+    assert (
+        "qqBot.loaded && qqBot.supported && (!qqBot.hostEnabled || !qqBot.hostBound)"
+        in js
+    )
+    assert "onAction: openHostNotifySettings" in js
+    i18n_dir = ROOT / "src" / "bettermas" / "i18n"
+    for name in ("zh-CN", "en-US", "ja-JP"):
+        locale = json.loads((i18n_dir / f"{name}.json").read_text(encoding="utf-8"))
+        for key in (
+            "plugins.bettermas.config.settings.qqbot.emptyTitle",
+            "plugins.bettermas.config.settings.qqbot.emptyDesc",
+            "plugins.bettermas.config.settings.qqbot.emptyAction",
+        ):
+            assert locale.get(key)
+
+
 def test_i18n_locales_share_the_same_keys():
     i18n_dir = ROOT / "src" / "bettermas" / "i18n"
     locales = {
