@@ -167,7 +167,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       },
       {
         label: t('settings.recorder.bufferTag', {
-          seconds: Number(rec.bufferSeconds) || 30,
+          minutes: Math.max(1, Math.round((Number(rec.bufferSeconds) || 60) / 60)),
         }),
         tone: 'amber',
       }

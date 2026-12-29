@@ -910,9 +910,13 @@ def test_recorder_fields_migrates_legacy_buffer_and_fps(plugin_module):
 
     migrated = RecorderFields(Fps=24, BufferSeconds=15)
     assert migrated.Fps == 30
-    assert migrated.BufferSeconds == 30
+    assert migrated.BufferSeconds == 60
     assert RecorderFields(BufferSeconds=45).BufferSeconds == 60
-    assert RecorderFields(BufferSeconds=300).BufferSeconds == 240
+    assert RecorderFields(BufferSeconds=240).BufferSeconds == 300
+    assert RecorderFields(BufferSeconds=300).BufferSeconds == 300
+    assert RecorderFields(BufferSeconds=1200).BufferSeconds == 600
+    assert RecorderFields().BufferSeconds == 60
+    assert RecorderFields().AutoSnapshotOnLogError is True
 
 
 def test_manifest_binds_settings_and_tools_overview():

@@ -47,6 +47,14 @@ logger = get_logger("BetterMas")
 TRIGGER_SCAN_INTERVAL = 1.5
 STANDBY_GRACE_SECONDS = 5.0
 
+# 日志报错自动快照：报错行到达后稍等片刻再保存，让报错后的画面也能进入缓冲；
+# 冷却至少覆盖一次完整缓冲（避免刚保存清空分段后又立刻存出很短的片段），每轮任务最多 N 次。
+AUTO_SNAPSHOT_DELAY_SECONDS = 3.0
+AUTO_SNAPSHOT_COOLDOWN_MIN_SECONDS = 60.0
+AUTO_SNAPSHOT_COOLDOWN_MARGIN_SECONDS = 30.0
+AUTO_SNAPSHOT_MAX_PER_TASK = 3
+AUTO_SNAPSHOT_REASON = "log-error"
+
 
 @dataclass(frozen=True)
 class RunningSupportedProcess:
@@ -391,6 +399,13 @@ class RecorderController:
         self._next_window_processes_scan = 0.0
         self._remote_active = False
         self._notify_tasks: set[asyncio.Task[Any]] = set()
+        self._last_snapshot_path: Path | None = None
+        self._last_snapshot_reason = ""
+        self._last_auto_snapshot_at = 0.0
+        self._auto_snapshot_count = 0
+        self._auto_snapshot_task: asyncio.Task[Any] | None = None
+        self._auto_snapshot_scope: str | None = None
+        self._pending_auto_snapshot_scope: str | None = None
 
     # ── 配置映射 ────────────────────────────────────────────────────────────
 
@@ -401,10 +416,14 @@ class RecorderController:
     def enabled(self) -> bool:
         return bool(getattr(self._group(), "Enabled", False))
 
+    def auto_snapshot_enabled(self) -> bool:
+        """日志报错自动快照开关（默认开启，仅在内置录屏启用并持有回放服务时生效）。"""
+        return bool(getattr(self._group(), "AutoSnapshotOnLogError", True))
+
     def options(self) -> RecorderOptions:
         group = self._group()
         buffer_seconds = normalize_buffer_seconds(
-            getattr(group, "BufferSeconds", 30)
+            getattr(group, "BufferSeconds", 60)
         )
         segment_seconds = int(getattr(group, "SegmentSeconds", 8) or 8)
         capture_mode = normalize_capture_mode(getattr(group, "CaptureMode", ""))
@@ -511,6 +530,37 @@ class RecorderController:
             if isinstance(info, dict) and info.get("active"):
                 return info
         return {"active": False, "executionSession": "main"}
+
+    def _auto_snapshot_task_scope(self) -> str | None:
+        info = self._active_task_info()
+        if not info.get("active"):
+            return None
+        task_id = str(info.get("taskId") or "").strip()
+        started_at = str(info.get("startedAt") or "").strip()
+        session_seq = str(info.get("taskSessionSeq") or "").strip()
+        parts: list[str] = []
+        if task_id:
+            parts.append(f"task:{task_id}")
+        if session_seq:
+            parts.append(f"run:{session_seq}")
+        if started_at:
+            parts.append(f"started:{started_at}")
+        return "|".join(parts) or None
+
+    def _sync_auto_snapshot_task_scope(self) -> str | None:
+        """任务边界切换时清零自动快照次数与冷却，保证“每轮任务最多 N 次”。"""
+        scope = self._auto_snapshot_task_scope()
+        if scope is None:
+            if self._auto_snapshot_scope is not None:
+                self._auto_snapshot_scope = None
+                self._auto_snapshot_count = 0
+                self._last_auto_snapshot_at = 0.0
+            return scope
+        if scope != self._auto_snapshot_scope:
+            self._auto_snapshot_scope = scope
+            self._auto_snapshot_count = 0
+            self._last_auto_snapshot_at = 0.0
+        return scope
 
     @staticmethod
     def _child_session_id() -> int | None:
@@ -621,6 +671,15 @@ class RecorderController:
         self._message_key = "idle"
         self._message_detail = ""
         self._last_failed = False
+        self._auto_snapshot_count = 0
+        self._last_auto_snapshot_at = 0.0
+        self._auto_snapshot_scope = None
+        snapshot_task = self._auto_snapshot_task
+        self._auto_snapshot_task = None
+        self._pending_auto_snapshot_scope = None
+        if snapshot_task is not None and not snapshot_task.done():
+            snapshot_task.cancel()
+            await asyncio.gather(snapshot_task, return_exceptions=True)
 
     async def _supervise(self) -> None:
         while True:
@@ -636,6 +695,10 @@ class RecorderController:
         previous = self._state
         self._state = state
         self._error = error
+        if state in {"standby", "stopped"} and previous != state:
+            self._auto_snapshot_count = 0
+            self._last_auto_snapshot_at = 0.0
+            self._auto_snapshot_scope = None
         if state == "starting":
             self._message_key = "starting"
             self._message_detail = ""
@@ -688,6 +751,7 @@ class RecorderController:
             self._message_key = self._standby_message_key()
             self._message_detail = ""
             return
+        self._sync_auto_snapshot_task_scope()
         try:
             options = self.options()
         except Exception as exc:  # pragma: no cover - 防御非法配置
@@ -761,6 +825,9 @@ class RecorderController:
                 await runtime.stop()
                 self._runtime = None
             self._set_state("starting")
+            self._auto_snapshot_count = 0
+            self._last_auto_snapshot_at = 0.0
+            self._auto_snapshot_scope = None
             new_runtime = self._create_runtime(options)
             self._runtime = new_runtime
             try:
@@ -851,6 +918,12 @@ class RecorderController:
             "messageDetail": message_detail,
             "lastFailed": bool(self._last_failed) if enabled else False,
             "lastPath": str(self._last_path) if local_ui and self._last_path else "",
+            "lastSnapshotPath": (
+                str(self._last_snapshot_path)
+                if local_ui and self._last_snapshot_path
+                else ""
+            ),
+            "autoSnapshotOnLogError": self.auto_snapshot_enabled(),
             "testing": self._testing,
             "savingReplay": self._saving_replay,
             "captureMode": normalize_capture_mode(
@@ -859,7 +932,7 @@ class RecorderController:
             "resolution": str(getattr(group, "Resolution", "original") or "original"),
             "fps": normalize_fps(getattr(group, "Fps", 30)),
             "bufferSeconds": normalize_buffer_seconds(
-                getattr(group, "BufferSeconds", 30)
+                getattr(group, "BufferSeconds", 60)
             ),
             "segmentSeconds": int(getattr(group, "SegmentSeconds", 8) or 8),
             "showCursor": bool(getattr(group, "ShowCursor", True)),
@@ -923,6 +996,115 @@ class RecorderController:
         self._message_detail = str(output)
         await self.cleanup_cache(protected=(output,))
         return output
+
+    # ── 日志报错自动快照 ────────────────────────────────────────────────────
+
+    def on_log_error_line(self, line: str) -> None:
+        """脚本日志出现报错行时，安排一次自动快照（去抖 + 冷却 + 每任务上限）。"""
+        if sys.platform != "win32":
+            return
+        try:
+            if (
+                not self.enabled()
+                or not self._owns_replay_service()
+                or not self.auto_snapshot_enabled()
+            ):
+                return
+            scope = self._sync_auto_snapshot_task_scope()
+            runtime = self._runtime
+            if runtime is None or not runtime.running:
+                return
+            if self._saving_replay or self._testing:
+                return
+            pending = self._auto_snapshot_task
+            if (
+                pending is not None
+                and not pending.done()
+                and self._pending_auto_snapshot_scope == scope
+            ):
+                return
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            now = loop.time()
+            cooldown = max(
+                AUTO_SNAPSHOT_COOLDOWN_MIN_SECONDS,
+                float(self.options().buffer_seconds)
+                + AUTO_SNAPSHOT_COOLDOWN_MARGIN_SECONDS,
+            )
+            # 0.0 表示“尚无快照记录/冷却已重置”，避免刚启动的机器 monotonic 时间较小被误判为冷却中。
+            if (
+                self._last_auto_snapshot_at > 0.0
+                and now - self._last_auto_snapshot_at < cooldown
+            ):
+                return
+            if self._auto_snapshot_count >= AUTO_SNAPSHOT_MAX_PER_TASK:
+                return
+            # 触发即占用冷却与次数预算，避免连续报错行在同一批次里刷出多次保存。
+            self._last_auto_snapshot_at = now
+            self._auto_snapshot_count += 1
+            self._pending_auto_snapshot_scope = scope
+            self._auto_snapshot_task = loop.create_task(
+                self._run_auto_snapshot(AUTO_SNAPSHOT_REASON, scope),
+                name="bettermas-auto-snapshot",
+            )
+        except Exception:
+            logger.debug("bettermas: 安排日志报错自动快照失败", exc_info=True)
+
+    async def _run_auto_snapshot(self, reason: str, scope: str | None = None) -> None:
+        try:
+            if AUTO_SNAPSHOT_DELAY_SECONDS > 0:
+                await asyncio.sleep(AUTO_SNAPSHOT_DELAY_SECONDS)
+            # 延迟期间可能已关闭自动快照/内置录屏或失去回放服务，保存前再确认一次。
+            if (
+                not self.enabled()
+                or not self._owns_replay_service()
+                or not self.auto_snapshot_enabled()
+            ):
+                return
+            # 延迟期间已切换到其他任务（或任务已结束）时放弃本次快照，
+            # 避免把新任务的画面误存为上一任务的报错快照。
+            if self._auto_snapshot_task_scope() != scope:
+                logger.debug("bettermas: 跳过已切换任务范围的延迟自动快照")
+                return
+            await self.save_snapshot(reason=reason)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("bettermas: 日志报错自动快照失败", exc_info=True)
+
+    async def save_snapshot(self, *, reason: str = "") -> Path | None:
+        """把当前缓冲另存为快照：不改写失败回放状态、不归档、不覆盖最近失败回放。"""
+        if sys.platform != "win32":
+            return None
+        if not self.enabled() or not self._owns_replay_service():
+            return None
+        lock = self._ensure_lock()
+        async with lock:
+            runtime = self._runtime
+            if runtime is not None and runtime.is_alive() and not runtime.running:
+                for _ in range(25):
+                    if runtime.running or not runtime.is_alive():
+                        break
+                    await asyncio.sleep(0.2)
+            if runtime is None or not runtime.running:
+                logger.debug("bettermas: 自动快照跳过：内置录屏尚未就绪")
+                return None
+            self._saving_replay = True
+            try:
+                path = await runtime.save_snapshot(self.replays_dir(), reason=reason)
+            except Exception as exc:
+                logger.warning(
+                    "bettermas: 保存录屏快照失败: %s", str(exc) or type(exc).__name__
+                )
+                return None
+            finally:
+                self._saving_replay = False
+            self._last_snapshot_path = path
+            self._last_snapshot_reason = reason
+            await self.cleanup_cache(protected=(path,))
+            return path
 
     async def save_replay(self, *, notify: bool = True) -> ReplayResult | None:
         if sys.platform != "win32":

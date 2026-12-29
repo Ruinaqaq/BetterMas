@@ -414,6 +414,7 @@ class RuntimeController:
         self._stop = threading.Event()
         self._task_session: dict[str, Any] | None = None
         self._task_depth = 0
+        self._task_session_seq = 0
         self._account_sessions: dict[int, dict[str, Any]] = {}
         self._last_input: dict[str, Any] | None = None
         self._main_loop: asyncio.AbstractEventLoop | None = None
@@ -651,13 +652,27 @@ class RuntimeController:
     # ── 任务级：输入法锁定 / 归还 ────────────────────────────────────────
 
     def active_task_info(self) -> dict[str, Any]:
-        """供失败录屏判断：当前是否有 BetterMas 任务在跑，以及任务所在执行会话。"""
+        """供失败录屏判断：当前是否有 BetterMas 任务在跑，以及任务所在执行会话/任务标识。"""
         with self._lock:
             active = self._task_depth > 0 and self._task_session is not None
-            source = self._task_session.get("executionSource") if active else None
+            session = self._task_session if active else None
+            source = session.get("executionSource") if session is not None else None
+            task_id = str(session.get("taskId") or "") if session is not None else ""
+            started_at = (
+                str(session.get("startedAt") or "") if session is not None else ""
+            )
+            session_seq = (
+                str(session.get("sessionSeq") or "") if session is not None else ""
+            )
         if not active:
             return {"active": False, "executionSession": "main"}
-        return {"active": True, "executionSession": _execution_session_kind(source)}
+        return {
+            "active": True,
+            "executionSession": _execution_session_kind(source),
+            "taskId": task_id,
+            "startedAt": started_at,
+            "taskSessionSeq": session_seq,
+        }
 
     def _begin_task_session(self, expander: Any = None) -> dict[str, Any] | None:
         with self._lock:
@@ -668,8 +683,10 @@ class RuntimeController:
                 # 对应的 end 才能对称递减引用计数。
                 return existing
             settings = self._safe_settings()
+            self._task_session_seq += 1
             session: dict[str, Any] = {
                 "startedAt": _now_iso(),
+                "sessionSeq": self._task_session_seq,
                 "taskId": str(
                     getattr(getattr(expander, "task_info", None), "task_id", "") or ""
                 ),

@@ -79,11 +79,12 @@ def _plugin_config(tmp_path: Path, **overrides):
         "CaptureMode": "fullscreen",
         "Resolution": "original",
         "Fps": 30,
-        "BufferSeconds": 30,
+        "BufferSeconds": 60,
         "SegmentSeconds": 8,
         "ShowCursor": True,
         "RecordSystemAudio": False,
         "HardwareEncoding": True,
+        "AutoSnapshotOnLogError": True,
         "AttachToNotification": False,
         "SaveDir": str(replay_dir),
         "AutoCleanMode": "off",
@@ -120,18 +121,25 @@ def test_capture_cli_args_normalize_and_include_window_processes(recorder_module
 def test_buffer_seconds_options_and_normalization(recorder_modules, tmp_path):
     recorder, control = recorder_modules
 
+    assert recorder.BUFFER_SECONDS_OPTIONS == (60, 180, 300, 600)
     assert [
         recorder.normalize_buffer_seconds(value)
-        for value in (0, 15, 30, 45, 60, 225, 240, 300)
-    ] == [30, 30, 30, 60, 60, 240, 240, 240]
+        for value in (0, 15, 30, 45, 60, 90, 120, 150, 180, 225, 240, 300, 450, 600, 900)
+    ] == [60, 60, 60, 60, 60, 60, 180, 180, 180, 180, 300, 300, 600, 600, 600]
+    assert recorder.normalize_buffer_seconds("invalid") == 60
+    assert recorder.normalize_buffer_seconds(None) == 60
     plugin, _replay_dir = _plugin_config(tmp_path, BufferSeconds=45)
     controller = control.RecorderController(plugin, tmp_path / "recorder")
     assert controller.options().buffer_seconds == 60
     assert controller.snapshot()["bufferSeconds"] == 60
 
     plugin.config.Recorder.BufferSeconds = 240
-    assert controller.options().buffer_seconds == 240
-    assert controller.snapshot()["bufferSeconds"] == 240
+    assert controller.options().buffer_seconds == 300
+    assert controller.snapshot()["bufferSeconds"] == 300
+
+    plugin.config.Recorder.BufferSeconds = 600
+    assert controller.options().buffer_seconds == 600
+    assert controller.snapshot()["bufferSeconds"] == 600
 
 
 def test_normalize_fps_options_and_legacy_fallback(
@@ -796,6 +804,13 @@ class _FakeDaemonRecorder:
         path.write_bytes(b"fake")
         return path
 
+    async def save_snapshot(self, output_dir: Path, *, reason: str = "") -> Path:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        suffix = f"_{reason}" if reason else ""
+        path = output_dir / f"snapshot_fake{suffix}.mp4"
+        path.write_bytes(b"fake")
+        return path
+
 
 def _install_fake_daemon(monkeypatch, control):
     control._FakeDaemonRecorder = None
@@ -1116,3 +1131,428 @@ def test_daemon_save_replay_token_handshake_survives_consecutive_saves(
 
     assert first.is_file() and second.is_file()
     assert len(tokens) == 2 and tokens[0] != tokens[1]
+
+
+def test_prune_recordings_cleans_snapshot_prefix(recorder_modules, tmp_path):
+    recorder, _control = recorder_modules
+    now = time.time()
+    old = _recording(tmp_path / "snapshot_old.mp4", 10, now - 10 * 86400)
+    fresh = _recording(tmp_path / "snapshot_new.mp4", 10, now)
+    unrelated = _recording(tmp_path / "other_old.mp4", 10, now - 10 * 86400)
+
+    removed = recorder.prune_recordings(
+        tmp_path, mode="time", retention_days=2, now=now
+    )
+
+    assert old in removed
+    assert fresh.exists()
+    assert unrelated.exists()
+
+
+def test_daemon_save_snapshot_names_with_prefix_and_reason(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+    daemon = recorder.DaemonRecorder(
+        tmp_path / "data",
+        recorder.RecorderOptions(buffer_seconds=4, segment_seconds=2, fps=30),
+    )
+    daemon.buffer_dir.mkdir(parents=True)
+    daemon.ready_file.write_text("ok", encoding="utf-8")
+    daemon._task = types.SimpleNamespace(done=lambda: False)
+
+    async def fake_daemon():
+        deadline = time.monotonic() + 3.0
+        while not daemon.save_request.exists():
+            assert time.monotonic() < deadline, "save.request timeout"
+            await asyncio.sleep(0.01)
+        token = daemon.save_request.read_text(encoding="utf-8").strip()
+        daemon.save_ready.write_text(token, encoding="utf-8")
+        deadline = time.monotonic() + 3.0
+        while True:
+            done_token = (
+                daemon.save_done.read_text(encoding="utf-8").strip()
+                if daemon.save_done.exists()
+                else ""
+            )
+            if done_token == token:
+                break
+            assert time.monotonic() < deadline, "save.done timeout"
+            await asyncio.sleep(0.01)
+        for path in (daemon.save_request, daemon.save_ready, daemon.save_done):
+            if path.exists():
+                path.unlink()
+        daemon.save_ack.write_text(token, encoding="utf-8")
+
+    def fake_merge(buffer_dir, output, buffer_seconds, fps, executable=None):
+        output.write_bytes(b"mp4")
+        return output
+
+    monkeypatch.setattr(recorder, "_merge_for_options", fake_merge)
+
+    async def run():
+        sim = asyncio.create_task(fake_daemon())
+        saved = await daemon.save_snapshot(
+            tmp_path / "out", reason="../log error: 第 1 次"
+        )
+        await asyncio.wait_for(sim, 2.0)
+        return saved
+
+    saved = asyncio.run(run())
+
+    assert saved.is_file()
+    assert saved.name.startswith("snapshot_")
+    assert saved.name.endswith(".mp4")
+    assert "log-error" in saved.name
+    assert "/" not in saved.name and "\\" not in saved.name and ":" not in saved.name
+
+
+def test_controller_auto_snapshot_on_log_error(recorder_modules, monkeypatch, tmp_path):
+    _recorder, control = recorder_modules
+    _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.0)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    controller = control.RecorderController(plugin, tmp_path / "recorder", worker=True)
+
+    async def run():
+        await controller._tick()
+        assert controller.snapshot()["state"] == "running"
+
+        controller.on_log_error_line("[ERR] subtask failed")
+        assert controller._auto_snapshot_task is not None
+        await controller._auto_snapshot_task
+        assert controller._auto_snapshot_count == 1
+        assert controller.snapshot()["lastSnapshotPath"].endswith(
+            "snapshot_fake_log-error.mp4"
+        )
+        assert controller.snapshot()["messageKey"] == "buffering"
+        assert controller.snapshot()["lastPath"] == ""
+        assert controller._last_failed is False
+
+        # 冷却期内再次报错不触发。
+        controller.on_log_error_line("[ERR] during cooldown")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 1
+
+        # 跳过冷却后最多触发 3 次。
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] second")
+        await controller._auto_snapshot_task
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] third")
+        await controller._auto_snapshot_task
+        assert controller._auto_snapshot_count == 3
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] fourth")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 3
+
+        # 关闭开关后不再触发。
+        plugin.config.Recorder.AutoSnapshotOnLogError = False
+        controller._last_auto_snapshot_at = 0.0
+        controller._auto_snapshot_count = 0
+        controller.on_log_error_line("[ERR] disabled")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 0
+
+    asyncio.run(run())
+
+
+def test_log_error_line_classifier(recorder_modules):
+    import importlib
+
+    log_snapshot = importlib.import_module("bettermas.log_snapshot")
+    assert log_snapshot.is_error_log_line(
+        "[2025-08-13 10:00:00.000] [ERR] 任务执行异常"
+    )
+    assert log_snapshot.is_error_log_line("\x1b[31m[ERROR]\x1b[0m boom")
+    assert not log_snapshot.is_error_log_line("[INF] 一切正常")
+    assert log_snapshot.is_error_log_line("ERROR: failed to connect")
+    assert not log_snapshot.is_error_log_line("0 errors found")
+    assert log_snapshot.is_error_log_line("Traceback (most recent call last):")
+    assert log_snapshot.is_error_log_line("MAS_STEP_FAIL: uid name detail")
+    assert not log_snapshot.is_error_log_line("")
+
+
+def test_log_watcher_only_dispatches_new_error_lines(recorder_modules, monkeypatch):
+    import importlib
+
+    log_snapshot = importlib.import_module("bettermas.log_snapshot")
+
+    app_pkg = types.ModuleType("app")
+    app_pkg.__path__ = []
+    utils_pkg = types.ModuleType("app.utils")
+    utils_pkg.__path__ = []
+    common_pkg = types.ModuleType("app.utils.common")
+    common_pkg.__path__ = []
+    log_pkg = types.ModuleType("app.utils.common.log")
+    log_pkg.__path__ = []
+    monitor_mod = types.ModuleType("app.utils.common.log.monitor")
+
+    class LogMonitor:
+        def __init__(self, callback, *args, **kwargs):
+            self.callback = callback
+
+    monitor_mod.LogMonitor = LogMonitor
+    for name, mod in (
+        ("app", app_pkg),
+        ("app.utils", utils_pkg),
+        ("app.utils.common", common_pkg),
+        ("app.utils.common.log", log_pkg),
+        ("app.utils.common.log.monitor", monitor_mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(log_snapshot, "_patched_cls", None)
+
+    assert log_snapshot.install_log_watcher() is True
+    assert log_snapshot.install_log_watcher() is True
+
+    seen: list[str] = []
+    log_snapshot.set_log_error_sink(seen.append)
+
+    async def host_callback(lines, latest_time):
+        return None
+
+    async def run():
+        monitor = LogMonitor(host_callback)
+        await monitor.callback(["[INF] start", "[ERR] first"], None)
+        await monitor.callback(["[INF] start", "[ERR] first"], None)
+        await monitor.callback(
+            ["[INF] start", "[ERR] first", "[INF] more", "[ERROR] second"], None
+        )
+
+    try:
+        asyncio.run(run())
+    finally:
+        log_snapshot.set_log_error_sink(None)
+
+    assert seen == ["[ERR] first", "[ERROR] second"]
+
+
+def test_auto_snapshot_preserves_buffer_for_immediate_failure_replay(
+    recorder_modules, monkeypatch, tmp_path
+):
+    """快照不应清空滚动缓冲：快照完成后立即失败回放仍要能合并到快照前片段。"""
+    recorder, control = recorder_modules
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.0)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    controller = control.RecorderController(plugin, tmp_path / "recorder", worker=True)
+    buffer_dir = tmp_path / "recorder" / "buffer-workers" / str(os.getpid())
+    runtime = recorder.DaemonRecorder(
+        tmp_path / "recorder",
+        controller.options(),
+        buffer_dir=buffer_dir,
+    )
+    runtime.buffer_dir.mkdir(parents=True)
+    runtime.ready_file.write_text("ok", encoding="utf-8")
+    runtime._task = types.SimpleNamespace(done=lambda: False)
+    segment_a = runtime.buffer_dir / "seg_000001_1000.mp4"
+    segment_b = runtime.buffer_dir / "seg_000002_2000.mp4"
+    segment_a.write_bytes(b"a")
+    segment_b.write_bytes(b"b")
+    controller._runtime = runtime
+    controller._state = "running"
+
+    merges: list[list[str]] = []
+
+    def fake_merge(buffer_dir_arg, output, buffer_seconds, fps, executable=None):
+        merges.append(sorted(p.name for p in Path(buffer_dir_arg).glob("seg_*.mp4")))
+        output.write_bytes(b"mp4")
+        return output
+
+    monkeypatch.setattr(recorder, "_merge_for_options", fake_merge)
+
+    async def fake_daemon():
+        for _ in range(2):
+            deadline = time.monotonic() + 3.0
+            while not runtime.save_request.exists():
+                assert time.monotonic() < deadline, "save.request timeout"
+                await asyncio.sleep(0.01)
+            token = runtime.save_request.read_text(encoding="utf-8").strip()
+            runtime.save_ready.write_text(token, encoding="utf-8")
+            deadline = time.monotonic() + 3.0
+            while True:
+                done_token = (
+                    runtime.save_done.read_text(encoding="utf-8").strip()
+                    if runtime.save_done.exists()
+                    else ""
+                )
+                if done_token == token:
+                    break
+                assert time.monotonic() < deadline, "save.done timeout"
+                await asyncio.sleep(0.01)
+            for path in (runtime.save_request, runtime.save_ready, runtime.save_done):
+                if path.exists():
+                    path.unlink()
+            runtime.save_ack.write_text(token, encoding="utf-8")
+
+    async def run():
+        sim = asyncio.create_task(fake_daemon())
+        controller.on_log_error_line("[ERR] subtask failed")
+        assert controller._auto_snapshot_task is not None
+        await controller._auto_snapshot_task
+        snapshot_path = controller._last_snapshot_path
+        assert snapshot_path is not None and snapshot_path.is_file()
+        # 快照完成到失败回放之间没有新分段写入，快照前的滚动缓冲必须仍在。
+        assert segment_a.is_file() and segment_b.is_file()
+        result = await controller.save_replay(notify=False)
+        await asyncio.wait_for(sim, 2.0)
+        return snapshot_path, result
+
+    snapshot_path, result = asyncio.run(run())
+
+    assert result is not None
+    assert result.path.is_file()
+    assert snapshot_path.is_file()
+    assert controller._last_snapshot_path == snapshot_path
+    assert controller._last_path == result.path
+    assert merges == [
+        [segment_a.name, segment_b.name],
+        [segment_a.name, segment_b.name],
+    ]
+    assert not list(buffer_dir.glob("seg_*.mp4"))
+
+
+def test_auto_snapshot_resets_at_task_boundary(recorder_modules, monkeypatch, tmp_path):
+    """同一 runtime 连续两轮任务：第二轮任务应重新获得完整的自动快照次数与冷却。"""
+    _recorder, control = recorder_modules
+    fake_daemon = _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.0)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    task_info = {
+        "active": True,
+        "executionSession": "main",
+        "taskId": "task-1",
+        "startedAt": "2026-12-30T10:00:00+08:00",
+        "taskSessionSeq": "1",
+    }
+    plugin._runtime = types.SimpleNamespace(active_task_info=lambda: dict(task_info))
+    controller = control.RecorderController(plugin, tmp_path / "recorder")
+
+    async def trigger_and_wait(line: str) -> None:
+        controller.on_log_error_line(line)
+        assert controller._auto_snapshot_task is not None
+        await controller._auto_snapshot_task
+
+    async def run():
+        await controller._tick()
+        assert controller.snapshot()["state"] == "running"
+        assert len(fake_daemon.instances) == 1
+        for _ in range(3):
+            controller._last_auto_snapshot_at = 0.0
+            await trigger_and_wait("[ERR] task-1 failure")
+        assert controller._auto_snapshot_count == 3
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] task-1 over limit")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 3
+
+        # 同一任务配置再次运行（taskId 不变，但任务会话序号/开始时间变化）也要重置。
+        task_info["startedAt"] = "2026-12-30T10:05:00+08:00"
+        task_info["taskSessionSeq"] = "2"
+        await controller._tick()
+        assert len(fake_daemon.instances) == 1
+        assert controller.snapshot()["state"] == "running"
+        assert controller._auto_snapshot_count == 0
+        assert controller._last_auto_snapshot_at == 0.0
+
+        await trigger_and_wait("[ERR] task-2 failure")
+        assert controller._auto_snapshot_count == 1
+        for _ in range(2):
+            controller._last_auto_snapshot_at = 0.0
+            await trigger_and_wait("[ERR] task-2 failure")
+        assert controller._auto_snapshot_count == 3
+
+    asyncio.run(run())
+
+
+def test_auto_snapshot_rechecks_switch_before_saving(
+    recorder_modules, monkeypatch, tmp_path
+):
+    """已排队的自动快照在延迟保存前关闭开关后不应再写入快照文件。"""
+    _recorder, control = recorder_modules
+    _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.05)
+    plugin, replay_dir = _plugin_config(tmp_path, Enabled=True)
+    controller = control.RecorderController(plugin, tmp_path / "recorder", worker=True)
+    calls: list[str] = []
+    original_save_snapshot = controller.save_snapshot
+
+    async def spy_save_snapshot(*, reason: str = ""):
+        calls.append(reason)
+        return await original_save_snapshot(reason=reason)
+
+    monkeypatch.setattr(controller, "save_snapshot", spy_save_snapshot)
+
+    async def run():
+        await controller._tick()
+        assert controller.snapshot()["state"] == "running"
+        controller.on_log_error_line("[ERR] about to disable")
+        assert controller._auto_snapshot_task is not None
+        plugin.config.Recorder.AutoSnapshotOnLogError = False
+        await controller._auto_snapshot_task
+        await asyncio.sleep(0.05)
+        assert calls == []
+        assert controller._last_snapshot_path is None
+        assert not list(replay_dir.glob("snapshot_*.mp4"))
+
+    asyncio.run(run())
+
+
+def test_auto_snapshot_discards_queued_snapshot_after_task_switch(
+    recorder_modules, monkeypatch, tmp_path
+):
+    """延迟快照绑定触发时任务范围：A 待保存时切到 B，应丢弃 A 且不吞掉 B 的报错。"""
+    _recorder, control = recorder_modules
+    _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.05)
+    plugin, replay_dir = _plugin_config(tmp_path, Enabled=True)
+    task_info = {
+        "active": True,
+        "executionSession": "main",
+        "taskId": "task-1",
+        "startedAt": "2026-12-30T10:00:00+08:00",
+        "taskSessionSeq": "1",
+    }
+    plugin._runtime = types.SimpleNamespace(active_task_info=lambda: dict(task_info))
+    controller = control.RecorderController(plugin, tmp_path / "recorder", worker=True)
+    saved_scopes: list[str | None] = []
+    original_save_snapshot = controller.save_snapshot
+
+    async def spy_save_snapshot(*, reason: str = ""):
+        saved_scopes.append(controller._auto_snapshot_task_scope())
+        return await original_save_snapshot(reason=reason)
+
+    monkeypatch.setattr(controller, "save_snapshot", spy_save_snapshot)
+
+    async def run():
+        await controller._tick()
+        assert controller.snapshot()["state"] == "running"
+        controller.on_log_error_line("[ERR] task A failed")
+        task_a = controller._auto_snapshot_task
+        assert task_a is not None
+        first_scope = controller._pending_auto_snapshot_scope
+
+        # A 的延迟保存期间切换到任务 B；B 的报错不能被 A 的挂起任务吞掉。
+        task_info["startedAt"] = "2026-12-30T10:00:03+08:00"
+        task_info["taskSessionSeq"] = "2"
+        controller.on_log_error_line("[ERR] task B failed")
+        task_b = controller._auto_snapshot_task
+        assert task_b is not None and task_b is not task_a
+        second_scope = controller._pending_auto_snapshot_scope
+        assert second_scope != first_scope
+        assert controller._auto_snapshot_count == 1
+
+        await asyncio.gather(task_a, task_b)
+        return second_scope
+
+    second_scope = asyncio.run(run())
+
+    assert saved_scopes == [second_scope]
+    assert controller._last_snapshot_path is not None
+    assert len(list(replay_dir.glob("snapshot_*.mp4"))) == 1

@@ -328,11 +328,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           captureMode: 'fullscreen',
           resolution: 'original',
           fps: 30,
-          bufferSeconds: 30,
+          bufferSeconds: 60,
           segmentSeconds: 8,
           showCursor: true,
           recordSystemAudio: false,
           hardwareEncoding: true,
+          autoSnapshotOnLogError: true,
           attachToNotification: false,
           saveDir: '',
           autoCleanMode: 'off',
@@ -350,6 +351,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         messageDetail: '',
         lastFailed: false,
         lastPath: '',
+        lastSnapshotPath: '',
         testing: false,
         savingReplay: false,
         pickingDir: false,
@@ -387,13 +389,43 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const RECORDER_CAPTURE_MODES = ['fullscreen', 'window']
       const RECORDER_RESOLUTIONS = ['original', '1440p', '1080p', '720p', '480p']
       const RECORDER_FPS_OPTIONS = [30, 60, 90, 120]
-      const RECORDER_BUFFER_OPTIONS = [30, 60, 90, 120, 150, 180, 210, 240]
+      const RECORDER_BUFFER_OPTIONS = [60, 180, 300, 600]
       const RECORDER_SEGMENT_OPTIONS = [4, 6, 8, 10, 15]
       const RECORDER_CLEAN_MODES = ['off', 'time', 'size']
       const normalizeBufferSeconds = value => {
-        const numeric = Math.round(Number(value) || 30)
-        const clamped = Math.max(30, Math.min(240, numeric))
-        return Math.max(30, Math.min(240, Math.round((clamped + 15) / 30) * 30))
+        const numeric = Number(value)
+        if (!Number.isFinite(numeric)) return RECORDER_BUFFER_OPTIONS[0]
+        return RECORDER_BUFFER_OPTIONS.reduce((best, option) => {
+          const delta = Math.abs(option - numeric)
+          const bestDelta = Math.abs(best - numeric)
+          if (delta < bestDelta || (delta === bestDelta && option > best)) return option
+          return best
+        }, RECORDER_BUFFER_OPTIONS[0])
+      }
+      const RECORDER_RESOLUTION_SIZES = {
+        '1440p': [2560, 1440],
+        '1080p': [1920, 1080],
+        '720p': [1280, 720],
+        '480p': [854, 480],
+      }
+      const formatRecorderSize = bytes => {
+        if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB'
+        if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+        return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`
+      }
+      // 与内置录屏的码率公式一致：min(40 Mbps, max(2 Mbps, 宽×高×fps×0.14))。
+      const estimateRecorderBufferBytes = (seconds, resolution, fps) => {
+        let width = 1920
+        let height = 1080
+        if (RECORDER_RESOLUTION_SIZES[resolution]) {
+          ;[width, height] = RECORDER_RESOLUTION_SIZES[resolution]
+        } else if (typeof window !== 'undefined' && window.screen) {
+          const scale = Number(window.devicePixelRatio) || 1
+          width = Math.round((Number(window.screen.width) || 1920) * scale)
+          height = Math.round((Number(window.screen.height) || 1080) * scale)
+        }
+        const bitrate = Math.min(40_000_000, Math.max(2_000_000, width * height * fps * 0.14))
+        return (bitrate / 8) * Math.max(0, Number(seconds) || 0)
       }
       const normalizeFps = value => {
         const numeric = Math.round(Number(value) || 30)
@@ -1104,6 +1136,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           showCursor: Boolean(behavior.recorder.showCursor),
           recordSystemAudio: Boolean(behavior.recorder.recordSystemAudio),
           hardwareEncoding: Boolean(behavior.recorder.hardwareEncoding),
+          autoSnapshotOnLogError: Boolean(behavior.recorder.autoSnapshotOnLogError),
           attachToNotification: Boolean(behavior.recorder.attachToNotification),
           saveDir: String(behavior.recorder.saveDir || '').trim(),
           autoCleanMode: RECORDER_CLEAN_MODES.includes(behavior.recorder.autoCleanMode)
@@ -2675,6 +2708,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.recorder.showCursor = recorderValues.ShowCursor !== false
         behavior.recorder.recordSystemAudio = recorderValues.RecordSystemAudio === true
         behavior.recorder.hardwareEncoding = recorderValues.HardwareEncoding !== false
+        behavior.recorder.autoSnapshotOnLogError = recorderValues.AutoSnapshotOnLogError !== false
         behavior.recorder.attachToNotification = recorderValues.AttachToNotification === true
         behavior.recorder.saveDir = String(recorderValues.SaveDir || '').trim()
         behavior.recorder.autoCleanMode = RECORDER_CLEAN_MODES.includes(
@@ -2750,6 +2784,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         recorderRuntime.messageDetail = String(data.messageDetail || '')
         recorderRuntime.lastFailed = Boolean(data.lastFailed)
         recorderRuntime.lastPath = String(data.lastPath || '')
+        recorderRuntime.lastSnapshotPath = String(data.lastSnapshotPath || '')
         recorderRuntime.testing = Boolean(data.testing)
         recorderRuntime.savingReplay = Boolean(data.savingReplay)
         recorderRuntime.effectiveSaveDir = String(data.effectiveSaveDir || '')
@@ -2763,9 +2798,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function recorderMessageText() {
         const key = recorderRuntime.messageKey || 'idle'
+        const bufferSeconds = normalizeBufferSeconds(behavior.recorder.bufferSeconds)
         return t(`settings.recorder.msg.${key}`, {
           detail: recorderRuntime.messageDetail || '',
-          seconds: normalizeBufferSeconds(behavior.recorder.bufferSeconds),
+          seconds: bufferSeconds,
+          minutes: Math.round(bufferSeconds / 60),
         })
       }
 
@@ -3205,6 +3242,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 group: 'Recorder',
                 field: 'HardwareEncoding',
                 value: behavior.recorder.hardwareEncoding,
+              },
+              {
+                group: 'Recorder',
+                field: 'AutoSnapshotOnLogError',
+                value: behavior.recorder.autoSnapshotOnLogError,
               },
               {
                 group: 'Recorder',
@@ -6575,7 +6617,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const messageText = recorderMessageText()
         const lastPath = String(recorderRuntime.lastPath || '')
         const fileName = lastPath.split(/[\\/]/).filter(Boolean).pop() || lastPath
+        const lastSnapshotPath = String(recorderRuntime.lastSnapshotPath || '')
+        const snapshotName =
+          lastSnapshotPath.split(/[\\/]/).filter(Boolean).pop() || lastSnapshotPath
         const bufferSeconds = normalizeBufferSeconds(behavior.recorder.bufferSeconds)
+        const bufferMinutes = Math.round(bufferSeconds / 60)
+        const recorderResolutionKey = RECORDER_RESOLUTIONS.includes(behavior.recorder.resolution)
+          ? behavior.recorder.resolution
+          : 'original'
+        const bufferEstimateText = t('settings.recorder.buffer.estimate', {
+          minutes: bufferMinutes,
+          size: formatRecorderSize(
+            estimateRecorderBufferBytes(
+              bufferSeconds,
+              recorderResolutionKey,
+              normalizeFps(behavior.recorder.fps)
+            )
+          ),
+          resolution: resolutionLabel,
+          fps: normalizeFps(behavior.recorder.fps),
+        })
         const busy = behaviorSaving.recorder || behaviorSwitchBusy('recorder')
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
@@ -6607,7 +6668,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                     'span',
                     {},
                     t('settings.recorder.bufferTag', {
-                      seconds: bufferSeconds,
+                      minutes: bufferMinutes,
                     })
                   ),
                 ],
@@ -6654,6 +6715,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             {
               pending: behaviorSwitchPending('recorder', 'hardwareEncoding'),
               error: behaviorSwitchError('recorder', 'hardwareEncoding'),
+            }
+          ),
+          switchRow(
+            'settings.recorder.autoSnapshot.title',
+            'settings.recorder.autoSnapshot.help',
+            behavior.recorder.autoSnapshotOnLogError,
+            optimisticBehaviorHandler('recorder', 'autoSnapshotOnLogError', value => {
+              behavior.recorder.autoSnapshotOnLogError = value
+            }),
+            behaviorSwitchBusy('recorder'),
+            {
+              pending: behaviorSwitchPending('recorder', 'autoSnapshotOnLogError'),
+              error: behaviorSwitchError('recorder', 'autoSnapshotOnLogError'),
             }
           ),
           switchRow(
@@ -6801,11 +6875,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               'settings.recorder.buffer.help',
               selectControl(
                 bufferSeconds,
-                numberOptions(
-                  RECORDER_BUFFER_OPTIONS,
-                  bufferSeconds,
-                  'settings.recorder.secondsValue'
-                ),
+                RECORDER_BUFFER_OPTIONS.map(seconds => ({
+                  value: seconds,
+                  label: t('settings.recorder.minutesValue', { minutes: Math.round(seconds / 60) }),
+                })),
                 value => {
                   const seconds = normalizeBufferSeconds(value)
                   behavior.recorder.bufferSeconds = seconds
@@ -6814,6 +6887,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   }
                 }
               )
+            ),
+            h(
+              'div',
+              { class: ['bettermas-recorder-buffer-hint', 'bettermas-field--wide'] },
+              bufferEstimateText
             ),
             fieldNode(
               'settings.recorder.segment.title',
@@ -6934,6 +7012,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ? tooltipNode(
                   lastPath,
                   h('span', { class: 'bettermas-recorder-file' }, fileName),
+                  { single: true }
+                )
+              : null,
+            lastSnapshotPath
+              ? tooltipNode(
+                  lastSnapshotPath,
+                  h(
+                    'span',
+                    { class: 'bettermas-recorder-file' },
+                    t('settings.recorder.lastSnapshot', { name: snapshotName })
+                  ),
                   { single: true }
                 )
               : null,
