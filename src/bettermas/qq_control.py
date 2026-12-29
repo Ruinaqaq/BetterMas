@@ -8,7 +8,8 @@ AUTO-MAS 的通知渠道 ``openclaw_qq`` 已经维护了官方 QQ 机器人网�
 - 基础查询始终可用（状态 / 任务 / 队列 / 托管 / 插件 / 日志 / 查询帮助）；
 - 任务启停、插件管理、高危操作由三个权限开关控制，默认关闭；未开启时指令
   会被拒绝且不会出现在 QQ 指令面板中；
-- 其它无关指令原样交回宿主，不影响宿主原有通知指令（帮助 / 我的id 等）。
+- 其它无关指令原样交回宿主；总开关默认关闭，启用后会接管本模块支持的同名
+  私聊指令（如 /重试、/启动队列、/帮助），关闭总开关即恢复宿主原生指令。
 
 挂接通过包装宿主 ``OpenClawQQSender._handle_command`` 实例方法完成：插件停用
 或重载时恢复原方法。宿主的 QQ 通知渠道不存在或接口变化时自动降级，并在
@@ -28,6 +29,7 @@ import re
 import tempfile
 import time
 import zipfile
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -59,6 +61,10 @@ RECORD_DEFAULT_SECONDS = 5.0
 RECORD_MIN_SECONDS = 1.0
 RECORD_MAX_SECONDS = 30.0
 QQ_LOG_DIRECT_MAX_BYTES = 3_500_000
+QQ_MEDIA_FILE_MAX_BYTES = 5 * 1024 * 1024
+STOP_TASK_TIMEOUT_SECONDS = 15.0
+STOP_ALL_TIMEOUT_SECONDS = 20.0
+REPLY_SEQ_CACHE_LIMIT = 512
 QQ_IMAGE_QUERY_TITLES = {
     "status": "运行状态",
     "tasks": "任务列表",
@@ -1273,21 +1279,17 @@ class AutoMasQQDataProvider:
             return "未找到 AUTO-MAS 日志路径。"
         path = Path(str(log_path))
         if target_date is None:
-            if not path.is_file():
-                return f"未找到 AUTO-MAS 日志文件：{path.name}"
-            try:
-                data = await asyncio.to_thread(path.read_bytes)
-            except OSError as exc:
-                return f"读取 AUTO-MAS 日志失败：{type(exc).__name__}"
-            if not data:
-                return "AUTO-MAS 日志文件为空。"
-            return self._build_log_payload(data, path.name)
+            target_date = date.today()
         data = await asyncio.to_thread(
             self._read_app_log_for_date, path, target_date
         )
         if not data:
             return f"未找到 AUTO-MAS 在 {target_date.isoformat()} 的日志记录。"
-        return self._build_log_payload(data, f"app-{target_date.isoformat()}.log")
+        return await asyncio.to_thread(
+            self._build_log_payload,
+            data,
+            f"app-{target_date.isoformat()}.log",
+        )
 
     @staticmethod
     def _build_log_payload(data: bytes, filename: str) -> QQMediaPayload:
@@ -1298,6 +1300,12 @@ class AutoMasQQDataProvider:
             ) as archive:
                 archive.writestr(filename, data)
             zipped = buffer.getvalue()
+            if len(zipped) > QQ_MEDIA_FILE_MAX_BYTES:
+                limit_mb = QQ_MEDIA_FILE_MAX_BYTES / 1048576
+                raise RuntimeError(
+                    f"日志「{filename}」压缩后仍为 {len(zipped) / 1048576:.2f} MB，"
+                    f"超过 QQ 直传限制（{limit_mb:g}MB），请指定具体日期或脚本名称缩小范围。"
+                )
             return QQMediaPayload(
                 kind="file",
                 data=zipped,
@@ -1490,7 +1498,9 @@ class AutoMasQQDataProvider:
             return f"读取脚本日志失败：{type(exc).__name__}"
         if not data:
             return f"脚本日志「{target_path.name}」为空。"
-        return self._build_log_payload(data, target_path.name)
+        return await asyncio.to_thread(
+            self._build_log_payload, data, target_path.name
+        )
 
 
 class AutoMasQQActionExecutor:
@@ -1947,7 +1957,9 @@ class AutoMasQQActionExecutor:
         try:
             result = stop(target["id"])
             if inspect.isawaitable(result):
-                await asyncio.wait_for(result, timeout=15.0)
+                await asyncio.wait_for(
+                    asyncio.shield(result), timeout=STOP_TASK_TIMEOUT_SECONDS
+                )
         except asyncio.TimeoutError:
             return (
                 f"已提交停止任务「{target['name']}」请求，任务仍在收尾，"
@@ -1973,7 +1985,9 @@ class AutoMasQQActionExecutor:
         try:
             result = stop("ALL")
             if inspect.isawaitable(result):
-                await asyncio.wait_for(asyncio.shield(result), timeout=20.0)
+                await asyncio.wait_for(
+                    asyncio.shield(result), timeout=STOP_ALL_TIMEOUT_SECONDS
+                )
         except asyncio.TimeoutError:
             return "已提交停止全部任务请求，任务仍在收尾，请稍后发送 /状态 查看。"
         except Exception as exc:  # noqa: BLE001
@@ -2187,6 +2201,91 @@ class QQControl:
         self._admin_profile_key: tuple[str, str] | None = None
         self._admin_profile_next_at = 0.0
         self._pending_choices: dict[str, dict[str, Any]] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._reply_seqs: dict[str, int] = {}
+
+    # ── 后台任务 / 宿主兼容 / 消息序号 ───────────────────────────────────────
+
+    def _schedule_background(self, coro: Any) -> asyncio.Task[Any]:
+        """把耗时的查询 / 动作执行移出宿主 QQ 网关读取循环。"""
+
+        task = asyncio.create_task(coro, name="bettermas-qq-command")
+
+        def _on_done(done: asyncio.Task[Any]) -> None:
+            self._background_tasks.discard(done)
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - 后台任务异常只记录，不影响宿主网关
+                logger.exception("bettermas: QQ 机器人在后台处理指令失败")
+
+        self._background_tasks.add(task)
+        task.add_done_callback(_on_done)
+        return task
+
+    async def _wait_background(self) -> None:
+        """等待当前所有后台指令完成（停用 / 测试等待使用）。"""
+
+        while self._background_tasks:
+            tasks = list(self._background_tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _cancel_background_tasks(self) -> None:
+        tasks = list(self._background_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _host_channel_enabled(self, sender: Any) -> bool:
+        """与宿主 ``_handle_command`` 一致：QQ 通知渠道关闭或解绑时不再处理 / 发送。"""
+
+        enabled_fn = getattr(sender, "_enabled", None)
+        if not callable(enabled_fn):
+            # 测试替身没有宿主配置入口，保持放行。
+            return True
+        try:
+            return bool(enabled_fn())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @asynccontextmanager
+    async def _send_guard(self, sender: Any):
+        """尽量复用宿主发送锁，避免与通知推送、解绑 / 重绑并发冲突。"""
+
+        lock = getattr(sender, "_send_lock", None)
+        if lock is None:
+            yield
+            return
+        async with lock:
+            yield
+
+    def _next_reply_seq(self, sender: Any, message_id: str) -> int:
+        """同一被动回复 ``msg_id`` 的 ``msg_seq`` 递增且不重复（文字 / 媒体共用）。"""
+
+        if not message_id:
+            return self._next_message_seq(sender)
+        current = self._reply_seqs.get(message_id, 0) + 1
+        self._reply_seqs[message_id] = current
+        if len(self._reply_seqs) > REPLY_SEQ_CACHE_LIMIT:
+            oldest = next(iter(self._reply_seqs))
+            self._reply_seqs.pop(oldest, None)
+        return current
+
+    def _reply_body(
+        self, sender: Any, message_id: str, *, msg_type: int, content: str, **extra: Any
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "msg_type": msg_type,
+            "msg_seq": self._next_reply_seq(sender, message_id),
+            "content": content,
+        }
+        if message_id:
+            body["msg_id"] = message_id
+        body.update(extra)
+        return body
 
     def _get_action_executor(self) -> Any:
         if self._action_executor is not None:
@@ -2213,6 +2312,7 @@ class QQControl:
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        await self._cancel_background_tasks()
         if remove_panel:
             sender = self._sender
             if sender is not None and self._saved_panel_id():
@@ -2382,17 +2482,22 @@ class QQControl:
             chunks = chunks[:MAX_REPLY_CHUNKS]
             chunks[-1] = chunks[-1].rstrip() + "\n…（内容过长，已截断）"
         for index, chunk in enumerate(chunks, 1):
-            await sender._send_message_with_token(
-                app_id=app_id,
-                client_secret=client_secret,
-                user_openid=user_openid,
-                group_target=None,
-                body={
-                    "msg_type": 0,
-                    "msg_seq": self._next_message_seq(sender, index),
-                    "content": chunk,
-                },
-            )
+            if not self._host_channel_enabled(sender):
+                return
+            async with self._send_guard(sender):
+                if not self._host_channel_enabled(sender):
+                    return
+                await sender._send_message_with_token(
+                    app_id=app_id,
+                    client_secret=client_secret,
+                    user_openid=user_openid,
+                    group_target=None,
+                    body={
+                        "msg_type": 0,
+                        "msg_seq": self._next_message_seq(sender, index),
+                        "content": chunk,
+                    },
+                )
 
     async def _maybe_send_first_help(self, sender: Any) -> None:
         """首次启用并绑定 QQBot 后，向绑定管理员自动发送一份查询帮助图片。"""
@@ -2854,6 +2959,7 @@ class QQControl:
         logger.info("bettermas: 已移除 QQ 指令面板")
 
     async def _handle_disabled(self) -> None:
+        await self._cancel_background_tasks()
         self._panel_ready = False
         self._panel_key = None
         sender = self._sender
@@ -3075,6 +3181,8 @@ class QQControl:
                 sender = self._resolve_sender()
             except Exception:  # noqa: BLE001
                 return False
+        if not self._host_channel_enabled(sender):
+            return False
         if not self._is_fresh(data):
             # 已识别为本功能指令但事件过期：消费掉，不回复也不再交给宿主。
             return True
@@ -3112,111 +3220,30 @@ class QQControl:
         self._pending_choices.pop(user_openid, None)
         if query_key is not None:
             provider = self._provider or AutoMasQQDataProvider()
-            try:
-                if query_key == "logs":
-                    argument = parse_qq_log_argument(content)
-                    accepts_argument = True
-                    try:
-                        parameters = inspect.signature(provider.reply_for).parameters
-                        accepts_argument = "argument" in parameters or any(
-                            parameter.kind
-                            in (
-                                inspect.Parameter.VAR_POSITIONAL,
-                                inspect.Parameter.VAR_KEYWORD,
-                            )
-                            for parameter in parameters.values()
-                        )
-                    except (TypeError, ValueError):
-                        accepts_argument = True
-                    if accepts_argument:
-                        reply = await provider.reply_for(query_key, argument)
-                    else:
-                        reply = await provider.reply_for(query_key)
-                else:
-                    reply = await provider.reply_for(query_key)
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("bettermas: QQ 查询指令 %s 执行失败", query_key)
-                reply = f"查询失败：{type(exc).__name__}"
-            if isinstance(reply, QQMediaPayload):
-                try:
-                    await self._send_media_reply(
+            if query_key == "logs":
+                self._schedule_background(
+                    self._reply_to_query(
                         sender,
                         app_id,
                         client_secret,
                         bound_openid,
                         message_id,
-                        reply,
+                        query_key,
+                        content,
+                        provider,
                     )
-                    logger.info("bettermas: QQ 查询媒体已发送（%s）", reply.summary)
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("bettermas: QQ 查询媒体发送失败")
-                    await self._safe_send(
-                        sender,
-                        app_id,
-                        client_secret,
-                        bound_openid,
-                        message_id,
-                        f"发送媒体失败：{type(exc).__name__}",
-                    )
-                return True
-            reply_text = str(reply or "（无内容）")
-            if query_key == "plugins":
-                plugin_cards_getter = getattr(provider, "plugin_cards", None)
-                if callable(plugin_cards_getter):
-                    try:
-                        cards = await plugin_cards_getter()
-                        if cards:
-                            card_image = await asyncio.to_thread(
-                                render_plugin_cards_image, cards
-                            )
-                            await self._send_media_reply(
-                                sender,
-                                app_id,
-                                client_secret,
-                                bound_openid,
-                                message_id,
-                                QQMediaPayload(
-                                    kind="image",
-                                    data=card_image,
-                                    summary=f"插件列表卡片（{len(cards)} 个）",
-                                ),
-                            )
-                            logger.info(
-                                "bettermas: QQ 插件列表卡片已发送（%s 个）", len(cards)
-                            )
-                            return True
-                    except Exception:  # noqa: BLE001
-                        logger.warning(
-                            "bettermas: QQ 插件卡片渲染失败，回退文字图片", exc_info=True
-                        )
-            if should_render_query_image(query_key, reply_text):
-                try:
-                    image_bytes = await asyncio.to_thread(
-                        render_qq_text_image,
-                        QQ_IMAGE_QUERY_TITLES[query_key],
-                        reply_text,
-                    )
-                    await self._send_media_reply(
-                        sender,
-                        app_id,
-                        client_secret,
-                        bound_openid,
-                        message_id,
-                        QQMediaPayload(
-                            kind="image",
-                            data=image_bytes,
-                            summary=f"{QQ_IMAGE_QUERY_TITLES[query_key]}图片",
-                        ),
-                    )
-                    logger.info("bettermas: QQ 查询结果已转为图片发送（%s）", query_key)
-                    return True
-                except Exception:  # noqa: BLE001
-                    logger.warning(
-                        "bettermas: QQ 查询结果转图片失败，回退为文字", exc_info=True
-                    )
-            await self._safe_send(
-                sender, app_id, client_secret, bound_openid, message_id, reply_text
-            )
+                )
+            else:
+                await self._reply_to_query(
+                    sender,
+                    app_id,
+                    client_secret,
+                    bound_openid,
+                    message_id,
+                    query_key,
+                    content,
+                    provider,
+                )
             return True
         assert action_spec is not None
         capabilities = self._capabilities()
@@ -3230,10 +3257,14 @@ class QQControl:
                 f"「{label}」功能未开启，无法使用该指令。"
                 "请在 AUTO-MAS 的 BetterMas 设置 → QQ 机器人中开启对应权限开关。"
             )
-        else:
-            executor = self._get_action_executor()
-            if action_key in {"screenshot", "record_screen"}:
-                await self._handle_media_action(
+            await self._safe_send(
+                sender, app_id, client_secret, bound_openid, message_id, reply
+            )
+            return True
+        executor = self._get_action_executor()
+        if action_key in {"screenshot", "record_screen"}:
+            self._schedule_background(
+                self._handle_media_action(
                     sender,
                     app_id,
                     client_secret,
@@ -3243,12 +3274,161 @@ class QQControl:
                     action_arg,
                     executor,
                 )
-                return True
+            )
+            return True
+        self._schedule_background(
+            self._execute_action_command(
+                sender,
+                app_id,
+                client_secret,
+                bound_openid,
+                message_id,
+                action_key,
+                action_arg,
+                action_spec,
+                executor,
+            )
+        )
+        return True
+
+    async def _reply_to_query(
+        self,
+        sender: Any,
+        app_id: str,
+        client_secret: str,
+        bound_openid: str,
+        message_id: str,
+        query_key: str,
+        content: str,
+        provider: Any,
+    ) -> None:
+        if not self._host_channel_enabled(sender):
+            return
+        try:
+            if query_key == "logs":
+                argument = parse_qq_log_argument(content)
+                accepts_argument = True
+                try:
+                    parameters = inspect.signature(provider.reply_for).parameters
+                    accepts_argument = "argument" in parameters or any(
+                        parameter.kind
+                        in (
+                            inspect.Parameter.VAR_POSITIONAL,
+                            inspect.Parameter.VAR_KEYWORD,
+                        )
+                        for parameter in parameters.values()
+                    )
+                except (TypeError, ValueError):
+                    accepts_argument = True
+                if accepts_argument:
+                    reply = await provider.reply_for(query_key, argument)
+                else:
+                    reply = await provider.reply_for(query_key)
+            else:
+                reply = await provider.reply_for(query_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("bettermas: QQ 查询指令 %s 执行失败", query_key)
+            reply = f"查询失败：{self._error_detail(exc)}"
+        if isinstance(reply, QQMediaPayload):
             try:
-                reply = await executor.execute(action_key, action_arg, sender=sender)
+                await self._send_media_reply(
+                    sender,
+                    app_id,
+                    client_secret,
+                    bound_openid,
+                    message_id,
+                    reply,
+                )
+                logger.info("bettermas: QQ 查询媒体已发送（%s）", reply.summary)
             except Exception as exc:  # noqa: BLE001
-                logger.exception("bettermas: QQ 操作指令 %s 执行失败", action_key)
-                reply = f"操作失败：{type(exc).__name__}"
+                logger.exception("bettermas: QQ 查询媒体发送失败")
+                await self._safe_send(
+                    sender,
+                    app_id,
+                    client_secret,
+                    bound_openid,
+                    message_id,
+                    f"发送媒体失败：{self._error_detail(exc)}",
+                )
+            return
+        reply_text = str(reply or "（无内容）")
+        if query_key == "plugins":
+            plugin_cards_getter = getattr(provider, "plugin_cards", None)
+            if callable(plugin_cards_getter):
+                try:
+                    cards = await plugin_cards_getter()
+                    if cards:
+                        card_image = await asyncio.to_thread(
+                            render_plugin_cards_image, cards
+                        )
+                        await self._send_media_reply(
+                            sender,
+                            app_id,
+                            client_secret,
+                            bound_openid,
+                            message_id,
+                            QQMediaPayload(
+                                kind="image",
+                                data=card_image,
+                                summary=f"插件列表卡片（{len(cards)} 个）",
+                            ),
+                        )
+                        logger.info(
+                            "bettermas: QQ 插件列表卡片已发送（%s 个）", len(cards)
+                        )
+                        return
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "bettermas: QQ 插件卡片渲染失败，回退文字图片", exc_info=True
+                    )
+        if should_render_query_image(query_key, reply_text):
+            try:
+                image_bytes = await asyncio.to_thread(
+                    render_qq_text_image,
+                    QQ_IMAGE_QUERY_TITLES[query_key],
+                    reply_text,
+                )
+                await self._send_media_reply(
+                    sender,
+                    app_id,
+                    client_secret,
+                    bound_openid,
+                    message_id,
+                    QQMediaPayload(
+                        kind="image",
+                        data=image_bytes,
+                        summary=f"{QQ_IMAGE_QUERY_TITLES[query_key]}图片",
+                    ),
+                )
+                logger.info("bettermas: QQ 查询结果已转为图片发送（%s）", query_key)
+                return
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "bettermas: QQ 查询结果转图片失败，回退为文字", exc_info=True
+                )
+        await self._safe_send(
+            sender, app_id, client_secret, bound_openid, message_id, reply_text
+        )
+
+    async def _execute_action_command(
+        self,
+        sender: Any,
+        app_id: str,
+        client_secret: str,
+        bound_openid: str,
+        message_id: str,
+        action_key: str,
+        action_arg: str,
+        action_spec: QQActionCommand,
+        executor: Any,
+    ) -> None:
+        if not self._host_channel_enabled(sender):
+            return
+        try:
+            reply = await executor.execute(action_key, action_arg, sender=sender)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("bettermas: QQ 操作指令 %s 执行失败", action_key)
+            reply = f"操作失败：{type(exc).__name__}"
         reply_text = str(reply or "（无内容）")
         if (
             action_spec.category != "basic"
@@ -3274,7 +3454,7 @@ class QQControl:
                     ),
                 )
                 logger.info("bettermas: QQ 操作结果已转为图片发送（%s）", action_key)
-                return True
+                return
             except Exception:  # noqa: BLE001
                 logger.warning(
                     "bettermas: QQ 操作结果转图片失败，回退为文字", exc_info=True
@@ -3282,7 +3462,13 @@ class QQControl:
         await self._safe_send(
             sender, app_id, client_secret, bound_openid, message_id, reply_text
         )
-        return True
+
+    @staticmethod
+    def _error_detail(exc: BaseException, limit: int = 160) -> str:
+        detail = " ".join(str(exc).split())
+        if len(detail) > limit:
+            detail = detail[:limit] + "…"
+        return detail or type(exc).__name__
 
     async def _handle_choice_reply(
         self,
@@ -3392,6 +3578,32 @@ class QQControl:
             return
         self._pending_choices.pop(user_openid, None)
         executor = self._get_action_executor()
+        self._schedule_background(
+            self._execute_choice_action(
+                sender,
+                app_id,
+                client_secret,
+                user_openid,
+                message_id,
+                action_key,
+                value,
+                executor,
+            )
+        )
+
+    async def _execute_choice_action(
+        self,
+        sender: Any,
+        app_id: str,
+        client_secret: str,
+        user_openid: str,
+        message_id: str,
+        action_key: str,
+        value: str,
+        executor: Any,
+    ) -> None:
+        if not self._host_channel_enabled(sender):
+            return
         try:
             reply = await executor.execute(action_key, value, sender=sender)
         except Exception as exc:  # noqa: BLE001
@@ -3415,6 +3627,8 @@ class QQControl:
         """处理截屏 / 录屏：调用执行器采集媒体并通过 QQ 富媒体发送。"""
 
         label = "截屏" if action_key == "screenshot" else "录屏"
+        if not self._host_channel_enabled(sender):
+            return
         try:
             if action_key == "screenshot":
                 capture = getattr(executor, "capture_screenshot", None)
@@ -3493,8 +3707,8 @@ class QQControl:
             return
         logger.info("bettermas: QQ %s已发送（%s）", label, payload.summary)
 
-    @staticmethod
     async def _send_media_reply(
+        self,
         sender: Any,
         app_id: str,
         client_secret: str,
@@ -3502,8 +3716,14 @@ class QQControl:
         message_id: str,
         payload: QQMediaPayload,
     ) -> None:
-        """上传富媒体并发送 QQ C2C 多媒体消息（图片=1，视频=2，文件=4）。"""
+        """上传富媒体并发送 QQ C2C 多媒体消息（图片=1，视频=2，文件=4）。
 
+        带 ``message_id`` 时写入 ``msg_id`` 作为被动回复（不占用每月主动消息额度），
+        并与文字分段共用同一份 ``msg_seq`` 递增序列；首次帮助图片主动消息不写 ``msg_id``。
+        """
+
+        if not self._host_channel_enabled(sender):
+            return
         request_with_token = getattr(sender, "_request_with_token", None)
         if not callable(request_with_token):
             raise RuntimeError("当前 AUTO-MAS 的 QQ 机器人渠道不支持富媒体发送")
@@ -3515,8 +3735,9 @@ class QQControl:
             file_type = 4
             if not payload.filename:
                 raise RuntimeError("发送文件缺少文件名")
-            if len(payload.data) > 5 * 1024 * 1024:
-                raise RuntimeError("文件大小超过 QQ 直传限制（5MB）")
+            if len(payload.data) > QQ_MEDIA_FILE_MAX_BYTES:
+                limit_mb = QQ_MEDIA_FILE_MAX_BYTES / 1048576
+                raise RuntimeError(f"文件大小超过 QQ 直传限制（{limit_mb:g}MB）")
         else:
             raise RuntimeError(f"不支持的富媒体类型：{payload.kind}")
         upload_body: dict[str, Any] = {
@@ -3542,23 +3763,25 @@ class QQControl:
         file_info = upload.get("file_info")
         if not isinstance(file_info, str) or not file_info:
             raise RuntimeError("QQ 富媒体上传响应缺少 file_info")
-        next_seq = getattr(sender, "_next_msg_seq", None)
-        try:
-            msg_seq = int(next_seq()) if callable(next_seq) else 1
-        except Exception:  # noqa: BLE001
-            msg_seq = 1
-        await sender._send_message_with_token(
-            app_id=app_id,
-            client_secret=client_secret,
-            user_openid=user_openid,
-            group_target=None,
-            body={
-                "msg_type": 7,
-                "msg_seq": msg_seq,
-                "content": " ",
-                "media": {"file_info": file_info},
-            },
-        )
+        if not self._host_channel_enabled(sender):
+            return
+        async with self._send_guard(sender):
+            if not self._host_channel_enabled(sender):
+                return
+            body = self._reply_body(
+                sender,
+                message_id,
+                msg_type=7,
+                content=" ",
+                media={"file_info": file_info},
+            )
+            await sender._send_message_with_token(
+                app_id=app_id,
+                client_secret=client_secret,
+                user_openid=user_openid,
+                group_target=None,
+                body=body,
+            )
 
     @staticmethod
     def _is_fresh(data: dict[str, Any]) -> bool:
@@ -3595,8 +3818,8 @@ class QQControl:
             return True
         return True
 
-    @staticmethod
     async def _safe_send(
+        self,
         sender: Any,
         app_id: str,
         client_secret: str,
@@ -3610,20 +3833,23 @@ class QQControl:
         if len(chunks) > MAX_REPLY_CHUNKS:
             chunks = chunks[:MAX_REPLY_CHUNKS]
             chunks[-1] = chunks[-1].rstrip() + "\n…（内容过长，已截断）"
-        for index, chunk in enumerate(chunks, 1):
+        for chunk in chunks:
+            if not self._host_channel_enabled(sender):
+                return
             try:
-                await sender._send_message_with_token(
-                    app_id=app_id,
-                    client_secret=client_secret,
-                    user_openid=user_openid,
-                    group_target=None,
-                    body={
-                        "msg_type": 0,
-                        "msg_id": message_id,
-                        "msg_seq": index,
-                        "content": chunk,
-                    },
-                )
+                async with self._send_guard(sender):
+                    if not self._host_channel_enabled(sender):
+                        return
+                    body = self._reply_body(
+                        sender, message_id, msg_type=0, content=chunk
+                    )
+                    await sender._send_message_with_token(
+                        app_id=app_id,
+                        client_secret=client_secret,
+                        user_openid=user_openid,
+                        group_target=None,
+                        body=body,
+                    )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("bettermas: QQ 只读查询回复发送失败：%s", type(exc).__name__)
+                logger.warning("bettermas: QQ 指令回复发送失败：%s", type(exc).__name__)
                 return

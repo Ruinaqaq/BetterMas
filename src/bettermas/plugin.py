@@ -713,14 +713,17 @@ class RecorderFields(ConfigGroup):
 class QQBotFields(ConfigGroup):
     """QQ 机器人控制：复用通知渠道已绑定的 QQ 官方机器人，仅绑定管理员私聊响应。
 
-    Enabled 为总开关，默认开启；关闭后解除挂接并移除 QQ 指令面板。
+    Enabled 为总开关，默认关闭以保持宿主原生 QQ 私聊指令不被接管；开启后会接管
+    本插件支持的同名私聊指令（如 /重试、/启动队列、/帮助），关闭后解除挂接、
+    移除 QQ 指令面板并恢复宿主原生命令。
     开启后只读查询作为基础功能始终可用；任务启停 / 插件管理 / 高危操作默认关闭，
     需由用户在设置页明确开启对应权限开关（高危操作开启前有警示确认弹窗）。
     """
 
     Enabled: bool = Field(
-        default=True,
-        description="QQ 机器人控制总开关；关闭后解除挂接并移除 QQ 指令面板",
+        default=False,
+        description="QQ 机器人控制总开关（默认关闭）；开启后接管同名私聊指令，"
+        "关闭后解除挂接、移除 QQ 指令面板并恢复宿主原生命令",
     )
     TaskControl: bool = Field(
         default=False,
@@ -1405,9 +1408,9 @@ class BetterMasPlugin(ToolPlugin):
             return Path(tempfile.gettempdir()) / "auto-mas-bettermas"
 
     def _qq_control_enabled(self) -> bool:
-        """读取 QQ 机器人控制总开关，缺省保持开启以兼容旧配置。"""
+        """读取 QQ 机器人控制总开关；默认关闭，避免默认接管宿主原生私聊指令。"""
         group = getattr(getattr(self, "config", None), "QQBot", None)
-        return bool(getattr(group, "Enabled", True))
+        return bool(getattr(group, "Enabled", False))
 
     def _qq_control_capabilities(self) -> dict[str, bool]:
         group = getattr(getattr(self, "config", None), "QQBot", None)

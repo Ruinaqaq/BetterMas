@@ -71,7 +71,7 @@
 ├── pyproject.toml
 └── src\
     └── bettermas\
-        ├── plugin.py / runtime.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / activity_calendar.py / activity_notify_image.py / item_icons.py / winapi.py / recorder.py / recorder_control.py
+        ├── plugin.py / runtime.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / activity_calendar.py / activity_notify_image.py / qq_control.py / qq_text_image.py / item_icons.py / winapi.py / recorder.py / recorder_control.py
         ├── signflow\（账号库、签到引擎、凭据加密、扫码 / 短信登录与各平台 Provider）
         ├── vendor\light_recorder\（内置轻录屏无界面源码）
         ├── apply_helper.py
@@ -110,7 +110,7 @@
 
 ## 插件设置
 
-设置页顶部显示「更好的MAS」标题与版本角标，右上角提供 **刷新**。页面包含七张卡片：
+设置页顶部显示「更好的MAS」标题与版本角标，右上角提供 **刷新**。页面包含八张卡片：
 
 | 卡片 | 默认状态 | 头部开关 | 展开后的主要内容 |
 | --- | --- | --- | --- |
@@ -121,14 +121,15 @@
 | **失败录屏** | 收起 | 控制是否启用失败录屏 | 状态条与待命状态、录制范围（全屏 / 窗口）/ 分辨率 / 帧率 / 缓冲时长 / 分段时长、鼠标指针 / 程序声音 / 硬件编码 / 随通知附送开关、保存位置选择、自动清理模式与条件、测试录制 / 打开所在位置 |
 | **活动日历** | 收起 | 活动日历总开关（与启动后自动同步独立） | 启动后自动同步、随通知附送、同步游戏选择、活动同步状态、活动日历（周视图 / 展开全部、游戏筛选与活动通知） |
 | **游戏社区签到** | 收起 | 控制是否启用签到（默认关闭） | 触发开关（启动时 / 脚本运行时）、随通知附送、米游币签到（带风控确认）、账号库与扫码 / 验证码登录（弹窗内可切换）、签到游戏选择、立即签到 / 强制重跑 / 刷新状态、签到目标与平台接入状态 |
+| **QQ 机器人控制** | 收起 | 控制是否启用 QQ 机器人控制（默认关闭） | 状态条（接入状态、绑定管理员名称、QQ 指令面板同步状态）、任务启停 / 插件管理 / 高危操作三个权限开关（高危操作开启前有警示确认弹窗） |
 
-七张卡片共用同一套交互：
+八张卡片共用同一套交互：
 
 - 点击卡片头部空白区域或右侧展开箭头可展开 / 收起；展开箭头支持再次点击收起。
 - 卡片标题旁的小问号点击打开 Popover；展开内容里的小问号悬停或聚焦显示 Tooltip。
-- 自动登录卡片保留 **保存并应用** 手动提交；启动分辨率固定 / 输入法固定 / 日志汇总 / 失败录屏 / 活动日历 / 游戏社区签到六张卡片在编辑完成后统一保存：卡片收起、点击其他卡片或页面空白、收起活动游戏选择器、点击刷新、离页导航以及关闭 / 卸载页面时提交，底部显示「已自动保存」/「正在自动保存…」/ 失败原因，规则不完整时暂不提交并显示行内提示。
-- 存在未保存修改时标题右侧都会显示「未保存」标记；自动登录卡片点击左侧其他页面或页头返回会被拦截并弹窗提示，触发提示时对应「保存并应用」按钮变红并左右摇晃；下面六张卡片离开时会先立即自动保存并继续跳转，仅在规则不完整或保存失败时弹窗提示并打开对应卡片。宿主支持 `panel.registerBeforeLeave` 时优先使用宿主离页守卫；旧宿主不支持时由卸载前立即排队保存与 `beforeunload` 离开确认兜底；多张卡片的写入按顺序串行提交。
-- 保存不会触发卡片自动收起；每次重新进入设置页这六张卡片仍默认收起。
+- 自动登录卡片保留 **保存并应用** 手动提交；QQ 机器人控制卡片的总开关与三个权限开关改动后立即提交，不参与自动保存快照；启动分辨率固定 / 输入法固定 / 日志汇总 / 失败录屏 / 活动日历 / 游戏社区签到六张卡片在编辑完成后统一保存：卡片收起、点击其他卡片或页面空白、收起活动游戏选择器、点击刷新、离页导航以及关闭 / 卸载页面时提交，底部显示「已自动保存」/「正在自动保存…」/ 失败原因，规则不完整时暂不提交并显示行内提示。
+- 存在未保存修改时标题右侧都会显示「未保存」标记；自动登录卡片点击左侧其他页面或页头返回会被拦截并弹窗提示，触发提示时对应「保存并应用」按钮变红并左右摇晃；上述六张自动保存卡片离开时会先立即自动保存并继续跳转，仅在规则不完整或保存失败时弹窗提示并打开对应卡片。宿主支持 `panel.registerBeforeLeave` 时优先使用宿主离页守卫；旧宿主不支持时由卸载前立即排队保存与 `beforeunload` 离开确认兜底；多张卡片的写入按顺序串行提交。
+- 保存不会触发卡片自动收起；每次重新进入设置页这六张自动保存卡片仍默认收起。
 - 表单字段（自动登录用户名 / 域 / 密码、签到账号名称 / 手机号）失焦后首次校验，报错后随输入实时反馈；后端返回的字段错误也会回填到对应输入框。
 - 删除签到账号、删除分辨率规则、清空日志材料汇总后显示 6 秒撤销提示条，鼠标悬停或键盘聚焦时暂停计时；撤销只恢复前端状态，到期后才真正提交后端。
 
@@ -244,6 +245,28 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 - **通知**：`SignFlow.Notify` 默认开启，签到结束后通过 AUTO-MAS 已配置的通知渠道发送文字签到结果（真实签到通知不附图片）；设置页提供 **测试通知**，使用带虚假示例图片的预览数据验证通知效果，不会触发真实签到。
 - **网络代理**：自动复用宿主 `Config.proxy` 配置（原样透传 `httpx.Proxy` 实例并保留认证凭据），未配置代理时直连。
 
+### 🤖 QQ 机器人控制
+
+复用 AUTO-MAS「设置 → 通知」中已绑定的官方 QQ 机器人（`openclaw_qq`），不新建机器人或第二条网关连接。配置保存在 `bettermas.yaml` 的 `QQBot` 分组，指令面板状态与首次帮助标记保存在 `<宿主 data>/bettermas/qq_panel.json` / `qq_help_sent.json`。
+
+- **默认关闭与宿主兼容**：`QQBot.Enabled` 默认 `false`，未开启时不挂接、不拦截任何消息，宿主原有的 QQ 私聊指令（如 `/重试`、`/启动队列`、`/帮助` 等）保持原样。开启总开关后会挂接宿主 `OpenClawQQSender._handle_command` 并接管本插件支持的同名私聊指令（其他无关消息仍交回宿主）；关闭总开关会解除挂接、移除 QQ 指令面板并立即恢复宿主原生命令。升级后请按需手动开启。
+- **仅绑定管理员**：只处理 QQ 官方机器人私聊（C2C），且发送者必须是宿主 QQ 通知渠道绑定的管理员（OpenID 匹配）；其他用户发送指令会被拒绝，不处理群聊消息。宿主停用 QQ 通知渠道后不再处理或发送消息。
+- **权限开关**：基础功能（状态 / 任务 / 队列 / 托管 / 插件 / 日志 / 查询帮助等查询，以及截屏、录屏）始终可用；任务启停、插件管理、高危操作默认关闭，未开启时对应快捷指令会被拒绝且不会出现在 QQ 指令面板中。开启高危操作开关前会弹出警示确认弹窗，开启后单次高危指令会直接执行。
+- **指令面板**：开启总开关且宿主已绑定 QQ 机器人后，自动在 QQ 官方平台创建 / 同步指令面板（`bettermas-qq-readonly`，仅绑定管理员可见），按当前权限开关展示可用指令；设置页状态条同步显示面板状态（待同步 / 同步中 / 已启用 / 同步失败等），关闭总开关时移除面板。
+- **首次帮助与主动消息额度**：首次启用（或更换绑定管理员）后自动向绑定管理员发送一份查询帮助图片，每个绑定只发送一次；这是主动消息，会占用 QQ 单聊每月 4 条主动消息额度中的 1 条。之后普通文字和图片 / 视频 / 文件回复都使用被动回复 `msg_id`（同一消息的 `msg_seq` 递增且不重复），不额外消耗主动消息额度。
+- **查询指令**：`/状态`、`/任务`、`/队列`、`/托管`、`/插件`、`/日志`、`/查询帮助`，支持中英文别名（如 `status`、`tasks`、`help` 等）。内容较多的查询结果（如 `/插件`、`/查询帮助` 等）自动渲染为图片发送，`/插件` 使用插件卡片图片；缺少参数或名称写错时返回带序号的候选列表，可直接回复序号选择（5 分钟内有效）。
+- **日志指令**：`/日志` 发送当天（按日期过滤）的 AUTO-MAS 应用日志；`/日志 2026-12-29` 发送指定日期应用日志；`/日志 BetterGI` 发送指定脚本当天日志；`/日志 BetterGI 2026-12-29` 发送指定脚本指定日期日志。日期支持 `YYYY-MM-DD`、`YYYYMMDD`、`今天` / `昨天`，日期与脚本名顺序可互换。日志过大时自动压缩为 zip；压缩后仍超过 QQ 直传限制（5MB）会返回明确的超限提示，建议指定日期或脚本缩小范围。读取、日期过滤与压缩均在后台线程执行。
+- **快捷指令**：
+
+  | 权限 | 指令 |
+  | --- | --- |
+  | 基础 | `/截屏`、`/录屏 [秒数，默认 5 秒]` |
+  | 任务启停（`QQBot.TaskControl`） | `/重试托管 <托管名称>`、`/启动队列 <队列名称>`、`/停止任务 [任务名称]` |
+  | 插件管理（`QQBot.PluginManage`） | `/启用插件 <插件名称>`、`/禁用插件 <插件名称>`、`/重载插件 <插件名称>` |
+  | 高危操作（`QQBot.HighRisk`） | `/停止全部任务`、`/卸载插件 <插件名称>`（BetterMas 自身禁止禁用 / 重载 / 卸载） |
+
+- **不阻塞宿主网关**：截屏、录屏、任务启停、插件管理、日志查询等耗时操作在后台任务执行，不阻塞宿主 QQ 网关读取后续消息；发送消息时与宿主共用 `_send_lock`（存在时），并在每次处理 / 发送前检查宿主 QQ 通知渠道是否仍处于启用状态。
+
 ### 🤝 与其他护航插件共存
 
 - 如果另一个插件（例如「前置环境层」）已接管任务入口，本插件会拒绝重复挂接并在卡片内显示冲突提示，避免双重锁输入法 / 双重追加启动参数。
@@ -262,6 +285,7 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 - 分辨率规则只作用于游戏进程，不修改脚本窗口和系统缩放设置。
 - 游戏社区签到的 Token 与设备凭据通过宿主加密存储（Windows DPAPI）保存到插件数据目录，不写入 `bettermas.yaml`，界面与日志不回显明文；删除账号时会一并清理对应凭据。
 - 失败录屏只在本机后台缓冲并按需保存回放，不主动上传任何画面；自动清理仅处理本插件生成的 `replay_` / `test_` 视频；旧版 `light_recorder` 或官方 `obs_replay` 启用时自动让出服务，避免双录屏。
+- QQ 机器人控制默认关闭，开启后仅响应 QQ 官方机器人绑定管理员的私聊指令，不处理群聊或其他用户；复用宿主已保存的机器人凭据，状态接口只返回脱敏 AppID / OpenID 与管理员昵称，不返回 Secret 或完整 OpenID。任务启停、插件管理、高危操作需分别开启权限开关（高危开关开启前弹窗警示）；首次帮助图片是唯一主动消息（占用每月 4 条主动消息额度中的 1 条），其他回复均走被动 `msg_id`。关闭总开关会移除指令面板并恢复宿主原生 QQ 私聊指令。
 - 工具页 `/overview` 路由仅提供只读状态汇总，不暴露密码、Token、脚本日志路径或自动登录可执行文件路径；看板不提供任何写入、删除或签到触发入口。
 
 ---
@@ -276,12 +300,13 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 | `app.task.script_expander.ScriptExpander._run_task` | 脚本级分辨率规则解析与启动前准备 |
 | `app.task.general.AutoProxy.AutoProxyTask.main_task` | 账号级通行证与启动参数注入 |
 | `app.task.user_expander.UserExpander.main_task` | 插件适配器脚本的分辨率护航 |
+| `OpenClawQQSender._handle_command` | QQ 机器人控制：仅在总开关开启时接管支持的同名私聊指令，其余交回宿主；停用 / 重载时恢复原方法 |
 
 游戏社区签到在插件 `on_enable` 时执行一次启动触发，并在 `RuntimeController` 任务开始回调中触发「运行时自动签到」；签到在后台任务中执行，不阻塞宿主任务，并通过自身状态机记录周期、重试与阻塞状态。
 
 自动登录设置仍经 UAC 提权 `apply_helper.py` 写入；任务期护航在插件进程内完成，配置只写入插件自己的 `bettermas.yaml`。
 
-工具页通过 `ToolPlugin` + `ToolDecl` 声明只读工具入口 `BetterMasTool(ToolEntry)`，并由 `GET /overview` 聚合各子系统状态；插件设置页继续使用 `config_class` 声明七组配置（`Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar`、`SignFlow`、`Recorder`），`ui/manifest.json` 同时绑定 `tools` 与 `settings` 两个 surface。失败录屏由 `recorder.py` / `recorder_control.py` 管理，按需启停后台分段缓冲，并通过 `obs.save_replay` 服务向宿主提供失败回放；内置录屏与原生合并器源码位于 `vendor/light_recorder/`（`Merge.cs` 基于 Media Foundation），官方 `obs_replay` 启用时自动让出服务并进入待命。
+工具页通过 `ToolPlugin` + `ToolDecl` 声明只读工具入口 `BetterMasTool(ToolEntry)`，并由 `GET /overview` 聚合各子系统状态；插件设置页继续使用 `config_class` 声明八组配置（`Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar`、`SignFlow`、`Recorder`、`QQBot`），`ui/manifest.json` 同时绑定 `tools` 与 `settings` 两个 surface。QQ 机器人控制由 `qq_control.py` / `qq_text_image.py` 实现：`QQControl` 负责挂接宿主 QQ 渠道、权限校验、指令解析、指令面板同步与首次帮助发送，`AutoMasQQDataProvider` 负责状态 / 任务 / 队列 / 托管 / 插件 / 日志查询，`AutoMasQQActionExecutor` 负责任务启停、插件管理与高危操作；媒体与文本回复统一分配 `msg_seq` 并使用被动回复 `msg_id`。失败录屏由 `recorder.py` / `recorder_control.py` 管理，按需启停后台分段缓冲，并通过 `obs.save_replay` 服务向宿主提供失败回放；内置录屏与原生合并器源码位于 `vendor/light_recorder/`（`Merge.cs` 基于 Media Foundation），官方 `obs_replay` 启用时自动让出服务并进入待命。
 
 ---
 
@@ -299,7 +324,7 @@ uv build --python <Python 3.12 可执行文件>
 也可以使用仓库自带的 `build.ps1`（默认使用本机 AUTO-MAS 的 Python 与 uv，可按实际安装路径调整）。构建后检查 `dist\automas_bettermas-<版本>-py3-none-any.whl` 包含：
 
 - `bettermas/ui/manifest.json`、`overview.js`、`overview.css`、`settings.js`、`settings.css`、`ui/assets/`（含游戏图标、脚本图标、活动封面、社区图标与验证脚本）
-- `bettermas/apply_helper.py`、`runtime.py`、`resolution.py`、`catalog.py`、`item_icons.py`、`log_summary.py`、`log_summary_image.py`、`recorder.py`、`recorder_control.py`、`winapi.py`
+- `bettermas/apply_helper.py`、`runtime.py`、`resolution.py`、`catalog.py`、`item_icons.py`、`log_summary.py`、`log_summary_image.py`、`qq_control.py`、`qq_text_image.py`、`recorder.py`、`recorder_control.py`、`winapi.py`
 - `bettermas/signflow/`（账号库、凭据加密、状态机、通知与各平台 Provider）
 - `bettermas/builtin_icons/*.png`（材料图标兜底）与 `bettermas/vendor/light_recorder/*`（内置轻录屏源码）
 - `bettermas/i18n/zh-CN.json`、`en-US.json`、`ja-JP.json`
@@ -310,7 +335,7 @@ uv build --python <Python 3.12 可执行文件>
 
 - `PLUGIN_API_VERSION = "6"`，且 `PLUGIN` 继承 `ToolPlugin`（保留 `config_class` 提供插件设置配置）。
 - `ui/manifest.json` 同时提供 `overview` 与 `settings` 页面，`panelApi` 为 `2`，`bindings` 同时绑定工具页与设置页。
-- `config_class` 包含 `Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar`、`SignFlow`、`Recorder` 分组，`decl` 声明 `ToolDecl(tool_class=BetterMasTool)`。
+- `config_class` 包含 `Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar`、`SignFlow`、`Recorder`、`QQBot` 分组，`decl` 声明 `ToolDecl(tool_class=BetterMasTool)`。
 - 页面样式通过 `@scope (.mas-plugin-root[data-plugin-id='bettermas'])` 限定在插件根节点内；弹层（Modal / Popover / Tooltip / 下拉菜单 / 撤销提示条）使用 `bettermas-*` 类名（及 `body:has(...)`）限定，跨页面共享的 CSS 变量统一使用 `--bm-*` 前缀；BetterMas 设置页与看板动效不随系统 `prefers-reduced-motion` 降级。
 - 三个语言文件 key 一致，界面没有裸露的 i18n key。
 - `CHANGELOG.md` 使用 `## [版本] - 日期` 格式；版本号只在发布时修改。

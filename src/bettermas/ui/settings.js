@@ -255,7 +255,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         loading: false,
         saving: false,
         expanded: false,
-        enabled: true,
+        enabled: false,
         supported: false,
         hooked: false,
         hostBound: false,
@@ -264,6 +264,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         adminName: '',
         adminMasked: '',
         lastError: '',
+        panelState: 'disabled',
+        panelReady: false,
         panelError: '',
         taskControl: false,
         pluginManage: false,
@@ -2661,7 +2663,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function applyQQBotStatus(data) {
         if (!data || typeof data !== 'object') return
-        qqBot.enabled = data.enabled !== false
+        qqBot.enabled = Boolean(data.enabled)
         qqBot.supported = Boolean(data.supported)
         qqBot.hooked = Boolean(data.hooked)
         qqBot.hostBound = Boolean(data.hostBound)
@@ -2670,6 +2672,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         qqBot.adminName = String(data.adminName || '')
         qqBot.adminMasked = String(data.adminMasked || '')
         qqBot.lastError = String(data.lastError || '')
+        qqBot.panelState = String(data.panelState || (qqBot.enabled ? 'pending' : 'disabled'))
+        qqBot.panelReady = Boolean(data.panelReady)
         qqBot.panelError = String(data.panelError || '')
         const caps = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : {}
         if (typeof caps.taskControl === 'boolean') qqBot.taskControl = caps.taskControl
@@ -6254,6 +6258,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 ? 'processing'
                 : 'neutral'
         const adminDisplay = qqBot.adminName || qqBot.adminMasked || '—'
+        const panelStateKeys = ['disabled', 'unsupported', 'waiting', 'pending', 'syncing', 'ready', 'error']
+        const panelStateKey = panelStateKeys.includes(qqBot.panelState) ? qqBot.panelState : 'pending'
+        const panelTagColor =
+          panelStateKey === 'ready'
+            ? 'green'
+            : panelStateKey === 'error'
+              ? 'red'
+              : panelStateKey === 'waiting' || panelStateKey === 'pending' || panelStateKey === 'syncing'
+                ? 'blue'
+                : null
 
         const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
           h('div', { class: 'bettermas-status-main' }, [
@@ -6269,6 +6283,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                       h(icons.UserOutlined, { class: 'bettermas-account-tag-icon' }),
                       h('span', {}, t('settings.qqbot.adminTag', { admin: adminDisplay })),
                     ],
+                  }
+                )
+              : null,
+            qqBot.enabled
+              ? h(
+                  antd.Tag,
+                  {
+                    color: panelTagColor || undefined,
+                    bordered: false,
+                    class: 'bettermas-account-tag',
+                  },
+                  {
+                    default: () =>
+                      `${t('settings.qqbot.panelLabel')}：${t(`settings.qqbot.panel.${panelStateKey}`)}`,
                   }
                 )
               : null,

@@ -478,6 +478,7 @@ def test_long_reply_truncated_to_max_chunks(qq_module):
 
         control = _control(qq_module, sender, provider=HugeProvider())
         await sender._handle_command(_c2c("/日志"))
+        await control._wait_background()
         assert len(sender.replies) == qq_module.MAX_REPLY_CHUNKS
         assert "截断" in sender.replies[-1]["content"]
         assert [row["msg_seq"] for row in sender.replies] == [1, 2, 3, 4]
@@ -553,14 +554,16 @@ def test_provider_status_and_tasks(qq_module, monkeypatch):
 
 
 def test_provider_queues_scripts_plugins_logs(qq_module, monkeypatch, tmp_path):
+    today = date.today()
+    yesterday = today - timedelta(days=1)
     log_file = tmp_path / "app.log"
     noise = [
-        '2026-12-29 21:14:00.000 | INFO | 主程序 | HTTP Request: GET https://api.bot.qq.com/v2/panels "HTTP/1.1 200 OK"',
-        "2026-12-29 21:14:00.017 | INFO | 主程序 | bettermas: QQ 指令面板已同步",
-        "2026-12-29 21:14:01.000 | INFO | 配置管理 | 获取全局设置",
+        f'{today.isoformat()} 21:14:00.000 | INFO | 主程序 | 今日应用日志',
+        f'{today.isoformat()} 21:14:00.500 | INFO | 主程序 | 今日第二条日志',
+        f'{yesterday.isoformat()} 09:00:00.000 | INFO | 主程序 | 昨日日志不应发送',
+        "log line without date",
     ]
-    body = [f"log line {i}" for i in range(30)]
-    log_file.write_text("\n".join(body[:-1] + noise + [body[-1]]), encoding="utf-8")
+    log_file.write_text("\n".join(noise), encoding="utf-8")
 
     queue = SimpleNamespace(
         Info=SimpleNamespace(Name="日常队列", CycleEnabled=True, TimeEnabled=True),
@@ -611,8 +614,11 @@ def test_provider_queues_scripts_plugins_logs(qq_module, monkeypatch, tmp_path):
     assert "⛔ demo 0.1.0（未启用）" in plugins
     assert isinstance(logs, qq_module.QQMediaPayload)
     assert logs.kind == "file"
-    assert logs.filename == "app.log"
-    assert logs.data == log_file.read_bytes()
+    assert logs.filename == f"app-{today.isoformat()}.log"
+    log_text = logs.data.decode("utf-8")
+    assert "今日应用日志" in log_text and "今日第二条日志" in log_text
+    assert "昨日日志不应发送" not in log_text
+    assert "log line without date" not in log_text
 
 
 def test_log_query_arguments_and_files(qq_module, monkeypatch, tmp_path):
@@ -679,7 +685,10 @@ def test_log_query_arguments_and_files(qq_module, monkeypatch, tmp_path):
         }
 
     results = asyncio.run(scenario())
-    assert results["no_arg"].filename == "app.log"
+    assert results["no_arg"].filename == f"app-{today.isoformat()}.log"
+    no_arg_text = results["no_arg"].data.decode("utf-8")
+    assert "今日应用日志" in no_arg_text and "今日旧段" in no_arg_text
+    assert "昨日" not in no_arg_text
     assert results["today"].filename == f"app-{today.isoformat()}.log"
     today_text = results["today"].data.decode("utf-8")
     assert "今日应用日志" in today_text and "今日旧段" in today_text
@@ -928,6 +937,7 @@ def test_log_query_sends_file_payload(qq_module):
         await sender._handle_command(
             _c2c("/日志 BetterGI 2026-12-29", message_id="file-1")
         )
+        await control._wait_background()
         assert provider.arguments == [("logs", "BetterGI 2026-12-29")]
         assert len(sender.uploads) == 1
         upload = sender.uploads[0]
@@ -973,6 +983,8 @@ def test_first_help_image_sent_once_persisted_across_restart(qq_module, tmp_path
         assert len(media_replies) == 1
         assert media_replies[0]["openid"] == "ADMIN_OPENID_0001"
         assert media_replies[0]["media"] == {"file_info": "FILE_INFO_1"}
+        # 首次帮助是主动消息（每月主动消息额度 1 条），不能携带被动回复 msg_id。
+        assert "msg_id" not in media_replies[0]
         state_file = tmp_path / "qq_help_sent.json"
         saved = json.loads(state_file.read_text(encoding="utf-8"))
         binding_key = control._binding_key("1905743569", "ADMIN_OPENID_0001")
@@ -1379,11 +1391,13 @@ def test_task_control_enabled_executes_without_native_passthrough(qq_module):
             action_executor=executor,
         )
         await sender._handle_command(_c2c("/停止任务 日常", message_id="task-1"))
+        await control._wait_background()
         assert [row["content"] for row in sender.replies] == ["ACTION:stop_task:日常"]
         assert executor.calls == [("stop_task", "日常")]
         assert sender.original_calls == []
         # 重试 / 启动队列统一由 BetterMas 校验参数与候选列表，避免宿主长文本
         await sender._handle_command(_c2c("重试 某脚本", message_id="task-2"))
+        await control._wait_background()
         assert [row["content"] for row in sender.replies] == [
             "ACTION:stop_task:日常",
             "ACTION:retry_script:某脚本",
@@ -1413,6 +1427,7 @@ def test_plugin_and_high_risk_switches_are_independent(qq_module):
 
         caps["pluginManage"] = True
         await sender._handle_command(_c2c("/启用插件 demo", message_id="p-2"))
+        await control._wait_background()
         assert sender.replies[-1]["content"] == "ACTION:enable_plugin:demo"
         assert executor.calls == [("enable_plugin", "demo")]
 
@@ -1423,6 +1438,7 @@ def test_plugin_and_high_risk_switches_are_independent(qq_module):
 
         caps["highRisk"] = True
         await sender._handle_command(_c2c("/停止全部任务", message_id="p-4"))
+        await control._wait_background()
         assert sender.replies[-1]["content"] == "ACTION:stop_all:"
         assert executor.calls[-1] == ("stop_all", "")
         await control.stop()
@@ -1448,6 +1464,7 @@ def test_media_actions_screenshot_and_record(qq_module):
             action_executor=executor,
         )
         await sender._handle_command(_c2c("/截屏", message_id="media-1"))
+        await control._wait_background()
         assert executor.calls == [("capture_screenshot", "")]
         assert len(sender.uploads) == 1
         upload = sender.uploads[0]
@@ -1461,6 +1478,7 @@ def test_media_actions_screenshot_and_record(qq_module):
 
         executor.payload = video
         await sender._handle_command(_c2c("/录屏 3", message_id="media-2"))
+        await control._wait_background()
         assert executor.record_calls == [3.0]
         assert any("正在录制屏幕 3 秒" in row.get("content", "") for row in sender.replies)
         assert len(sender.uploads) == 2
@@ -1470,6 +1488,7 @@ def test_media_actions_screenshot_and_record(qq_module):
         assert media_reply["media"] == {"file_info": "FILE_INFO_2"}
 
         await sender._handle_command(_c2c("/录屏 99", message_id="media-3"))
+        await control._wait_background()
         assert "1-30" in sender.replies[-1]["content"]
         assert executor.record_calls == [3.0]
         assert len(sender.uploads) == 2
@@ -1736,27 +1755,33 @@ def test_choice_reply_selects_script_and_plugin(qq_module):
         )
 
         await sender._handle_command(_c2c("/retry", message_id="choice-1"))
+        await control._wait_background()
         reply = sender.replies[-1]["content"]
         assert "请回复序号选择" in reply
         assert "1. BetterGI" in reply and "2. Maa" in reply
         await sender._handle_command(_c2c("2", message_id="choice-2"))
+        await control._wait_background()
         assert sender.replies[-1]["content"] == "HOST:retry_script:Maa"
         assert host_calls == [("retry_script", "Maa")]
 
         await sender._handle_command(
             _c2c("enable plugin Dmo", message_id="choice-3")
         )
+        await control._wait_background()
         reply = sender.replies[-1]["content"]
         assert "未找到插件「Dmo」" in reply
         assert "1. Demo（v1.0｜未启用）" in reply
         await sender._handle_command(_c2c("#1", message_id="choice-4"))
+        await control._wait_background()
         assert "已提交启用插件：Demo" in sender.replies[-1]["content"]
         assert plugin_manager.calls == [("enable", "demo")]
 
         await sender._handle_command(_c2c("start queue", message_id="choice-5"))
+        await control._wait_background()
         reply = sender.replies[-1]["content"]
         assert "1. 晨间队列" in reply
         await sender._handle_command(_c2c("1", message_id="choice-6"))
+        await control._wait_background()
         assert sender.replies[-1]["content"] == "HOST:start_queue:晨间队列"
         assert host_calls[-1] == ("start_queue", "晨间队列")
 
@@ -1784,6 +1809,7 @@ def test_choice_reply_for_stop_task_and_out_of_range(qq_module):
             action_executor=executor,
         )
         await sender._handle_command(_c2c("/stop", message_id="stop-1"))
+        await control._wait_background()
         reply = sender.replies[-1]["content"]
         assert "1. 日常任务（运行中）" in reply
         assert "2. 周常任务（运行中）" in reply
@@ -1792,12 +1818,233 @@ def test_choice_reply_for_stop_task_and_out_of_range(qq_module):
         assert manager.stops == []
         # 超范围后候选仍保留，可继续回复正确序号
         await sender._handle_command(_c2c("1", message_id="stop-3"))
+        await control._wait_background()
         assert "已停止任务：日常任务" in sender.replies[-1]["content"]
         assert manager.stops == ["id-a"]
         # 发送新的指令会清除旧的候选
         await sender._handle_command(_c2c("2", message_id="stop-4"))
         assert sender.replies[-1]["content"] != "已停止任务：周常任务"
         assert sender.original_calls and "2" in sender.original_calls[-1][0]["content"]
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+# ── 评审回归：媒体被动回复、序号分配、日志过滤与超限、后台调度、宿主兼容 ────
+
+
+def test_media_reply_uses_passive_msg_id_and_unique_seq(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        video = qq_module.QQMediaPayload(
+            kind="video", data=b"fake-mp4", summary="3 秒，1280×720，12 KB"
+        )
+        image = qq_module.QQMediaPayload(
+            kind="image", data=b"\xff\xd8fake-jpeg", summary="1280×720，12 KB"
+        )
+        executor = FakeMediaExecutor(video, qq_module)
+        control = _control(qq_module, sender, action_executor=executor)
+
+        await sender._handle_command(_c2c("/录屏 3", message_id="passive-rec-1"))
+        await control._wait_background()
+        rows = [row for row in sender.replies if row.get("msg_id") == "passive-rec-1"]
+        assert [row["msg_seq"] for row in rows] == [1, 2]
+        assert rows[0]["msg_type"] == 0 and "正在录制屏幕 3 秒" in rows[0]["content"]
+        assert rows[1]["msg_type"] == 7
+        assert rows[1]["media"] == {"file_info": "FILE_INFO_1"}
+
+        await sender._handle_command(_c2c("/截屏", message_id="passive-shot-1"))
+        await control._wait_background()
+        shot_rows = [row for row in sender.replies if row.get("msg_id") == "passive-shot-1"]
+        assert len(shot_rows) == 1
+        assert shot_rows[0]["msg_type"] == 7
+        assert shot_rows[0]["msg_id"] == "passive-shot-1"
+        assert shot_rows[0]["msg_seq"] == 1
+
+        class FailingRecordExecutor(FakeMediaExecutor):
+            async def record_screen(self, seconds):
+                self.record_calls.append(seconds)
+                raise RuntimeError("录屏失败演示")
+
+        executor.payload = image
+        fail_executor = FailingRecordExecutor(image, qq_module)
+        control._action_executor = fail_executor
+        await sender._handle_command(_c2c("/录屏 2", message_id="passive-fail-1"))
+        await control._wait_background()
+        fail_rows = [row for row in sender.replies if row.get("msg_id") == "passive-fail-1"]
+        assert [row["msg_seq"] for row in fail_rows] == [1, 2]
+        assert "正在录制屏幕 2 秒" in fail_rows[0]["content"]
+        assert fail_rows[1]["msg_type"] == 0
+        assert "录屏失败：录屏失败演示" in fail_rows[1]["content"]
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_build_log_payload_rejects_oversized_archive(qq_module):
+    import os
+
+    data = os.urandom(qq_module.QQ_MEDIA_FILE_MAX_BYTES + 64 * 1024)
+    with pytest.raises(RuntimeError, match="5MB"):
+        qq_module.AutoMasQQDataProvider._build_log_payload(data, "app.log")
+
+
+def test_log_media_send_failure_reports_detail(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        huge = qq_module.QQMediaPayload(
+            kind="file",
+            data=b"x" * (qq_module.QQ_MEDIA_FILE_MAX_BYTES + 1),
+            filename="app.log",
+            summary="超大日志",
+        )
+
+        class HugeLogProvider:
+            async def reply_for(self, key, argument=""):
+                return huge
+
+        control = _control(qq_module, sender, provider=HugeLogProvider())
+        await sender._handle_command(_c2c("/日志", message_id="huge-log-1"))
+        await control._wait_background()
+        assert sender.replies[-1]["content"].startswith("发送媒体失败：")
+        assert "5MB" in sender.replies[-1]["content"]
+        assert "RuntimeError" not in sender.replies[-1]["content"]
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_log_query_failure_reports_detail(qq_module):
+    async def scenario():
+        sender = FakeSender()
+
+        class BrokenLogProvider:
+            async def reply_for(self, key, argument=""):
+                raise RuntimeError(
+                    "日志「app-2026-12-29.log」压缩后仍超过 QQ 直传限制（5MB）"
+                )
+
+        control = _control(qq_module, sender, provider=BrokenLogProvider())
+        await sender._handle_command(_c2c("/日志", message_id="broken-log-1"))
+        await control._wait_background()
+        content = sender.replies[-1]["content"]
+        assert content.startswith("查询失败：")
+        assert "5MB" in content
+        assert "RuntimeError" not in content
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_stop_task_timeout_shields_manager_stop(qq_module, monkeypatch):
+    async def scenario():
+        started = asyncio.Event()
+        cancelled = []
+
+        class HangingTaskManager:
+            creating_count = 0
+            idle = False
+            task_info = {
+                "id-a": SimpleNamespace(
+                    info=SimpleNamespace(name="日常任务", status="running")
+                )
+            }
+
+            async def stop(self, task_id):
+                started.set()
+                try:
+                    await asyncio.sleep(3600)
+                except asyncio.CancelledError:
+                    cancelled.append(task_id)
+                    raise
+
+        manager = HangingTaskManager()
+        monkeypatch.setattr(qq_module, "STOP_TASK_TIMEOUT_SECONDS", 0.02)
+        executor = qq_module.AutoMasQQActionExecutor(task_manager=manager)
+        result = await executor.execute("stop_task", "日常任务")
+        assert "已提交停止任务「日常任务」请求" in result
+        assert started.is_set()
+        await asyncio.sleep(0)
+        assert cancelled == []
+
+    asyncio.run(scenario())
+
+
+def test_long_action_runs_in_background_without_blocking_gateway(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingExecutor(FakeActionExecutor):
+            async def execute(self, key, argument="", *, sender=None):
+                self.calls.append((key, argument))
+                started.set()
+                await release.wait()
+                return f"ACTION:{key}:{argument}"
+
+        executor = BlockingExecutor()
+        caps = {"taskControl": True, "pluginManage": False, "highRisk": False}
+        control = _control(
+            qq_module,
+            sender,
+            capabilities=lambda: caps,
+            action_executor=executor,
+        )
+        await sender._handle_command(_c2c("/重试 某脚本", message_id="bg-1"))
+        await asyncio.wait_for(started.wait(), 1.0)
+        assert sender.replies == []
+        # 耗时动作后台执行时，宿主 QQ 网关仍可立即处理后续查询。
+        await asyncio.wait_for(
+            sender._handle_command(_c2c("/状态", message_id="bg-2")), 1.0
+        )
+        assert any(
+            row.get("msg_id") == "bg-2" and row.get("content") == "REPLY:status"
+            for row in sender.replies
+        )
+        release.set()
+        await control._wait_background()
+        assert any(
+            row.get("msg_id") == "bg-1" and row.get("content") == "ACTION:retry_script:某脚本"
+            for row in sender.replies
+        )
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_host_disabled_channel_leaves_message_to_host(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        sender._enabled_flag = False
+        control = _control(qq_module, sender)
+        await sender._handle_command(_c2c("/状态", message_id="off-1"))
+        assert sender.replies == []
+        assert sender.uploads == []
+        assert len(sender.original_calls) == 1
+        assert sender.original_calls[0][0]["content"] == "/状态"
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_sends_use_host_send_lock(qq_module):
+    async def scenario():
+        class LockCheckingSender(FakeSender):
+            def __init__(self):
+                super().__init__()
+                self._send_lock = asyncio.Lock()
+                self.lock_states = []
+
+            async def _send_message_with_token(self, **kwargs):
+                self.lock_states.append(self._send_lock.locked())
+                await super()._send_message_with_token(**kwargs)
+
+        sender = LockCheckingSender()
+        control = _control(qq_module, sender)
+        await sender._handle_command(_c2c("/状态", message_id="lock-1"))
+        assert sender.lock_states == [True]
+        assert sender.replies[-1]["content"] == "REPLY:status"
         await control.stop()
 
     asyncio.run(scenario())
