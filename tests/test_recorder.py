@@ -79,11 +79,12 @@ def _plugin_config(tmp_path: Path, **overrides):
         "CaptureMode": "fullscreen",
         "Resolution": "original",
         "Fps": 30,
-        "BufferSeconds": 30,
+        "BufferSeconds": 60,
         "SegmentSeconds": 8,
         "ShowCursor": True,
         "RecordSystemAudio": False,
         "HardwareEncoding": True,
+        "AutoSnapshotOnLogError": True,
         "AttachToNotification": False,
         "SaveDir": str(replay_dir),
         "AutoCleanMode": "off",
@@ -120,18 +121,25 @@ def test_capture_cli_args_normalize_and_include_window_processes(recorder_module
 def test_buffer_seconds_options_and_normalization(recorder_modules, tmp_path):
     recorder, control = recorder_modules
 
+    assert recorder.BUFFER_SECONDS_OPTIONS == (60, 180, 300, 600)
     assert [
         recorder.normalize_buffer_seconds(value)
-        for value in (0, 15, 30, 45, 60, 225, 240, 300)
-    ] == [30, 30, 30, 60, 60, 240, 240, 240]
+        for value in (0, 15, 30, 45, 60, 90, 120, 150, 180, 225, 240, 300, 450, 600, 900)
+    ] == [60, 60, 60, 60, 60, 60, 180, 180, 180, 180, 300, 300, 600, 600, 600]
+    assert recorder.normalize_buffer_seconds("invalid") == 60
+    assert recorder.normalize_buffer_seconds(None) == 60
     plugin, _replay_dir = _plugin_config(tmp_path, BufferSeconds=45)
     controller = control.RecorderController(plugin, tmp_path / "recorder")
     assert controller.options().buffer_seconds == 60
     assert controller.snapshot()["bufferSeconds"] == 60
 
     plugin.config.Recorder.BufferSeconds = 240
-    assert controller.options().buffer_seconds == 240
-    assert controller.snapshot()["bufferSeconds"] == 240
+    assert controller.options().buffer_seconds == 300
+    assert controller.snapshot()["bufferSeconds"] == 300
+
+    plugin.config.Recorder.BufferSeconds = 600
+    assert controller.options().buffer_seconds == 600
+    assert controller.snapshot()["bufferSeconds"] == 600
 
 
 def test_normalize_fps_options_and_legacy_fallback(
@@ -796,6 +804,13 @@ class _FakeDaemonRecorder:
         path.write_bytes(b"fake")
         return path
 
+    async def save_snapshot(self, output_dir: Path, *, reason: str = "") -> Path:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        suffix = f"_{reason}" if reason else ""
+        path = output_dir / f"snapshot_fake{suffix}.mp4"
+        path.write_bytes(b"fake")
+        return path
+
 
 def _install_fake_daemon(monkeypatch, control):
     control._FakeDaemonRecorder = None
@@ -1116,3 +1131,200 @@ def test_daemon_save_replay_token_handshake_survives_consecutive_saves(
 
     assert first.is_file() and second.is_file()
     assert len(tokens) == 2 and tokens[0] != tokens[1]
+
+
+def test_prune_recordings_cleans_snapshot_prefix(recorder_modules, tmp_path):
+    recorder, _control = recorder_modules
+    now = time.time()
+    old = _recording(tmp_path / "snapshot_old.mp4", 10, now - 10 * 86400)
+    fresh = _recording(tmp_path / "snapshot_new.mp4", 10, now)
+    unrelated = _recording(tmp_path / "other_old.mp4", 10, now - 10 * 86400)
+
+    removed = recorder.prune_recordings(
+        tmp_path, mode="time", retention_days=2, now=now
+    )
+
+    assert old in removed
+    assert fresh.exists()
+    assert unrelated.exists()
+
+
+def test_daemon_save_snapshot_names_with_prefix_and_reason(
+    recorder_modules, monkeypatch, tmp_path
+):
+    recorder, _control = recorder_modules
+    daemon = recorder.DaemonRecorder(
+        tmp_path / "data",
+        recorder.RecorderOptions(buffer_seconds=4, segment_seconds=2, fps=30),
+    )
+    daemon.buffer_dir.mkdir(parents=True)
+    daemon.ready_file.write_text("ok", encoding="utf-8")
+    daemon._task = types.SimpleNamespace(done=lambda: False)
+
+    async def fake_daemon():
+        deadline = time.monotonic() + 3.0
+        while not daemon.save_request.exists():
+            assert time.monotonic() < deadline, "save.request timeout"
+            await asyncio.sleep(0.01)
+        token = daemon.save_request.read_text(encoding="utf-8").strip()
+        daemon.save_ready.write_text(token, encoding="utf-8")
+        deadline = time.monotonic() + 3.0
+        while True:
+            done_token = (
+                daemon.save_done.read_text(encoding="utf-8").strip()
+                if daemon.save_done.exists()
+                else ""
+            )
+            if done_token == token:
+                break
+            assert time.monotonic() < deadline, "save.done timeout"
+            await asyncio.sleep(0.01)
+        for path in (daemon.save_request, daemon.save_ready, daemon.save_done):
+            if path.exists():
+                path.unlink()
+        daemon.save_ack.write_text(token, encoding="utf-8")
+
+    def fake_merge(buffer_dir, output, buffer_seconds, fps, executable=None):
+        output.write_bytes(b"mp4")
+        return output
+
+    monkeypatch.setattr(recorder, "_merge_for_options", fake_merge)
+
+    async def run():
+        sim = asyncio.create_task(fake_daemon())
+        saved = await daemon.save_snapshot(
+            tmp_path / "out", reason="../log error: 第 1 次"
+        )
+        await asyncio.wait_for(sim, 2.0)
+        return saved
+
+    saved = asyncio.run(run())
+
+    assert saved.is_file()
+    assert saved.name.startswith("snapshot_")
+    assert saved.name.endswith(".mp4")
+    assert "log-error" in saved.name
+    assert "/" not in saved.name and "\\" not in saved.name and ":" not in saved.name
+
+
+def test_controller_auto_snapshot_on_log_error(recorder_modules, monkeypatch, tmp_path):
+    _recorder, control = recorder_modules
+    _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.0)
+    plugin, _replay_dir = _plugin_config(tmp_path, Enabled=True)
+    controller = control.RecorderController(plugin, tmp_path / "recorder", worker=True)
+
+    async def run():
+        await controller._tick()
+        assert controller.snapshot()["state"] == "running"
+
+        controller.on_log_error_line("[ERR] subtask failed")
+        assert controller._auto_snapshot_task is not None
+        await controller._auto_snapshot_task
+        assert controller._auto_snapshot_count == 1
+        assert controller.snapshot()["lastSnapshotPath"].endswith(
+            "snapshot_fake_log-error.mp4"
+        )
+        assert controller.snapshot()["messageKey"] == "buffering"
+        assert controller.snapshot()["lastPath"] == ""
+        assert controller._last_failed is False
+
+        # 冷却期内再次报错不触发。
+        controller.on_log_error_line("[ERR] during cooldown")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 1
+
+        # 跳过冷却后最多触发 3 次。
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] second")
+        await controller._auto_snapshot_task
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] third")
+        await controller._auto_snapshot_task
+        assert controller._auto_snapshot_count == 3
+        controller._last_auto_snapshot_at = 0.0
+        controller.on_log_error_line("[ERR] fourth")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 3
+
+        # 关闭开关后不再触发。
+        plugin.config.Recorder.AutoSnapshotOnLogError = False
+        controller._last_auto_snapshot_at = 0.0
+        controller._auto_snapshot_count = 0
+        controller.on_log_error_line("[ERR] disabled")
+        await asyncio.sleep(0.05)
+        assert controller._auto_snapshot_count == 0
+
+    asyncio.run(run())
+
+
+def test_log_error_line_classifier(recorder_modules):
+    import importlib
+
+    log_snapshot = importlib.import_module("bettermas.log_snapshot")
+    assert log_snapshot.is_error_log_line(
+        "[2025-08-13 10:00:00.000] [ERR] 任务执行异常"
+    )
+    assert log_snapshot.is_error_log_line("\x1b[31m[ERROR]\x1b[0m boom")
+    assert not log_snapshot.is_error_log_line("[INF] 一切正常")
+    assert log_snapshot.is_error_log_line("ERROR: failed to connect")
+    assert not log_snapshot.is_error_log_line("0 errors found")
+    assert log_snapshot.is_error_log_line("Traceback (most recent call last):")
+    assert log_snapshot.is_error_log_line("MAS_STEP_FAIL: uid name detail")
+    assert not log_snapshot.is_error_log_line("")
+
+
+def test_log_watcher_only_dispatches_new_error_lines(recorder_modules, monkeypatch):
+    import importlib
+
+    log_snapshot = importlib.import_module("bettermas.log_snapshot")
+
+    app_pkg = types.ModuleType("app")
+    app_pkg.__path__ = []
+    utils_pkg = types.ModuleType("app.utils")
+    utils_pkg.__path__ = []
+    common_pkg = types.ModuleType("app.utils.common")
+    common_pkg.__path__ = []
+    log_pkg = types.ModuleType("app.utils.common.log")
+    log_pkg.__path__ = []
+    monitor_mod = types.ModuleType("app.utils.common.log.monitor")
+
+    class LogMonitor:
+        def __init__(self, callback, *args, **kwargs):
+            self.callback = callback
+
+    monitor_mod.LogMonitor = LogMonitor
+    for name, mod in (
+        ("app", app_pkg),
+        ("app.utils", utils_pkg),
+        ("app.utils.common", common_pkg),
+        ("app.utils.common.log", log_pkg),
+        ("app.utils.common.log.monitor", monitor_mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(log_snapshot, "_patched_cls", None)
+
+    assert log_snapshot.install_log_watcher() is True
+    assert log_snapshot.install_log_watcher() is True
+
+    seen: list[str] = []
+    log_snapshot.set_log_error_sink(seen.append)
+
+    async def host_callback(lines, latest_time):
+        return None
+
+    async def run():
+        monitor = LogMonitor(host_callback)
+        await monitor.callback(["[INF] start", "[ERR] first"], None)
+        await monitor.callback(["[INF] start", "[ERR] first"], None)
+        await monitor.callback(
+            ["[INF] start", "[ERR] first", "[INF] more", "[ERROR] second"], None
+        )
+
+    try:
+        asyncio.run(run())
+    finally:
+        log_snapshot.set_log_error_sink(None)
+
+    assert seen == ["[ERR] first", "[ERROR] second"]

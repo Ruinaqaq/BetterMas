@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,9 +57,9 @@ CAPTURE_MODE_FULLSCREEN = "fullscreen"
 CAPTURE_MODE_WINDOW = "window"
 CAPTURE_MODES = frozenset({CAPTURE_MODE_FULLSCREEN, CAPTURE_MODE_WINDOW})
 
-BUFFER_SECONDS_MIN = 30
-BUFFER_SECONDS_MAX = 240
-BUFFER_SECONDS_STEP = 30
+BUFFER_SECONDS_OPTIONS = (60, 180, 300, 600)
+BUFFER_SECONDS_MIN = BUFFER_SECONDS_OPTIONS[0]
+BUFFER_SECONDS_MAX = BUFFER_SECONDS_OPTIONS[-1]
 
 FPS_OPTIONS = (30, 60, 90, 120)
 
@@ -78,15 +80,19 @@ def normalize_capture_mode(value: Any) -> str:
 
 
 def normalize_buffer_seconds(value: Any) -> int:
-    """规范化缓冲时长：30-240 秒，按 30 秒一档取整；旧配置的 15/45 等值平滑迁移。"""
+    """规范化缓冲时长：仅保留 1/3/5/10 分钟档位（60/180/300/600 秒）。
+
+    旧配置的 30-240 秒档位就近迁移到新档位，等距时取较长档（如 120→180、240→300）。
+    """
     try:
-        seconds = int(round(float(value)))
+        seconds = float(value)
     except (TypeError, ValueError):
         return BUFFER_SECONDS_MIN
-    seconds = max(BUFFER_SECONDS_MIN, min(BUFFER_SECONDS_MAX, seconds))
-    snapped = ((seconds + BUFFER_SECONDS_STEP // 2) // BUFFER_SECONDS_STEP) * BUFFER_SECONDS_STEP
-    return max(
-        BUFFER_SECONDS_MIN, min(BUFFER_SECONDS_MAX, snapped)
+    if not math.isfinite(seconds):
+        return BUFFER_SECONDS_MIN
+    return min(
+        BUFFER_SECONDS_OPTIONS,
+        key=lambda option: (abs(option - seconds), -option),
     )
 
 
@@ -117,7 +123,7 @@ def _source_digest() -> str:
 
 @dataclass(frozen=True)
 class RecorderOptions:
-    buffer_seconds: int = 30
+    buffer_seconds: int = 60
     segment_seconds: int = 8
     fps: int = 30
     resolution: str = "original"
@@ -134,8 +140,14 @@ class ReplayResult:
     archive_mode: Literal["copy", "move"]
 
 
-_RECORDING_PREFIXES = ("replay_", "test_")
+_RECORDING_PREFIXES = ("replay_", "snapshot_", "test_")
 _RECORDING_SUFFIXES = {".mp4", ".mkv", ".mov", ".ts"}
+
+
+def _safe_recording_reason(reason: Any) -> str:
+    """把快照原因清洗成文件名安全片段（只保留字母、数字、中文、下划线与连字符）。"""
+    text = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "-", str(reason or "").strip())
+    return text.strip("-_")[:24].strip("-_")
 
 
 def prune_recordings(
@@ -699,12 +711,30 @@ class DaemonRecorder:
 
     async def save_replay(self, output_dir: Path | None = None) -> Path:
         """让后台进程收尾当前分段，并将最近 buffer_seconds 秒合并为单个 MP4。"""
+        return await self._flush_buffer(output_dir, prefix="replay")
+
+    async def save_snapshot(
+        self, output_dir: Path | None = None, *, reason: str = ""
+    ) -> Path:
+        """保存最近缓冲为快照文件（``snapshot_`` 前缀），不参与失败回放的归档。"""
+        return await self._flush_buffer(output_dir, prefix="snapshot", reason=reason)
+
+    async def _flush_buffer(
+        self,
+        output_dir: Path | None = None,
+        *,
+        prefix: str = "replay",
+        reason: str = "",
+    ) -> Path:
         if not self.running:
             raise RecorderError(self.consume_error() if self._task is not None else "内置录屏尚未启动")
         target_dir = Path(output_dir) if output_dir is not None else self.replays_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
-        output = target_dir / f"replay_{stamp}.mp4"
+        safe_reason = _safe_recording_reason(reason)
+        output = target_dir / (
+            f"{prefix}_{stamp}" + (f"_{safe_reason}" if safe_reason else "") + ".mp4"
+        )
         async with self._save_mutex():
             # 每次保存使用唯一 token 握手：save.request / save.ready / save.done / save.ack
             # 都携带同一 token，避免连续保存时上一轮清理尚未结束就删掉新的握手文件。

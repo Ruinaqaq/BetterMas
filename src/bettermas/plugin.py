@@ -37,7 +37,7 @@ from auto_mas_core import (
 from fastapi import Response
 from pydantic import Field, model_validator
 
-from . import activity_calendar, log_summary
+from . import activity_calendar, log_snapshot, log_summary
 from .catalog import build_catalog
 from .recorder import (
     RecorderError,
@@ -648,7 +648,7 @@ class RecorderFields(ConfigGroup):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_options(cls, data: Any) -> Any:
-        """旧配置的 15/24 帧与 15/45 秒旧档位迁移到当前可选档位。"""
+        """旧配置的 15/24 帧与旧缓冲秒档位迁移到当前可选档位（1/3/5/10 分钟）。"""
         if not isinstance(data, dict):
             return data
         migrated = dict(data)
@@ -661,10 +661,14 @@ class RecorderFields(ConfigGroup):
         return migrated
 
     BufferSeconds: int = Field(
-        default=30,
-        ge=30,
-        le=240,
-        description="回放缓冲时长（秒，30-240，每 30 秒一档；旧配置的 15/45 秒会自动迁移到 30 秒档）",
+        default=60,
+        ge=60,
+        le=600,
+        description="回放缓冲时长（秒，仅支持 1/3/5/10 分钟档位，即 60/180/300/600；旧档位自动就近迁移）",
+    )
+    AutoSnapshotOnLogError: bool = Field(
+        default=True,
+        description="日志报错自动快照：脚本日志出现报错行时自动保存最近录屏快照（不归档到任务历史）",
     )
     SegmentSeconds: int = Field(
         default=8,
@@ -880,6 +884,7 @@ class BetterMasPlugin(ToolPlugin):
         self._start_signflow_loop()
         self._schedule_signflow_trigger("startup")
         self._recorder_controller().start()
+        self._install_log_snapshot_watcher()
         self._connect_replay_watchers()
         self._start_qq_control()
 
@@ -902,6 +907,7 @@ class BetterMasPlugin(ToolPlugin):
                 await self._recorder.stop()
             except Exception:
                 logger.exception("bettermas: 停止失败录屏失败")
+        self._detach_log_snapshot_watcher()
         await self._stop_qq_control(remove_panel=True)
         if self._runtime is not None:
             try:
@@ -917,6 +923,7 @@ class BetterMasPlugin(ToolPlugin):
                 await self._recorder.stop()
             except Exception:
                 logger.exception("bettermas: 退出时停止失败录屏失败")
+        self._detach_log_snapshot_watcher()
 
     async def on_fail_cleanup(
         self, during: Any = None, lifecycle_context: Any = None, exc: Any = None
@@ -928,6 +935,7 @@ class BetterMasPlugin(ToolPlugin):
                 await self._recorder.stop()
             except Exception:
                 logger.exception("bettermas: 生命周期失败清理录屏异常")
+        self._detach_log_snapshot_watcher()
 
     # ── obs.save_replay 服务归属动态切换 ────────────────────────────────────
 
@@ -1191,11 +1199,13 @@ class BetterMasPlugin(ToolPlugin):
                 "messageDetail": str(exc),
                 "lastFailed": True,
                 "lastPath": "",
+                "lastSnapshotPath": "",
+                "autoSnapshotOnLogError": True,
                 "testing": False,
                 "savingReplay": False,
                 "resolution": "original",
                 "fps": 30,
-                "bufferSeconds": 30,
+                "bufferSeconds": 60,
                 "segmentSeconds": 8,
                 "showCursor": True,
                 "hardwareEncoding": True,
@@ -1208,6 +1218,27 @@ class BetterMasPlugin(ToolPlugin):
                 "autoCleanSizeGB": 5.0,
                 "cleanupDays": log_summary.DEFAULT_DAYS,
             }
+
+    def _install_log_snapshot_watcher(self) -> None:
+        """监听宿主 LogMonitor 的脚本日志，报错行到达时转给录屏控制器决定是否自动快照。"""
+        try:
+            log_snapshot.install_log_watcher()
+            log_snapshot.set_log_error_sink(self._on_script_log_error_line)
+        except Exception:
+            logger.debug("bettermas: 安装日志报错自动快照监听失败", exc_info=True)
+
+    def _detach_log_snapshot_watcher(self) -> None:
+        """插件停用 / 卸载时注销日志报错接收函数（已安装的类包装保持惰性，不重复安装）。"""
+        try:
+            log_snapshot.clear_log_error_sink(self._on_script_log_error_line)
+        except Exception:
+            logger.debug("bettermas: 注销日志报错自动快照监听失败", exc_info=True)
+
+    def _on_script_log_error_line(self, line: str) -> None:
+        try:
+            self._recorder_controller().on_log_error_line(line)
+        except Exception:
+            logger.debug("bettermas: 处理日志报错自动快照触发失败", exc_info=True)
 
     def _get_runtime(self) -> RuntimeController:
         if self._runtime is None:
