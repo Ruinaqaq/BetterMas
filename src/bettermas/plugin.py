@@ -46,6 +46,7 @@ from .recorder import (
     normalize_fps,
 )
 from .recorder_control import RecorderController
+from .qq_control import QQControl
 from .runtime import RuntimeController, RuntimeSettings
 from .service_compat import (
     OFFICIAL_OBS_REPLAY_PLUGIN,
@@ -709,6 +710,35 @@ class RecorderFields(ConfigGroup):
     )
 
 
+class QQBotFields(ConfigGroup):
+    """QQ 机器人控制：复用通知渠道已绑定的 QQ 官方机器人，仅绑定管理员私聊响应。
+
+    Enabled 为总开关，默认开启；关闭后解除挂接并移除 QQ 指令面板。
+    开启后只读查询作为基础功能始终可用；任务启停 / 插件管理 / 高危操作默认关闭，
+    需由用户在设置页明确开启对应权限开关（高危操作开启前有警示确认弹窗）。
+    """
+
+    Enabled: bool = Field(
+        default=True,
+        description="QQ 机器人控制总开关；关闭后解除挂接并移除 QQ 指令面板",
+    )
+    TaskControl: bool = Field(
+        default=False,
+        description="允许绑定管理员在 QQ 私聊使用任务启停快捷指令："
+        "重试托管、启动队列、停止任务",
+    )
+    PluginManage: bool = Field(
+        default=False,
+        description="允许绑定管理员在 QQ 私聊使用插件管理快捷指令："
+        "启用插件、禁用插件、重载插件",
+    )
+    HighRisk: bool = Field(
+        default=False,
+        description="允许绑定管理员在 QQ 私聊使用高危操作快捷指令："
+        "停止全部任务、卸载插件；界面开启前会弹出警示确认",
+    )
+
+
 class BetterMasConfig(PluginConfig):
     """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历 + 内置签到 + 失败录屏。"""
 
@@ -739,6 +769,10 @@ class BetterMasConfig(PluginConfig):
     Recorder: RecorderFields = Field(
         default_factory=RecorderFields,
         description="内置失败录屏",
+    )
+    QQBot: QQBotFields = Field(
+        default_factory=QQBotFields,
+        description="QQ 机器人控制",
     )
 
 
@@ -787,6 +821,7 @@ class BetterMasPlugin(ToolPlugin):
         self._signflow_bg_tasks: set[asyncio.Task[Any]] = set()
         self._runtime_signflow_pending = False
         self._signflow_cleanup_task: asyncio.Task[Any] | None = None
+        self._qq_control: QQControl | None = None
 
     # ── 生命周期：任务期护航 + 活动日历自动同步 ───────────────────────────
 
@@ -843,6 +878,7 @@ class BetterMasPlugin(ToolPlugin):
         self._schedule_signflow_trigger("startup")
         self._recorder_controller().start()
         self._connect_replay_watchers()
+        self._start_qq_control()
 
     async def on_disable(self) -> None:
         """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
@@ -863,6 +899,7 @@ class BetterMasPlugin(ToolPlugin):
                 await self._recorder.stop()
             except Exception:
                 logger.exception("bettermas: 停止失败录屏失败")
+        await self._stop_qq_control(remove_panel=True)
         if self._runtime is not None:
             try:
                 self._runtime.detach()
@@ -870,6 +907,7 @@ class BetterMasPlugin(ToolPlugin):
                 logger.exception("bettermas: 停用任务期护航失败")
 
     async def on_teardown(self) -> None:
+        await self._stop_qq_control()
         self._disconnect_replay_watchers()
         if self._recorder is not None:
             try:
@@ -880,6 +918,7 @@ class BetterMasPlugin(ToolPlugin):
     async def on_fail_cleanup(
         self, during: Any = None, lifecycle_context: Any = None, exc: Any = None
     ) -> None:
+        await self._stop_qq_control()
         self._disconnect_replay_watchers()
         if self._recorder is not None:
             try:
@@ -1365,6 +1404,71 @@ class BetterMasPlugin(ToolPlugin):
             logger.warning("bettermas: 读取宿主 Config.data_path 失败，改用临时目录")
             return Path(tempfile.gettempdir()) / "auto-mas-bettermas"
 
+    def _qq_control_enabled(self) -> bool:
+        """读取 QQ 机器人控制总开关，缺省保持开启以兼容旧配置。"""
+        group = getattr(getattr(self, "config", None), "QQBot", None)
+        return bool(getattr(group, "Enabled", True))
+
+    def _qq_control_capabilities(self) -> dict[str, bool]:
+        group = getattr(getattr(self, "config", None), "QQBot", None)
+        return {
+            "taskControl": bool(getattr(group, "TaskControl", False)),
+            "pluginManage": bool(getattr(group, "PluginManage", False)),
+            "highRisk": bool(getattr(group, "HighRisk", False)),
+        }
+
+    def _get_qq_control(self) -> QQControl:
+        if self._qq_control is None:
+            self._qq_control = QQControl(
+                enabled=self._qq_control_enabled,
+                capabilities=self._qq_control_capabilities,
+                state_path=self._data_dir() / "qq_panel.json",
+            )
+        return self._qq_control
+
+    def _start_qq_control(self) -> None:
+        """启用时挂接 QQ 机器人只读查询（worker 子执行器不参与）。"""
+        try:
+            from auto_mas_core.execution_session import is_worker
+
+            if bool(is_worker()):
+                return
+        except Exception:  # noqa: BLE001 - 旧宿主无执行会话标记
+            pass
+        try:
+            self._get_qq_control().start()
+        except Exception:
+            logger.exception("bettermas: 启动 QQ 机器人只读查询失败")
+
+    async def _stop_qq_control(self, *, remove_panel: bool = False) -> None:
+        if self._qq_control is None:
+            return
+        try:
+            await self._qq_control.stop(remove_panel=remove_panel)
+        except Exception:
+            logger.exception("bettermas: 停止 QQ 机器人只读查询失败")
+
+    @plugin_route("/qqbot")
+    async def qqbot_state(self) -> dict[str, Any]:
+        """读取 QQ 机器人只读查询接入状态；不返回 Secret 或完整 OpenID。"""
+        return {
+            "code": 200,
+            "status": "success",
+            "data": self._get_qq_control().snapshot(),
+        }
+
+    @plugin_route("/qqbot/refresh", methods=["POST"])
+    async def qqbot_refresh(self, request: Any) -> dict[str, Any]:
+        """立即重新检查并挂接宿主 QQ 机器人网关，返回最新状态。"""
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权刷新 QQ 机器人状态"}
+        control = self._get_qq_control()
+        try:
+            await control.tick(force_panel=True)
+        except Exception:
+            logger.exception("bettermas: 刷新 QQ 机器人只读查询状态失败")
+        return {"code": 200, "status": "success", "data": control.snapshot()}
+
     def _runtime_status(self) -> dict[str, Any]:
         if self._runtime is None:
             return {
@@ -1760,6 +1864,54 @@ class BetterMasPlugin(ToolPlugin):
             mark_failed("recorder")
             logger.exception("bettermas: 读取失败录屏总览失败")
 
+        qqbot_view: dict[str, Any] = {
+            "enabled": False,
+            "supported": False,
+            "hooked": False,
+            "hostBound": False,
+            "hostEnabled": False,
+            "gatewayOnline": False,
+            "adminName": "",
+            "adminMasked": "",
+            "panelState": "disabled",
+            "panelReady": False,
+            "lastError": "",
+            "capabilities": {
+                "taskControl": False,
+                "pluginManage": False,
+                "highRisk": False,
+            },
+        }
+        try:
+            snapshot = self._get_qq_control().snapshot()
+            qqbot_view = {
+                "enabled": bool(snapshot.get("enabled", True)),
+                "supported": bool(snapshot.get("supported")),
+                "hooked": bool(snapshot.get("hooked")),
+                "hostBound": bool(snapshot.get("hostBound")),
+                "hostEnabled": bool(snapshot.get("hostEnabled")),
+                "gatewayOnline": bool(snapshot.get("gatewayOnline")),
+                "adminName": str(snapshot.get("adminName") or ""),
+                "adminMasked": str(snapshot.get("adminMasked") or ""),
+                "panelState": str(snapshot.get("panelState") or "pending"),
+                "panelReady": bool(snapshot.get("panelReady")),
+                "lastError": str(snapshot.get("lastError") or ""),
+                "capabilities": {
+                    "taskControl": bool(
+                        (snapshot.get("capabilities") or {}).get("taskControl", False)
+                    ),
+                    "pluginManage": bool(
+                        (snapshot.get("capabilities") or {}).get("pluginManage", False)
+                    ),
+                    "highRisk": bool(
+                        (snapshot.get("capabilities") or {}).get("highRisk", False)
+                    ),
+                },
+            }
+        except Exception:
+            mark_failed("qqbot")
+            logger.exception("bettermas: 读取 QQ 机器人总览失败")
+
         return {
             "version": _plugin_version(),
             "settingsRecordUid": self._settings_record_uid(),
@@ -1771,6 +1923,7 @@ class BetterMasPlugin(ToolPlugin):
             "log": log_view,
             "signflow": signflow_view,
             "recorder": recorder_view,
+            "qqbot": qqbot_view,
         }
 
     @plugin_route("/overview")

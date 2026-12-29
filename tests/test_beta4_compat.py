@@ -1223,7 +1223,8 @@ def test_expand_arrow_single_rule_and_reduced_motion():
     assert "transition-duration: 0.01ms !important;" not in css
     assert "prefers-reduced-motion" not in js
     assert "class: ['bettermas-expand-icon'" not in js
-    assert js.count("icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' })") == 2
+    # 展开箭头统一用同一写法：活动日历 / 自动登录 / QQ 机器人三张卡片。
+    assert js.count("icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' })") == 3
 
 
 def test_plugin_module_uses_safe_service_helpers():
