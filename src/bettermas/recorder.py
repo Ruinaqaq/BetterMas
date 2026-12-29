@@ -711,13 +711,22 @@ class DaemonRecorder:
 
     async def save_replay(self, output_dir: Path | None = None) -> Path:
         """让后台进程收尾当前分段，并将最近 buffer_seconds 秒合并为单个 MP4。"""
-        return await self._flush_buffer(output_dir, prefix="replay")
+        return await self._flush_buffer(
+            output_dir, prefix="replay", clear_segments=True
+        )
 
     async def save_snapshot(
         self, output_dir: Path | None = None, *, reason: str = ""
     ) -> Path:
-        """保存最近缓冲为快照文件（``snapshot_`` 前缀），不参与失败回放的归档。"""
-        return await self._flush_buffer(output_dir, prefix="snapshot", reason=reason)
+        """保存最近缓冲为快照文件（``snapshot_`` 前缀），不参与失败回放的归档。
+
+        快照不是任务结束时的最终回放，必须保留滚动缓冲分段：否则快照完成到任务失败之间
+        若没有新分段写入，失败回放会缺少快照前的画面，甚至因缓冲为空而保存失败。
+        旧分段交由后台录制进程按缓冲时长自动裁剪。
+        """
+        return await self._flush_buffer(
+            output_dir, prefix="snapshot", reason=reason, clear_segments=False
+        )
 
     async def _flush_buffer(
         self,
@@ -725,6 +734,7 @@ class DaemonRecorder:
         *,
         prefix: str = "replay",
         reason: str = "",
+        clear_segments: bool = True,
     ) -> Path:
         if not self.running:
             raise RecorderError(self.consume_error() if self._task is not None else "内置录屏尚未启动")
@@ -772,12 +782,13 @@ class DaemonRecorder:
                     self.options.fps,
                     self._exe,
                 )
-                # 合并成功后清空缓冲分段；此时后台进程正等待 save.done，不会写入新分段。
-                for segment in self.buffer_dir.glob("seg_*.mp4"):
-                    try:
-                        segment.unlink()
-                    except OSError:
-                        pass
+                if clear_segments:
+                    # 合并成功后清空缓冲分段；此时后台进程正等待 save.done，不会写入新分段。
+                    for segment in self.buffer_dir.glob("seg_*.mp4"):
+                        try:
+                            segment.unlink()
+                        except OSError:
+                            pass
                 return output
             finally:
                 if request_written:

@@ -404,6 +404,7 @@ class RecorderController:
         self._last_auto_snapshot_at = 0.0
         self._auto_snapshot_count = 0
         self._auto_snapshot_task: asyncio.Task[Any] | None = None
+        self._auto_snapshot_scope: str | None = None
 
     # ── 配置映射 ────────────────────────────────────────────────────────────
 
@@ -529,6 +530,36 @@ class RecorderController:
                 return info
         return {"active": False, "executionSession": "main"}
 
+    def _auto_snapshot_task_scope(self) -> str | None:
+        info = self._active_task_info()
+        if not info.get("active"):
+            return None
+        task_id = str(info.get("taskId") or "").strip()
+        started_at = str(info.get("startedAt") or "").strip()
+        session_seq = str(info.get("taskSessionSeq") or "").strip()
+        parts: list[str] = []
+        if task_id:
+            parts.append(f"task:{task_id}")
+        if session_seq:
+            parts.append(f"run:{session_seq}")
+        if started_at:
+            parts.append(f"started:{started_at}")
+        return "|".join(parts) or None
+
+    def _sync_auto_snapshot_task_scope(self) -> None:
+        """任务边界切换时清零自动快照次数与冷却，保证“每轮任务最多 N 次”。"""
+        scope = self._auto_snapshot_task_scope()
+        if scope is None:
+            if self._auto_snapshot_scope is not None:
+                self._auto_snapshot_scope = None
+                self._auto_snapshot_count = 0
+                self._last_auto_snapshot_at = 0.0
+            return
+        if scope != self._auto_snapshot_scope:
+            self._auto_snapshot_scope = scope
+            self._auto_snapshot_count = 0
+            self._last_auto_snapshot_at = 0.0
+
     @staticmethod
     def _child_session_id() -> int | None:
         try:
@@ -640,6 +671,7 @@ class RecorderController:
         self._last_failed = False
         self._auto_snapshot_count = 0
         self._last_auto_snapshot_at = 0.0
+        self._auto_snapshot_scope = None
         snapshot_task = self._auto_snapshot_task
         self._auto_snapshot_task = None
         if snapshot_task is not None and not snapshot_task.done():
@@ -663,6 +695,7 @@ class RecorderController:
         if state in {"standby", "stopped"} and previous != state:
             self._auto_snapshot_count = 0
             self._last_auto_snapshot_at = 0.0
+            self._auto_snapshot_scope = None
         if state == "starting":
             self._message_key = "starting"
             self._message_detail = ""
@@ -715,6 +748,7 @@ class RecorderController:
             self._message_key = self._standby_message_key()
             self._message_detail = ""
             return
+        self._sync_auto_snapshot_task_scope()
         try:
             options = self.options()
         except Exception as exc:  # pragma: no cover - 防御非法配置
@@ -790,6 +824,7 @@ class RecorderController:
             self._set_state("starting")
             self._auto_snapshot_count = 0
             self._last_auto_snapshot_at = 0.0
+            self._auto_snapshot_scope = None
             new_runtime = self._create_runtime(options)
             self._runtime = new_runtime
             try:
@@ -972,6 +1007,7 @@ class RecorderController:
                 or not self.auto_snapshot_enabled()
             ):
                 return
+            self._sync_auto_snapshot_task_scope()
             runtime = self._runtime
             if runtime is None or not runtime.running:
                 return
@@ -1008,6 +1044,13 @@ class RecorderController:
         try:
             if AUTO_SNAPSHOT_DELAY_SECONDS > 0:
                 await asyncio.sleep(AUTO_SNAPSHOT_DELAY_SECONDS)
+            # 延迟期间可能已关闭自动快照/内置录屏或失去回放服务，保存前再确认一次。
+            if (
+                not self.enabled()
+                or not self._owns_replay_service()
+                or not self.auto_snapshot_enabled()
+            ):
+                return
             await self.save_snapshot(reason=reason)
         except asyncio.CancelledError:
             raise

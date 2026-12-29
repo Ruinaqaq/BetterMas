@@ -3,6 +3,10 @@
 宿主各脚本 / 适配器统一通过 ``app.utils.common.log.monitor.LogMonitor`` 读取日志；
 这里只在该类的 ``__init__`` 上包一层回调包装器（不改宿主的日志解析与超时判定），
 把每次回调新增的日志行喂给报错检测，命中后调用插件注册的接收函数。
+
+已知限制：仅包装 ``install_log_watcher()`` 之后新建的 ``LogMonitor``；插件热重载或
+运行中启用时，此前已经创建的监视器不会被回溯包装，其中后续日志不会触发自动快照，
+重新开始任务 / 新建监视器后生效。
 """
 
 from __future__ import annotations
