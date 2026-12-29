@@ -722,7 +722,8 @@ class DaemonRecorder:
 
         快照不是任务结束时的最终回放，必须保留滚动缓冲分段：否则快照完成到任务失败之间
         若没有新分段写入，失败回放会缺少快照前的画面，甚至因缓冲为空而保存失败。
-        旧分段交由后台录制进程按缓冲时长自动裁剪。
+        旧分段交由后台录制进程按缓冲时长自动裁剪（依赖 `vendor/light_recorder/Headless.cs`
+        按 `startMs` 的时间裁剪逻辑；升级录制器时需保持该清理逻辑，避免旧分段长期堆积）。
         """
         return await self._flush_buffer(
             output_dir, prefix="snapshot", reason=reason, clear_segments=False

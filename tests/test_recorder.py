@@ -1501,3 +1501,58 @@ def test_auto_snapshot_rechecks_switch_before_saving(
         assert not list(replay_dir.glob("snapshot_*.mp4"))
 
     asyncio.run(run())
+
+
+def test_auto_snapshot_discards_queued_snapshot_after_task_switch(
+    recorder_modules, monkeypatch, tmp_path
+):
+    """延迟快照绑定触发时任务范围：A 待保存时切到 B，应丢弃 A 且不吞掉 B 的报错。"""
+    _recorder, control = recorder_modules
+    _install_fake_daemon(monkeypatch, control)
+    monkeypatch.setattr(control.sys, "platform", "win32")
+    monkeypatch.setattr(control, "AUTO_SNAPSHOT_DELAY_SECONDS", 0.05)
+    plugin, replay_dir = _plugin_config(tmp_path, Enabled=True)
+    task_info = {
+        "active": True,
+        "executionSession": "main",
+        "taskId": "task-1",
+        "startedAt": "2026-12-30T10:00:00+08:00",
+        "taskSessionSeq": "1",
+    }
+    plugin._runtime = types.SimpleNamespace(active_task_info=lambda: dict(task_info))
+    controller = control.RecorderController(plugin, tmp_path / "recorder", worker=True)
+    saved_scopes: list[str | None] = []
+    original_save_snapshot = controller.save_snapshot
+
+    async def spy_save_snapshot(*, reason: str = ""):
+        saved_scopes.append(controller._auto_snapshot_task_scope())
+        return await original_save_snapshot(reason=reason)
+
+    monkeypatch.setattr(controller, "save_snapshot", spy_save_snapshot)
+
+    async def run():
+        await controller._tick()
+        assert controller.snapshot()["state"] == "running"
+        controller.on_log_error_line("[ERR] task A failed")
+        task_a = controller._auto_snapshot_task
+        assert task_a is not None
+        first_scope = controller._pending_auto_snapshot_scope
+
+        # A 的延迟保存期间切换到任务 B；B 的报错不能被 A 的挂起任务吞掉。
+        task_info["startedAt"] = "2026-12-30T10:00:03+08:00"
+        task_info["taskSessionSeq"] = "2"
+        controller.on_log_error_line("[ERR] task B failed")
+        task_b = controller._auto_snapshot_task
+        assert task_b is not None and task_b is not task_a
+        second_scope = controller._pending_auto_snapshot_scope
+        assert second_scope != first_scope
+        assert controller._auto_snapshot_count == 1
+
+        await asyncio.gather(task_a, task_b)
+        return second_scope
+
+    second_scope = asyncio.run(run())
+
+    assert saved_scopes == [second_scope]
+    assert controller._last_snapshot_path is not None
+    assert len(list(replay_dir.glob("snapshot_*.mp4"))) == 1

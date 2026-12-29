@@ -405,6 +405,7 @@ class RecorderController:
         self._auto_snapshot_count = 0
         self._auto_snapshot_task: asyncio.Task[Any] | None = None
         self._auto_snapshot_scope: str | None = None
+        self._pending_auto_snapshot_scope: str | None = None
 
     # ── 配置映射 ────────────────────────────────────────────────────────────
 
@@ -546,7 +547,7 @@ class RecorderController:
             parts.append(f"started:{started_at}")
         return "|".join(parts) or None
 
-    def _sync_auto_snapshot_task_scope(self) -> None:
+    def _sync_auto_snapshot_task_scope(self) -> str | None:
         """任务边界切换时清零自动快照次数与冷却，保证“每轮任务最多 N 次”。"""
         scope = self._auto_snapshot_task_scope()
         if scope is None:
@@ -554,11 +555,12 @@ class RecorderController:
                 self._auto_snapshot_scope = None
                 self._auto_snapshot_count = 0
                 self._last_auto_snapshot_at = 0.0
-            return
+            return scope
         if scope != self._auto_snapshot_scope:
             self._auto_snapshot_scope = scope
             self._auto_snapshot_count = 0
             self._last_auto_snapshot_at = 0.0
+        return scope
 
     @staticmethod
     def _child_session_id() -> int | None:
@@ -674,6 +676,7 @@ class RecorderController:
         self._auto_snapshot_scope = None
         snapshot_task = self._auto_snapshot_task
         self._auto_snapshot_task = None
+        self._pending_auto_snapshot_scope = None
         if snapshot_task is not None and not snapshot_task.done():
             snapshot_task.cancel()
             await asyncio.gather(snapshot_task, return_exceptions=True)
@@ -1007,14 +1010,18 @@ class RecorderController:
                 or not self.auto_snapshot_enabled()
             ):
                 return
-            self._sync_auto_snapshot_task_scope()
+            scope = self._sync_auto_snapshot_task_scope()
             runtime = self._runtime
             if runtime is None or not runtime.running:
                 return
             if self._saving_replay or self._testing:
                 return
             pending = self._auto_snapshot_task
-            if pending is not None and not pending.done():
+            if (
+                pending is not None
+                and not pending.done()
+                and self._pending_auto_snapshot_scope == scope
+            ):
                 return
             try:
                 loop = asyncio.get_running_loop()
@@ -1037,14 +1044,15 @@ class RecorderController:
             # 触发即占用冷却与次数预算，避免连续报错行在同一批次里刷出多次保存。
             self._last_auto_snapshot_at = now
             self._auto_snapshot_count += 1
+            self._pending_auto_snapshot_scope = scope
             self._auto_snapshot_task = loop.create_task(
-                self._run_auto_snapshot(AUTO_SNAPSHOT_REASON),
+                self._run_auto_snapshot(AUTO_SNAPSHOT_REASON, scope),
                 name="bettermas-auto-snapshot",
             )
         except Exception:
             logger.debug("bettermas: 安排日志报错自动快照失败", exc_info=True)
 
-    async def _run_auto_snapshot(self, reason: str) -> None:
+    async def _run_auto_snapshot(self, reason: str, scope: str | None = None) -> None:
         try:
             if AUTO_SNAPSHOT_DELAY_SECONDS > 0:
                 await asyncio.sleep(AUTO_SNAPSHOT_DELAY_SECONDS)
@@ -1054,6 +1062,11 @@ class RecorderController:
                 or not self._owns_replay_service()
                 or not self.auto_snapshot_enabled()
             ):
+                return
+            # 延迟期间已切换到其他任务（或任务已结束）时放弃本次快照，
+            # 避免把新任务的画面误存为上一任务的报错快照。
+            if self._auto_snapshot_task_scope() != scope:
+                logger.debug("bettermas: 跳过已切换任务范围的延迟自动快照")
                 return
             await self.save_snapshot(reason=reason)
         except asyncio.CancelledError:
