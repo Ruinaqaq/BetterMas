@@ -31,6 +31,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     const rec = (d && d.recorder) || {}
     const sf = (d && d.signflow) || {}
     const sfSummary = sf.summary || {}
+    const qq = (d && d.qqbot) || {}
+    const qqCaps = qq.capabilities || {}
     const on = t('tools.common.on')
     const off = t('tools.common.off')
     const enabled = t('settings.enabled')
@@ -212,6 +214,41 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       })
     }
 
+    const qqEnabled = qq.enabled !== false
+    const qqReady = Boolean(
+      qqEnabled && qq.supported && qq.hostEnabled && qq.hostBound && qq.hooked && qq.gatewayOnline
+    )
+    const qqAdmin = String(qq.adminName || '').trim() || String(qq.adminMasked || '').trim()
+    const qqBotTags = qqEnabled
+      ? [
+          {
+            label: qqReady
+              ? t('tools.qqbot.connected')
+              : t('tools.qqbot.disconnected'),
+            tone: qqReady ? 'emerald' : 'slate',
+          },
+          { label: t('tools.qqbot.queryAlways'), tone: 'sky' },
+        ]
+      : [{ label: t('settings.qqbot.state.disabled'), tone: 'slate' }]
+    if (qqEnabled && qqAdmin) {
+      qqBotTags.push({
+        label: t('tools.qqbot.admin', { admin: qqAdmin }),
+        tone: 'indigo',
+      })
+    }
+    if (qqEnabled && qqCaps.taskControl) {
+      qqBotTags.push({ label: t('tools.qqbot.taskControl'), tone: 'amber' })
+    }
+    if (qqEnabled && qqCaps.pluginManage) {
+      qqBotTags.push({ label: t('tools.qqbot.pluginManage'), tone: 'violet' })
+    }
+    if (qqEnabled && qqCaps.highRisk) {
+      qqBotTags.push({ label: t('tools.qqbot.highRisk'), tone: 'rose' })
+    }
+    if (qq.lastError) {
+      qqBotTags.push({ label: t('tools.kanban.chip.attention'), tone: 'rose' })
+    }
+
     const card = (id, title, tags) => ({
       id,
       title,
@@ -227,6 +264,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         cards: [
           card('autoLogin', t('settings.title'), autoLoginTags),
           card('signflow', t('settings.signflow.title'), signflowTags),
+          card('qqbot', t('settings.qqbot.title'), qqBotTags),
         ],
       },
       {

@@ -60,7 +60,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     }
   }
 
-  const FOCUS_SETTING_KEYS = ['autoLogin', 'resolution', 'ime', 'activity', 'log', 'signflow', 'recorder']
+  const FOCUS_SETTING_KEYS = ['autoLogin', 'resolution', 'ime', 'activity', 'log', 'signflow', 'recorder', 'qqbot']
 
   function readFocusSettingKey() {
     try {
@@ -139,6 +139,114 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }, 120)
     }
     window.setTimeout(trySelect, 30)
+  }
+
+  // 跳到宿主 AUTO-MAS 的「设置 → 通知」页：先切路由（附带 tab 查询便于宿主后续直接支持），
+  // 当前宿主版本不解析 tab=notify 时再点击设置页的通知标签兜底。
+  let hostNotifyWatchCleanup = null
+  function openHostNotifySettings() {
+    if (hostNotifyWatchCleanup) {
+      hostNotifyWatchCleanup()
+      hostNotifyWatchCleanup = null
+    }
+    try {
+      if (typeof window !== 'undefined') window.location.hash = '#/settings?tab=notify'
+    } catch {
+      return
+    }
+    if (typeof document === 'undefined') return
+    const isNotifyTab = tab => {
+      const dataKey = tab.getAttribute('data-node-key') || (tab.dataset && tab.dataset.nodeKey) || ''
+      if (dataKey === 'notify') return true
+      const button = tab.querySelector('.ant-tabs-tab-btn')
+      const id = String((button && button.getAttribute('id')) || '')
+      const controls = String((button && button.getAttribute('aria-controls')) || '')
+      return (
+        id.endsWith('-tab-notify') ||
+        id.endsWith('-notify') ||
+        controls.endsWith('-panel-notify') ||
+        controls.endsWith('-notify')
+      )
+    }
+    const findNotifyTab = () => {
+      let matched = null
+      document.querySelectorAll('.settings-tabs .ant-tabs-tab').forEach(tab => {
+        if (matched) return
+        if (isNotifyTab(tab)) matched = tab
+      })
+      return matched
+    }
+    const selectNotifyTab = matched => {
+      if (!matched) return false
+      if (matched.classList.contains('ant-tabs-tab-active')) return true
+      const clickTarget = matched.querySelector('.ant-tabs-tab-btn') || matched
+      try {
+        clickTarget.click()
+      } catch {
+        // 忽略：稍后尝试点击外层标签。
+      }
+      window.setTimeout(() => {
+        if (!matched.isConnected || matched.classList.contains('ant-tabs-tab-active')) return
+        try {
+          matched.click()
+        } catch {
+          // 忽略
+        }
+      }, 120)
+      return true
+    }
+    let observer = null
+    let timer = null
+    let elapsed = 0
+    const intervalMs = 100
+    const maxWaitMs = 60000
+    const cleanup = () => {
+      if (timer) {
+        window.clearInterval(timer)
+        timer = null
+      }
+      if (observer) {
+        try {
+          observer.disconnect()
+        } catch {
+          // 忽略
+        }
+        observer = null
+      }
+      if (hostNotifyWatchCleanup === cleanup) hostNotifyWatchCleanup = null
+    }
+    const check = () => {
+      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
+      if (!hash.startsWith('#/settings')) return false
+      const matched = findNotifyTab()
+      if (!matched) return false
+      if (selectNotifyTab(matched)) {
+        cleanup()
+        return true
+      }
+      return false
+    }
+    const startWatch = () => {
+      if (check()) return
+      // 路由切换可能被离开确认弹窗延迟，或设置页需要时间挂载：监听 DOM 并轮询，
+      // 不因首次检查时仍停留在原页面而提前结束（最长等待 60 秒）。
+      if (typeof MutationObserver !== 'undefined' && document.body) {
+        try {
+          observer = new MutationObserver(() => {
+            check()
+          })
+          observer.observe(document.body, { childList: true, subtree: true })
+        } catch {
+          observer = null
+        }
+      }
+      timer = window.setInterval(() => {
+        elapsed += intervalMs
+        if (check() || elapsed >= maxWaitMs) cleanup()
+      }, intervalMs)
+      hostNotifyWatchCleanup = cleanup
+    }
+    window.setTimeout(startWatch, 30)
   }
 
   function versionLine(version) {
@@ -249,6 +357,33 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         saveDirError: '',
         cleanupDays: 7,
       })
+      // QQ 机器人控制：独立状态卡，权限开关单独提交，不参与录屏等功能的自动保存快照。
+      const qqBot = reactive({
+        loaded: false,
+        loading: false,
+        saving: false,
+        expanded: false,
+        enabled: false,
+        supported: false,
+        hooked: false,
+        hostBound: false,
+        hostEnabled: false,
+        gatewayOnline: false,
+        adminName: '',
+        adminMasked: '',
+        lastError: '',
+        panelState: 'disabled',
+        panelReady: false,
+        panelError: '',
+        taskControl: false,
+        pluginManage: false,
+        highRisk: false,
+      })
+      const QQ_BOT_PERMISSIONS = [
+        { field: 'taskControl', configField: 'TaskControl' },
+        { field: 'pluginManage', configField: 'PluginManage' },
+        { field: 'highRisk', configField: 'HighRisk' },
+      ]
       const RECORDER_CAPTURE_MODES = ['fullscreen', 'window']
       const RECORDER_RESOLUTIONS = ['original', '1440p', '1080p', '720p', '480p']
       const RECORDER_FPS_OPTIONS = [30, 60, 90, 120]
@@ -2561,6 +2696,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.kuroCoin = signflowValues.KuroCoin === true
         signflow.taygedoCoin = signflowValues.TaygedoCoin === true
         signflow.notify = signflowValues.Notify !== false
+        const qqbotValues = values.QQBot || {}
+        qqBot.taskControl = qqbotValues.TaskControl === true
+        qqBot.pluginManage = qqbotValues.PluginManage === true
+        qqBot.highRisk = qqbotValues.HighRisk === true
         // 保留正在编辑的账号弹窗：步骤条最后一步的社区币开关会直接落库，
         // 配置回写触发 applyBehavior 时不能因此把弹窗关掉、丢失正在编辑的内容。
         signflow.editorError = ''
@@ -2628,6 +2767,146 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           detail: recorderRuntime.messageDetail || '',
           seconds: normalizeBufferSeconds(behavior.recorder.bufferSeconds),
         })
+      }
+
+      function applyQQBotStatus(data) {
+        if (!data || typeof data !== 'object') return
+        qqBot.enabled = Boolean(data.enabled)
+        qqBot.supported = Boolean(data.supported)
+        qqBot.hooked = Boolean(data.hooked)
+        qqBot.hostBound = Boolean(data.hostBound)
+        qqBot.hostEnabled = Boolean(data.hostEnabled)
+        qqBot.gatewayOnline = Boolean(data.gatewayOnline)
+        qqBot.adminName = String(data.adminName || '')
+        qqBot.adminMasked = String(data.adminMasked || '')
+        qqBot.lastError = String(data.lastError || '')
+        qqBot.panelState = String(data.panelState || (qqBot.enabled ? 'pending' : 'disabled'))
+        qqBot.panelReady = Boolean(data.panelReady)
+        qqBot.panelError = String(data.panelError || '')
+        const caps = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : {}
+        if (typeof caps.taskControl === 'boolean') qqBot.taskControl = caps.taskControl
+        if (typeof caps.pluginManage === 'boolean') qqBot.pluginManage = caps.pluginManage
+        if (typeof caps.highRisk === 'boolean') qqBot.highRisk = caps.highRisk
+      }
+
+      async function loadQQBotStatus(refresh = false) {
+        if (qqBot.loading) return
+        qqBot.loading = true
+        try {
+          const result = refresh
+            ? await panel.request('POST', '/qqbot/refresh', {})
+            : await panel.request('GET', '/qqbot')
+          if (result?.ok && result.data?.data) applyQQBotStatus(result.data.data)
+        } catch {
+          // 状态读取失败不影响设置页其它卡片；展开卡片或点刷新时会再次读取。
+        } finally {
+          qqBot.loading = false
+          qqBot.loaded = true
+        }
+      }
+
+      async function saveQQBotEnabled(value) {
+        if (qqBot.saving) return
+        const previous = Boolean(qqBot.enabled)
+        const next = Boolean(value)
+        if (previous === next) return
+        qqBot.enabled = next
+        qqBot.saving = true
+        try {
+          const saved = await panel.saveConfig(
+            [{ group: 'QQBot', field: 'Enabled', value: next }],
+            'commit'
+          )
+          dismissHostMessage()
+          if (!saved?.ok) {
+            throw new Error(saved?.message || t('settings.behavior.saveFailed'))
+          }
+          await loadQQBotStatus(true)
+        } catch (exception) {
+          qqBot.enabled = previous
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.behavior.saveFailed'))
+          )
+        } finally {
+          qqBot.saving = false
+        }
+      }
+
+      async function saveQQBotPermission(field, value) {
+        if (qqBot.saving) return
+        const meta = QQ_BOT_PERMISSIONS.find(item => item.field === field)
+        if (!meta) return
+        const previous = Boolean(qqBot[field])
+        const next = Boolean(value)
+        if (previous === next) return
+        qqBot[field] = next
+        qqBot.saving = true
+        try {
+          const saved = await panel.saveConfig(
+            [{ group: 'QQBot', field: meta.configField, value: next }],
+            'commit'
+          )
+          dismissHostMessage()
+          if (!saved?.ok) {
+            throw new Error(saved?.message || t('settings.behavior.saveFailed'))
+          }
+          await loadQQBotStatus(true)
+        } catch (exception) {
+          qqBot[field] = previous
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.behavior.saveFailed'))
+          )
+        } finally {
+          qqBot.saving = false
+        }
+      }
+
+      function handleQQBotPermissionToggle(field, value) {
+        if (qqBot.saving) return
+        const next = Boolean(value)
+        if (field === 'highRisk' && next && !qqBot.highRisk) {
+          const title = t('settings.qqbot.highRiskTitle')
+          const content = t('settings.qqbot.highRiskContent')
+          if (antd.Modal && typeof antd.Modal.confirm === 'function') {
+            const triggerEl =
+              document.activeElement && document.activeElement.nodeType === 1
+                ? document.activeElement
+                : null
+            antd.Modal.confirm({
+              centered: true,
+              width: 460,
+              closable: true,
+              keyboard: true,
+              maskClosable: false,
+              wrapClassName:
+                'bettermas-modal bettermas-sf-confirm-modal bettermas-sf-confirm-modal--danger',
+              title,
+              content,
+              okText: t('settings.qqbot.highRiskOk'),
+              cancelText: t('settings.qqbot.highRiskCancel'),
+              okType: 'danger',
+              onOk: () => {
+                if (!qqBot.highRisk) void saveQQBotPermission('highRisk', true)
+              },
+              onCancel: () => {
+                qqBot.highRisk = false
+              },
+              afterClose: () => {
+                restoreElementFocus(triggerEl)
+              },
+            })
+            return
+          }
+          if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+            if (!window.confirm(`${title}\n\n${content}`)) {
+              qqBot.highRisk = false
+              return
+            }
+          }
+        }
+        void saveQQBotPermission(field, next)
       }
 
       async function loadRecorderStatus(silent = false) {
@@ -3138,6 +3417,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await loadActivity()
           await loadSignflow()
           await loadRecorderStatus(true)
+          await loadQQBotStatus()
           return true
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.loadFailed'))
@@ -3919,6 +4199,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return
         }
         const behaviorKey = card.getAttribute('data-bettermas-behavior')
+        if (behaviorKey === 'qqbot') {
+          qqBot.expanded = !qqBot.expanded
+          if (qqBot.expanded) void loadQQBotStatus(true)
+          return
+        }
         if (behaviorKey && Object.prototype.hasOwnProperty.call(behaviorExpanded, behaviorKey)) {
           setBehaviorExpanded(behaviorKey, !behaviorExpanded[behaviorKey])
           return
@@ -4444,6 +4729,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         focusExpandingKey.value = key
         if (key === 'autoLogin') {
           expanded.value = true
+        } else if (key === 'qqbot') {
+          qqBot.expanded = true
+          void loadQQBotStatus(true)
         } else if (Object.prototype.hasOwnProperty.call(behaviorExpanded, key)) {
           behaviorExpanded[key] = true
         }
@@ -5207,6 +5495,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h('path', { d: 'M19 42h12M25 36v6', ...line }),
             h('path', { d: 'M17 22h16M17 27h9', ...softLine }),
             ...badge(40, 37),
+          ]
+        }
+        if (kind === 'qqbot') {
+          return [
+            h('path', {
+              d: 'M10 12h32a6 6 0 0 1 6 6v15a6 6 0 0 1-6 6H24l-9 8v-8h-5a6 6 0 0 1-6-6V18a6 6 0 0 1 6-6Z',
+              ...fill,
+              ...line,
+            }),
+            h('circle', { cx: 18, cy: 25, r: 2.2, fill: '#52648a' }),
+            h('circle', { cx: 27, cy: 25, r: 2.2, fill: '#52648a' }),
+            h('circle', { cx: 36, cy: 25, r: 2.2, fill: '#93a2bd' }),
+            ...badge(42, 39),
           ]
         }
         if (kind === 'materials') {
@@ -6055,6 +6356,192 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ]
       }
 
+      const renderQQBotBody = () => {
+        // 宿主尚未启用 QQ 官方机器人通知或未绑定管理员时，用引导式空状态替代状态条与权限开关，
+        // 用户可直接跳到 AUTO-MAS「设置 → 通知」完成配置，返回后再刷新状态。
+        if (qqBot.loaded && qqBot.supported && (!qqBot.hostEnabled || !qqBot.hostBound)) {
+          const errorNode = qqBot.lastError
+            ? h(antd.Alert, {
+                type: 'warning',
+                showIcon: true,
+                class: 'bettermas-qqbot-alert',
+                message: qqBot.lastError,
+              })
+            : null
+          return [
+            h('div', { class: 'bettermas-qqbot bettermas-qqbot-unconfigured' }, [
+              renderEmptyState({
+                kind: 'qqbot',
+                title: t('settings.qqbot.emptyTitle'),
+                description: t('settings.qqbot.emptyDesc'),
+                actionLabel: t('settings.qqbot.emptyAction'),
+                actionIcon: h(icons.SettingOutlined),
+                onAction: openHostNotifySettings,
+                secondaryLabel: t('settings.qqbot.refresh'),
+                secondaryIcon: h(icons.ReloadOutlined),
+                secondaryDisabled: qqBot.loading,
+                onSecondary: () => void loadQQBotStatus(true),
+              }),
+              errorNode,
+            ]),
+          ]
+        }
+        const stateKey = !qqBot.enabled
+          ? 'disabled'
+          : !qqBot.supported
+            ? 'unsupported'
+            : !qqBot.hostEnabled
+              ? 'hostOff'
+              : !qqBot.hostBound
+                ? 'unbound'
+                : qqBot.hooked && qqBot.gatewayOnline
+                  ? 'ready'
+                  : qqBot.gatewayOnline
+                    ? 'waiting'
+                    : 'connecting'
+        const stateTone =
+          stateKey === 'ready'
+            ? 'success'
+            : stateKey === 'unsupported'
+              ? 'error'
+              : stateKey === 'connecting' || stateKey === 'waiting'
+                ? 'processing'
+                : 'neutral'
+        const adminDisplay = qqBot.adminName || qqBot.adminMasked || '—'
+        const panelStateKeys = ['disabled', 'unsupported', 'waiting', 'pending', 'syncing', 'ready', 'error']
+        const panelStateKey = panelStateKeys.includes(qqBot.panelState) ? qqBot.panelState : 'pending'
+        const panelTagColor =
+          panelStateKey === 'ready'
+            ? 'green'
+            : panelStateKey === 'error'
+              ? 'red'
+              : panelStateKey === 'waiting' || panelStateKey === 'pending' || panelStateKey === 'syncing'
+                ? 'blue'
+                : null
+
+        const statusBanner = h('div', { class: 'bettermas-status-banner' }, [
+          h('div', { class: 'bettermas-status-main' }, [
+            h(ui.StatusChip, { tone: stateTone }, {
+              default: () => t(`settings.qqbot.state.${stateKey}`),
+            }),
+            qqBot.hostBound
+              ? h(
+                  antd.Tag,
+                  { color: 'blue', bordered: false, class: 'bettermas-account-tag' },
+                  {
+                    default: () => [
+                      h(icons.UserOutlined, { class: 'bettermas-account-tag-icon' }),
+                      h('span', {}, t('settings.qqbot.adminTag', { admin: adminDisplay })),
+                    ],
+                  }
+                )
+              : null,
+            qqBot.enabled && qqBot.hostEnabled && qqBot.hostBound
+              ? h(
+                  antd.Tag,
+                  {
+                    color: panelTagColor || undefined,
+                    bordered: false,
+                    class: 'bettermas-account-tag',
+                  },
+                  {
+                    default: () =>
+                      `${t('settings.qqbot.panelLabel')}：${t(`settings.qqbot.panel.${panelStateKey}`)}`,
+                  }
+                )
+              : null,
+          ]),
+          h('div', { class: 'bettermas-status-actions' }, [
+            h(
+              antd.Button,
+              {
+                size: 'small',
+                icon: h(icons.ReloadOutlined),
+                loading: qqBot.loading,
+                disabled: qqBot.saving,
+                onClick: () => void loadQQBotStatus(true),
+              },
+              { default: () => t('settings.qqbot.refresh') }
+            ),
+          ]),
+        ])
+
+        const hostHintNode =
+          stateKey === 'hostOff' || stateKey === 'unbound'
+            ? h(antd.Alert, {
+                type: 'info',
+                showIcon: true,
+                class: 'bettermas-qqbot-alert',
+                message: t('settings.qqbot.hostHint'),
+              })
+            : null
+        const errorNode = qqBot.lastError
+          ? h(antd.Alert, {
+              type: 'warning',
+              showIcon: true,
+              class: 'bettermas-qqbot-alert',
+              message: qqBot.lastError,
+            })
+          : null
+        const panelErrorNode = qqBot.panelError
+          ? h(antd.Alert, {
+              type: 'warning',
+              showIcon: true,
+              class: 'bettermas-qqbot-alert',
+              message: t('settings.qqbot.panelError', { error: qqBot.panelError }),
+            })
+          : null
+
+        const permissionRows = QQ_BOT_PERMISSIONS.map(item => {
+          const checked = Boolean(qqBot[item.field])
+          const titleKey = `settings.qqbot.perm.${item.field}.title`
+          const descKey = `settings.qqbot.perm.${item.field}.desc`
+          const titleText = t(titleKey)
+          return h(
+            'div',
+            {
+              class: [
+                'bettermas-switch-row',
+                {
+                  'is-enabled': checked,
+                  'is-high-risk': item.field === 'highRisk',
+                },
+              ],
+              key: item.field,
+            },
+            [
+              h('div', { class: 'bettermas-switch-text' }, [
+                h('span', { class: 'bettermas-switch-title' }, [
+                  h('span', {}, titleText),
+                  inlineHelp(titleKey, descKey),
+                ]),
+              ]),
+              h(antd.Switch, {
+                checked,
+                disabled: qqBot.saving,
+                'aria-label': titleText,
+                onChange: value => handleQQBotPermissionToggle(item.field, value),
+              }),
+            ]
+          )
+        })
+        const permissionPanel = h(
+          'div',
+          { class: 'bettermas-form-panel bettermas-qqbot-permissions' },
+          permissionRows
+        )
+
+        return [
+          statusBanner,
+          h('div', { class: 'bettermas-qqbot' }, [
+            hostHintNode,
+            errorNode,
+            panelErrorNode,
+            permissionPanel,
+          ]),
+        ]
+      }
+
       const renderRecorderBody = () => {
         const enabled = behavior.recorder.enabled
         const state = recorderRuntime.state
@@ -6129,7 +6616,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
         ])
 
-        const optionsPanel = h('div', { class: 'bettermas-recorder-options' }, [
+        const optionsPanel = h('div', { class: 'bettermas-form-panel bettermas-recorder-options' }, [
           switchRow(
             'settings.recorder.showCursor.title',
             'settings.recorder.showCursor.help',
@@ -9712,6 +10199,74 @@ if (visibleRows.length) {
           }
         )
 
+        const qqBotCard = h(
+          ui.SectionCard,
+          {
+            variant: 'card',
+            class: [
+              'bettermas-settings-card',
+              'bettermas-behavior-card',
+              'bettermas-qqbot-card',
+              {
+                'is-expanded': qqBot.expanded,
+              },
+            ],
+            'data-bettermas-behavior': 'qqbot',
+            'data-expanded': qqBot.expanded ? 'true' : 'false',
+          },
+          {
+            title: () =>
+              h('span', { class: 'bettermas-card-title' }, [
+                h('span', {}, t('settings.qqbot.title')),
+                help('settings.qqbot.title', 'settings.qqbot.help'),
+              ]),
+            actions: () =>
+              h('div', { class: 'bettermas-header-actions' }, [
+                qqBot.saving ? optimisticSpinnerSlot(true) : null,
+                h(antd.Switch, {
+                  checked: qqBot.enabled,
+                  disabled: qqBot.saving,
+                  'aria-label': t('settings.qqbot.title'),
+                  onChange: value => {
+                    void saveQQBotEnabled(value)
+                  },
+                }),
+                tooltipNode(
+                  t(qqBot.expanded ? 'settings.collapse' : 'settings.expand'),
+                  h(antd.Button, {
+                    size: 'small',
+                    class: 'bettermas-expand-button',
+                    icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' }),
+                    'aria-label': t(qqBot.expanded ? 'settings.collapse' : 'settings.expand'),
+                    'aria-expanded': qqBot.expanded,
+                    onClick: () => {
+                      qqBot.expanded = !qqBot.expanded
+                      if (qqBot.expanded) void loadQQBotStatus(true)
+                    },
+                  }),
+                  { single: true }
+                ),
+              ]),
+            default: () =>
+              h(
+                Transition,
+                {
+                  css: false,
+                  onEnter: onExpandEnter,
+                  onAfterEnter: onExpandAfterEnter,
+                  onLeave: onExpandLeave,
+                  onAfterLeave: onExpandAfterLeave,
+                },
+                {
+                  default: () =>
+                    qqBot.expanded
+                      ? h('div', { class: 'bettermas-expand-content' }, renderQQBotBody())
+                      : null,
+                }
+              ),
+          }
+        )
+
         return h(
           'div',
           {
@@ -9768,6 +10323,7 @@ if (visibleRows.length) {
               behavior.recorder.enabled = value
             }
           ),
+          qqBotCard,
           behaviorCard(
             'ime',
             'settings.ime.title',

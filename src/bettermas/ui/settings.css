@@ -6574,29 +6574,9 @@ html.dark .bettermas-sf-editor-section {
     grid-column: 1 / -1;
   }
 
-  /* 状态标签下方的快捷开关：与状态条同宽，逐行排列 */
+  /* 快捷开关并入白色表单面板，行间使用分隔线 */
   .bettermas-settings-page .bettermas-recorder-options {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
     margin-bottom: var(--bm-space-3, 12px);
-  }
-
-  .bettermas-settings-page .bettermas-recorder-options > .bettermas-switch-row {
-    margin-top: 0;
-    padding: 10px 12px;
-    gap: 8px;
-    min-width: 0;
-    border-radius: var(--bm-radius-sm, 10px);
-  }
-
-  .bettermas-settings-page .bettermas-recorder-options .bettermas-switch-text {
-    gap: 1px;
-  }
-
-  .bettermas-settings-page .bettermas-recorder-options .bettermas-switch-title {
-    font-size: 12.5px;
-    line-height: 19px;
   }
 
   /* 录制范围占第 1 列，保存位置横跨后两列，按钮右边与上方字段右线对齐。 */
@@ -6724,4 +6704,29 @@ html.dark .bettermas-sf-editor-section {
       width: 100%;
       justify-content: flex-start;
     }
+  }
+
+  /* ── QQ 机器人控制 ─────────────────────────────────────────────────────── */
+  .bettermas-settings-page .bettermas-qqbot {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .bettermas-settings-page .bettermas-qqbot > * {
+    box-sizing: border-box;
+    min-width: 0;
+  }
+
+  .bettermas-settings-page .bettermas-qqbot-alert {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+
+  .bettermas-settings-page .bettermas-qqbot-permissions > .bettermas-switch-row.is-high-risk.is-enabled .bettermas-switch-title {
+    color: var(--ant-color-error);
   }
