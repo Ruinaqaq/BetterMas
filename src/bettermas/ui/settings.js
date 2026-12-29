@@ -6286,7 +6286,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   }
                 )
               : null,
-            qqBot.enabled
+            qqBot.enabled && qqBot.hostEnabled && qqBot.hostBound
               ? h(
                   antd.Tag,
                   {
