@@ -143,14 +143,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
   // 跳到宿主 AUTO-MAS 的「设置 → 通知」页：先切路由（附带 tab 查询便于宿主后续直接支持），
   // 当前宿主版本不解析 tab=notify 时再点击设置页的通知标签兜底。
+  let hostNotifyWatchCleanup = null
   function openHostNotifySettings() {
+    if (hostNotifyWatchCleanup) {
+      hostNotifyWatchCleanup()
+      hostNotifyWatchCleanup = null
+    }
     try {
       if (typeof window !== 'undefined') window.location.hash = '#/settings?tab=notify'
     } catch {
       return
     }
     if (typeof document === 'undefined') return
-    let attempts = 0
     const isNotifyTab = tab => {
       const dataKey = tab.getAttribute('data-node-key') || (tab.dataset && tab.dataset.nodeKey) || ''
       if (dataKey === 'notify') return true
@@ -164,20 +168,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         controls.endsWith('-notify')
       )
     }
-    const trySelect = () => {
-      attempts += 1
-      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
-      if (!hash.startsWith('#/settings')) return
+    const findNotifyTab = () => {
       let matched = null
       document.querySelectorAll('.settings-tabs .ant-tabs-tab').forEach(tab => {
         if (matched) return
         if (isNotifyTab(tab)) matched = tab
       })
-      if (!matched) {
-        if (attempts < 100) window.setTimeout(trySelect, 50)
-        return
-      }
-      if (matched.classList.contains('ant-tabs-tab-active')) return
+      return matched
+    }
+    const selectNotifyTab = matched => {
+      if (!matched) return false
+      if (matched.classList.contains('ant-tabs-tab-active')) return true
       const clickTarget = matched.querySelector('.ant-tabs-tab-btn') || matched
       try {
         clickTarget.click()
@@ -192,8 +193,60 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           // 忽略
         }
       }, 120)
+      return true
     }
-    window.setTimeout(trySelect, 30)
+    let observer = null
+    let timer = null
+    let elapsed = 0
+    const intervalMs = 100
+    const maxWaitMs = 60000
+    const cleanup = () => {
+      if (timer) {
+        window.clearInterval(timer)
+        timer = null
+      }
+      if (observer) {
+        try {
+          observer.disconnect()
+        } catch {
+          // 忽略
+        }
+        observer = null
+      }
+      if (hostNotifyWatchCleanup === cleanup) hostNotifyWatchCleanup = null
+    }
+    const check = () => {
+      const hash = String((typeof window !== 'undefined' && window.location.hash) || '')
+      if (!hash.startsWith('#/settings')) return false
+      const matched = findNotifyTab()
+      if (!matched) return false
+      if (selectNotifyTab(matched)) {
+        cleanup()
+        return true
+      }
+      return false
+    }
+    const startWatch = () => {
+      if (check()) return
+      // 路由切换可能被离开确认弹窗延迟，或设置页需要时间挂载：监听 DOM 并轮询，
+      // 不因首次检查时仍停留在原页面而提前结束（最长等待 60 秒）。
+      if (typeof MutationObserver !== 'undefined' && document.body) {
+        try {
+          observer = new MutationObserver(() => {
+            check()
+          })
+          observer.observe(document.body, { childList: true, subtree: true })
+        } catch {
+          observer = null
+        }
+      }
+      timer = window.setInterval(() => {
+        elapsed += intervalMs
+        if (check() || elapsed >= maxWaitMs) cleanup()
+      }, intervalMs)
+      hostNotifyWatchCleanup = cleanup
+    }
+    window.setTimeout(startWatch, 30)
   }
 
   function versionLine(version) {

@@ -7,6 +7,8 @@ import importlib
 import importlib.util
 import json
 import logging
+import shutil
+import subprocess
 import sys
 import tomllib
 import types
@@ -1032,6 +1034,78 @@ def test_qq_unconfigured_empty_state_and_notify_navigation():
             "plugins.bettermas.config.settings.qqbot.emptyAction",
         ):
             assert locale.get(key)
+
+
+def test_qq_notify_navigation_waits_for_delayed_route_and_tab():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required for notify tab DOM fallback regression")
+    script = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const start = src.indexOf('let hostNotifyWatchCleanup = null');
+const end = src.indexOf('\n  function versionLine', start);
+if (start < 0 || end < 0) throw new Error('notify navigation helper not found');
+let routeHash = '#/plugins/bettermas';
+let pendingHash = '';
+let allowRoute = false;
+let tabs = [];
+let tabClick = 0;
+let interval = null;
+let intervalMs = 0;
+const timeouts = [];
+const fakeBtn = { click: () => { tabClick += 1; } };
+function makeTab() {
+  return {
+    getAttribute: name => (name === 'data-node-key' ? 'notify' : ''),
+    dataset: { nodeKey: 'notify' },
+    querySelector: sel => (sel === '.ant-tabs-tab-btn' ? fakeBtn : null),
+    classList: { contains: cls => cls === 'ant-tabs-tab-active' ? tabClick > 0 : false },
+    isConnected: true,
+    click: () => { tabClick += 1; },
+  };
+}
+global.window = {
+  location: {
+    get hash() { return routeHash; },
+    set hash(value) {
+      pendingHash = value;
+      if (allowRoute) routeHash = value;
+    },
+  },
+  setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); },
+  setInterval: (fn, ms) => { interval = fn; intervalMs = ms; return 1; },
+  clearInterval: () => { interval = null; },
+};
+global.document = {
+  body: {},
+  querySelectorAll: () => ({ forEach: cb => tabs.forEach(cb) }),
+};
+require('vm').runInThisContext(src.slice(start, end) + '; openHostNotifySettings();');
+if (pendingHash !== '#/settings?tab=notify') throw new Error('route hash not requested');
+for (const timeout of timeouts.splice(0)) {
+  if (timeout.ms <= 30) timeout.fn();
+}
+if (!interval) throw new Error('watcher did not start while route was delayed');
+if (intervalMs <= 0) throw new Error('invalid interval');
+// Simulate a leave-confirm modal delaying navigation by more than 10 seconds.
+for (let i = 0; i < 120; i += 1) interval();
+if (!interval) throw new Error('watcher gave up while leave confirmation was pending');
+allowRoute = true;
+routeHash = pendingHash;
+tabs = [makeTab()];
+interval();
+if (tabClick < 1) throw new Error('notify tab was not clicked after page mounted');
+if (interval !== null) throw new Error('watcher was not cleaned up after selecting notify');
+console.log('ok');
+"""
+    result = subprocess.run(
+        [node, "-e", script, str(ROOT / "src" / "bettermas" / "ui" / "settings.js")],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_i18n_locales_share_the_same_keys():
