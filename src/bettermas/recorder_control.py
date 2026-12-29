@@ -1026,7 +1026,11 @@ class RecorderController:
                 float(self.options().buffer_seconds)
                 + AUTO_SNAPSHOT_COOLDOWN_MARGIN_SECONDS,
             )
-            if now - self._last_auto_snapshot_at < cooldown:
+            # 0.0 表示“尚无快照记录/冷却已重置”，避免刚启动的机器 monotonic 时间较小被误判为冷却中。
+            if (
+                self._last_auto_snapshot_at > 0.0
+                and now - self._last_auto_snapshot_at < cooldown
+            ):
                 return
             if self._auto_snapshot_count >= AUTO_SNAPSHOT_MAX_PER_TASK:
                 return
