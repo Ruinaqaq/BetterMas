@@ -53,7 +53,7 @@ GAMES: dict[str, str] = {"arknights": "明日方舟", "endfield": "明日方舟�
 
 GRANT_CODE_URL = "https://as.hypergryph.com/user/oauth2/v2/grant"
 CRED_CODE_URL = "https://zonai.skland.com/web/v1/user/auth/generate_cred_by_code"
-REFRESH_URL = "https://zonai.skland.com/web/v1/auth/refresh"
+REFRESH_URL = "https://zonai.skland.com/api/v1/auth/refresh"
 BINDING_URL = "https://zonai.skland.com/api/v1/game/player/binding"
 PLAYER_INFO_URL = "https://zonai.skland.com/api/v1/game/player/info"
 ARKNIGHTS_SIGN_URL = "https://zonai.skland.com/api/v1/game/attendance"
@@ -62,7 +62,7 @@ SCAN_CREATE_URL = "https://as.hypergryph.com/general/v1/gen_scan/login"
 SCAN_STATUS_URL = "https://as.hypergryph.com/general/v1/scan_status"
 SCAN_TOKEN_URL = "https://as.hypergryph.com/user/auth/v1/token_by_scan_code"
 PHONE_CODE_URL = "https://as.hypergryph.com/general/v1/send_phone_code"
-PHONE_TOKEN_URL = "https://as.hypergryph.com/user/auth/v1/token_by_phone_code"
+PHONE_TOKEN_URL = "https://as.hypergryph.com/user/auth/v2/token_by_phone_code"
 
 # 数美设备指纹公开配置（协议事实常量）
 SM_CONFIG = {
@@ -352,14 +352,27 @@ def _json_object(response: httpx.Response, *, allow_already: bool = False) -> di
         return payload
     if not response.is_success or str(code) not in ("0", "200"):
         message = str(payload.get("message") or payload.get("msg") or "").strip()
+        # 森空岛用 code 10000（message 为泛化的“请求异常”）表示 signToken 已失效，
+        # 10002 表示 cred 本身失效；两者都应走续期/重签流程，而不是当成普通失败。
+        if str(code) in _AUTH_EXPIRED_CODES:
+            raise _AuthExpired(
+                message or "森空岛登录凭据已失效",
+                relogin=_AUTH_EXPIRED_CODES[str(code)],
+            )
         if any(marker in message for marker in ("登录已过期", "登录失效", "凭据已失效", "未登录", "重新登录")):
             raise _AuthExpired(message or "森空岛登录凭据已失效")
         raise ValueError(f"森空岛接口请求失败：{message or f'HTTP {response.status_code}'}")
     return payload
 
 
+# code -> 是否需要重新换取 cred（True 表示续期 token 无法恢复，需用 OAuth Token 重签）
+_AUTH_EXPIRED_CODES: dict[str, bool] = {"10000": False, "10002": True}
+
+
 class _AuthExpired(ValueError):
-    pass
+    def __init__(self, message: str, *, relogin: bool = False) -> None:
+        super().__init__(message)
+        self.relogin = relogin
 
 
 def is_already_signed(payload: dict[str, Any]) -> bool:
@@ -584,41 +597,14 @@ class SklandProvider:
                     if not credential["oauthToken"]:
                         raise ValueError("森空岛凭据缺少 OAuth Token 或 cred/token")
                     device = await _device_id(client)
-                    grant = await _grant_code(client, credential["oauthToken"], device)
-                    cred_data = await _cred_by_code(client, grant, device)
-                    credential = parse_credential(
-                        {
-                            "oauthToken": credential["oauthToken"],
-                            "token": cred_data.get("token"),
-                            "cred": cred_data.get("cred"),
-                            "userId": cred_data.get("userId"),
-                        }
+                    credential = await self._issue_credential(
+                        client, device, credential["oauthToken"]
                     )
                 await _sync_server_time(client)
                 device = await _device_id(client)
-                try:
-                    results = await self._run(client, device, credential, enabled)
-                except _AuthExpired:
-                    if credential["oauthToken"]:
-                        # 先尝试刷新，再重新 OAuth 授权
-                        try:
-                            credential = await self._refresh(client, device, credential)
-                        except Exception:
-                            grant = await _grant_code(client, credential["oauthToken"], device)
-                            cred_data = await _cred_by_code(client, grant, device)
-                            credential = parse_credential(
-                                {
-                                    "oauthToken": credential["oauthToken"],
-                                    "token": cred_data.get("token"),
-                                    "cred": cred_data.get("cred"),
-                                    "userId": cred_data.get("userId"),
-                                }
-                            )
-                    elif credential["cred"] and credential["token"]:
-                        credential = await self._refresh(client, device, credential)
-                    else:
-                        raise SignError("森空岛登录凭据已失效，请重新登录", code=ERR_AUTH, retryable=False)
-                    results = await self._run(client, device, credential, enabled)
+                results, credential = await self._run_with_recovery(
+                    client, device, credential, enabled
+                )
                 serialized = serialize_credential(credential)
                 if ctx.update_token and serialized and serialized != raw:
                     ctx.update_token("SklandToken", serialized)
@@ -626,7 +612,13 @@ class SklandProvider:
         except SignError:
             raise
         except _AuthExpired as exc:
-            raise SignError(str(exc), code=ERR_AUTH, retryable=False) from exc
+            message = str(exc).strip() or "森空岛登录凭据已失效"
+            if not any(
+                marker in message
+                for marker in ("登录已过期", "登录失效", "凭据已失效", "未登录", "重新登录")
+            ):
+                message = f"森空岛登录凭据已失效，请重新登录（{message}）"
+            raise SignError(message, code=ERR_AUTH, retryable=False) from exc
         except httpx.HTTPError as exc:
             raise SignError(f"森空岛网络请求失败：{exc.__class__.__name__}", code=ERR_NETWORK) from exc
         except Exception as exc:  # noqa: BLE001
@@ -635,19 +627,70 @@ class SklandProvider:
             logger.exception("bettermas.signflow: 森空岛签到内部异常")
             raise SignError(f"森空岛签到内部异常：{exc.__class__.__name__}", code=ERR_PLATFORM) from exc
 
-    async def _refresh(
-        self, client: httpx.AsyncClient, device: str, credential: dict[str, str]
+    async def _issue_credential(
+        self, client: httpx.AsyncClient, device: str, oauth_token: str
     ) -> dict[str, str]:
-        await _sync_server_time(client)
+        """用 OAuth Token 重新走 grant + generate_cred_by_code，换取新的 cred/token。"""
+
+        grant = await _grant_code(client, oauth_token, device)
+        cred_data = await _cred_by_code(client, grant, device)
+        return parse_credential(
+            {
+                "oauthToken": oauth_token,
+                "token": cred_data.get("token"),
+                "cred": cred_data.get("cred"),
+                "userId": cred_data.get("userId"),
+            }
+        )
+
+    async def _run_with_recovery(
+        self,
+        client: httpx.AsyncClient,
+        device: str,
+        credential: dict[str, str],
+        enabled: list[str],
+    ) -> tuple[list[GameResult], dict[str, str]]:
+        """执行签到；森空岛返回鉴权失效（10000/10002）时自动恢复凭据并重试。"""
+
+        try:
+            return await self._run(client, device, credential, enabled), credential
+        except _AuthExpired as exc:
+            credential = await self._recover_credential(
+                client, device, credential, relogin=exc.relogin
+            )
+        try:
+            return await self._run(client, device, credential, enabled), credential
+        except _AuthExpired as exc:
+            if exc.relogin or not credential["oauthToken"]:
+                raise
+            # signToken 续期后仍被拒，说明 cred 本身也失效了：用 OAuth Token 重签一次
+            credential = await self._issue_credential(client, device, credential["oauthToken"])
+            return await self._run(client, device, credential, enabled), credential
+
+    async def _recover_credential(
+        self,
+        client: httpx.AsyncClient,
+        device: str,
+        credential: dict[str, str],
+        *,
+        relogin: bool,
+    ) -> dict[str, str]:
+        if not relogin and credential["cred"] and credential["token"]:
+            try:
+                return await self._refresh(client, credential)
+            except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
+                logger.info("bettermas.signflow: 森空岛 signToken 续期失败，尝试重新换取 cred")
+        if credential["oauthToken"]:
+            return await self._issue_credential(client, device, credential["oauthToken"])
+        raise SignError("森空岛登录凭据已失效，请重新登录", code=ERR_AUTH, retryable=False)
+
+    async def _refresh(
+        self, client: httpx.AsyncClient, credential: dict[str, str]
+    ) -> dict[str, str]:
+        # 刷新 signToken 只需要 cred，不需要签名或 dId
         response = await client.get(
             REFRESH_URL,
-            headers=signed_headers(
-                credential["token"],
-                path="/web/v1/auth/refresh",
-                body_or_query="",
-                device_id=device,
-                headers=_credential_headers(credential["cred"], credential["token"]),
-            ),
+            headers=_credential_headers(credential["cred"]),
             timeout=self._timeout,
         )
         data = _json_object(response)

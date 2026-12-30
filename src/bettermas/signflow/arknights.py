@@ -174,18 +174,11 @@ class ArknightsService:
         device: str,
         credential: dict[str, str],
     ) -> dict[str, str]:
-        await _sync_server_time(client)
+        del device
+        # 刷新 signToken 只需要 cred，不需要签名或 dId
         response = await client.get(
             REFRESH_URL,
-            headers=signed_headers(
-                credential["token"],
-                path="/web/v1/auth/refresh",
-                body_or_query="",
-                device_id=device,
-                headers=_credential_headers(
-                    credential["cred"], credential["token"]
-                ),
-            ),
+            headers=_credential_headers(credential["cred"]),
             timeout=self._timeout,
         )
         payload = _json_object(response)
@@ -194,6 +187,23 @@ class ArknightsService:
             raise ValueError("森空岛凭据刷新响应无效")
         _update_server_clock(response, payload)
         return parse_credential({**credential, "token": data["token"]})
+
+    async def _recover_credential(
+        self,
+        client: httpx.AsyncClient,
+        device: str,
+        credential: dict[str, str],
+        *,
+        relogin: bool,
+    ) -> dict[str, str]:
+        if not relogin and credential["cred"] and credential["token"]:
+            try:
+                return await self._refresh(client, device, credential)
+            except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
+                pass
+        if credential["oauthToken"]:
+            return await self._authorize(client, credential["oauthToken"], device)
+        raise _AuthExpired("森空岛登录凭据已失效，请重新登录", relogin=True)
 
     async def _signed_get(
         self,
@@ -314,21 +324,20 @@ class ArknightsService:
 
             try:
                 roles, snapshot = await fetch_once(credential)
-            except _AuthExpired:
-                if credential["oauthToken"]:
-                    try:
-                        credential = await self._refresh(
-                            client, device, credential
-                        )
-                    except Exception:
-                        credential = await self._authorize(
-                            client, credential["oauthToken"], device
-                        )
-                elif credential["cred"] and credential["token"]:
-                    credential = await self._refresh(client, device, credential)
-                else:
-                    raise
-                roles, snapshot = await fetch_once(credential)
+            except _AuthExpired as exc:
+                credential = await self._recover_credential(
+                    client, device, credential, relogin=exc.relogin
+                )
+                try:
+                    roles, snapshot = await fetch_once(credential)
+                except _AuthExpired as retry_exc:
+                    if retry_exc.relogin or not credential["oauthToken"]:
+                        raise
+                    # signToken 续期后仍被拒，说明 cred 本身也失效了：用 OAuth Token 重签一次
+                    credential = await self._authorize(
+                        client, credential["oauthToken"], device
+                    )
+                    roles, snapshot = await fetch_once(credential)
 
             serialized = serialize_credential(credential)
             if serialized != raw:
