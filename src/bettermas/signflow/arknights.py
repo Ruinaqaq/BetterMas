@@ -12,7 +12,6 @@ import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
-from urllib import parse as urlparse
 
 import httpx
 
@@ -22,18 +21,20 @@ from .providers.skland import (
     BINDING_URL,
     PLAYER_INFO_URL,
     REFRESH_URL,
+    SIGNED_PROFILES,
     _AuthExpired,
+    _UaState,
     _credential_headers,
     _cred_by_code,
     _device_id,
     _grant_code,
     _json_object,
+    _signed_request,
     _sync_server_time,
     _update_server_clock,
     parse_credential,
     serialize_credential,
     session_lock,
-    signed_headers,
 )
 from .service import SignFlowService
 
@@ -211,20 +212,11 @@ class ArknightsService:
         url: str,
         credential: dict[str, str],
         device: str,
+        ua: _UaState | None = None,
     ) -> dict[str, Any]:
-        await _sync_server_time(client)
-        parsed = urlparse.urlparse(url)
-        headers = signed_headers(
-            credential["token"],
-            path=parsed.path,
-            body_or_query=parsed.query or "",
-            device_id=device,
-            headers=_credential_headers(
-                credential["cred"], credential["token"]
-            ),
+        return await _signed_request(
+            client, "GET", url, credential, device, timeout=self._timeout, ua_state=ua
         )
-        response = await client.get(url, headers=headers, timeout=self._timeout)
-        return _json_object(response)
 
     async def _bindings(
         self,
@@ -232,8 +224,9 @@ class ArknightsService:
         credential: dict[str, str],
         device: str,
         app_code: str,
+        ua: _UaState | None = None,
     ) -> list[dict[str, Any]]:
-        payload = await self._signed_get(client, BINDING_URL, credential, device)
+        payload = await self._signed_get(client, BINDING_URL, credential, device, ua)
         data = payload.get("data")
         if isinstance(data, list):
             groups: Any = data
@@ -272,9 +265,10 @@ class ArknightsService:
         credential: dict[str, str],
         device: str,
         game_uid: str,
+        ua: _UaState | None = None,
     ) -> dict[str, Any]:
         payload = await self._signed_get(
-            client, f"{PLAYER_INFO_URL}?uid={game_uid}", credential, device
+            client, f"{PLAYER_INFO_URL}?uid={game_uid}", credential, device, ua
         )
         data = payload.get("data")
         return data if isinstance(data, dict) else {}
@@ -303,6 +297,8 @@ class ArknightsService:
                     client, credential["oauthToken"], device
                 )
 
+            ua = _UaState()
+
             async def fetch_once(
                 cred: dict[str, str],
             ) -> tuple[dict[str, str] | None, dict[str, object] | None]:
@@ -313,31 +309,46 @@ class ArknightsService:
                 )
                 roles: dict[str, str] | None = None
                 if need_roles:
-                    entries = await self._bindings(client, cred, device, "arknights")
+                    entries = await self._bindings(client, cred, device, "arknights", ua)
                     roles = _roles(entries)
                 known_roles = roles if roles is not None else cache.roles
                 snapshot: dict[str, object] | None = None
                 if game_uid and game_uid in known_roles:
-                    detail = await self._player_info(client, cred, device, game_uid)
+                    detail = await self._player_info(client, cred, device, game_uid, ua)
                     snapshot = _progression(detail)
                 return roles, snapshot
 
             try:
-                roles, snapshot = await fetch_once(credential)
-            except _AuthExpired as exc:
-                credential = await self._recover_credential(
-                    client, device, credential, relogin=exc.relogin
-                )
                 try:
                     roles, snapshot = await fetch_once(credential)
-                except _AuthExpired as retry_exc:
-                    if retry_exc.relogin or not credential["oauthToken"]:
-                        raise
-                    # signToken 续期后仍被拒，说明 cred 本身也失效了：用 OAuth Token 重签一次
-                    credential = await self._authorize(
-                        client, credential["oauthToken"], device
+                except _AuthExpired as exc:
+                    credential = await self._recover_credential(
+                        client, device, credential, relogin=exc.relogin
                     )
-                    roles, snapshot = await fetch_once(credential)
+                    ua.index = 0
+                    try:
+                        roles, snapshot = await fetch_once(credential)
+                    except _AuthExpired as retry_exc:
+                        if retry_exc.relogin or not credential["oauthToken"]:
+                            raise
+                        # signToken 续期后仍被拒，说明 cred 本身也失效了：用 OAuth Token 重签一次
+                        credential = await self._authorize(
+                            client, credential["oauthToken"], device
+                        )
+                        ua.index = 0
+                        roles, snapshot = await fetch_once(credential)
+            except _AuthExpired as exc:
+                # 凭据恢复后仍报鉴权失效：疑似 UA/风控被拦，切换备用 UA 档案兜底重试
+                if len(SIGNED_PROFILES) <= 1:
+                    raise
+                for index in range(1, len(SIGNED_PROFILES)):
+                    ua.index = index
+                    try:
+                        roles, snapshot = await fetch_once(credential)
+                        break
+                    except _AuthExpired:
+                        if index == len(SIGNED_PROFILES) - 1:
+                            raise exc
 
             serialized = serialize_credential(credential)
             if serialized != raw:
