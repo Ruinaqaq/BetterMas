@@ -126,6 +126,7 @@ class ArknightsService:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 30.0,
+        sleep=asyncio.sleep,
         proxy: str | None = None,
         monotonic: Any = time.monotonic,
         wall_clock: Any = time.time,
@@ -133,6 +134,7 @@ class ArknightsService:
         self._service = service
         self._transport = transport
         self._timeout = timeout
+        self._sleep = sleep
         self._proxy = proxy
         self._monotonic = monotonic
         self._wall_clock = wall_clock
@@ -156,8 +158,8 @@ class ArknightsService:
     async def _authorize(
         self, client: httpx.AsyncClient, oauth_token: str, device: str
     ) -> dict[str, str]:
-        grant = await _grant_code(client, oauth_token, device)
-        data = await _cred_by_code(client, grant, device)
+        grant = await _grant_code(client, oauth_token, device, sleep=self._sleep)
+        data = await _cred_by_code(client, grant, device, sleep=self._sleep)
         return parse_credential(
             {
                 "oauthToken": oauth_token,
@@ -176,7 +178,7 @@ class ArknightsService:
         del device
         # 刷新 signToken 只需要 cred，不需要签名或 dId
         response, data = await _refresh_sign_token(
-            client, credential["cred"], self._timeout
+            client, credential["cred"], self._timeout, sleep=self._sleep
         )
         payload = data["data"]
         _update_server_clock(response, data)
@@ -208,7 +210,14 @@ class ArknightsService:
         ua: _UaState | None = None,
     ) -> dict[str, Any]:
         return await _signed_request(
-            client, "GET", url, credential, device, timeout=self._timeout, ua_state=ua
+            client,
+            "GET",
+            url,
+            credential,
+            device,
+            timeout=self._timeout,
+            ua_state=ua,
+            sleep=self._sleep,
         )
 
     async def _bindings(

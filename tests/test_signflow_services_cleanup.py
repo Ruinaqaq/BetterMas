@@ -430,6 +430,38 @@ def test_skland_arknights_service_falls_back_to_alt_ua_after_10000(sf, tmp_path,
     assert binding_uas[-1] == fallback["user_agent"]
 
 
+def test_arknights_service_signed_get_rate_limit_retries(sf):
+    calls: list[httpx.Request] = []
+    waits: list[float] = []
+
+    async def sleep(seconds):
+        waits.append(float(seconds))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"})
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        return httpx.Response(200, json={"code": 0, "data": {"list": []}})
+
+    service = sf.arknights.ArknightsService(None, sleep=sleep)
+    credential = {"oauthToken": "", "token": "tok1", "cred": "cred1", "userId": "uid-1"}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await service._signed_get(
+                client, sf.skland.BINDING_URL, credential, "Bdev"
+            )
+
+    payload = asyncio.run(run())
+    assert payload["code"] == 0
+    assert len(calls) == 2
+    assert waits == [1.0]
+    primary_ua = sf.skland.SIGNED_PROFILES[0]["user_agent"]
+    assert all(req.headers["user-agent"] == primary_ua for req in calls)
+
+
 def test_update_token_if_unchanged_does_not_overwrite_new_credential(sf, tmp_path):
     store = sf.accounts.AccountsStore(tmp_path, _FakeCodec())
     store.upsert(

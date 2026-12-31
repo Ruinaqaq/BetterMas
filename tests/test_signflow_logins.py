@@ -877,7 +877,10 @@ def test_skland_ua_suspicion_marks_block_pages_and_ignores_already_signed(sf):
     blocked = httpx.Response(403, text="<html>Forbidden</html>", headers={"content-type": "text/html"})
     assert "HTTP 403" in skland._ua_suspicion(blocked, None)
     too_many = httpx.Response(429, json={"code": 429, "message": "Too Many Requests"})
-    assert skland._ua_suspicion(too_many, too_many.json()) == "HTTP 429"
+    # HTTP 429 属于频率限制，由退避重试处理，不再当作 UA 风控触发档案切换
+    assert skland._ua_suspicion(too_many, too_many.json()) == ""
+    too_many_page = httpx.Response(429, text="<html>rate limited</html>")
+    assert skland._ua_suspicion(too_many_page, None) == ""
     # 正常的业务失败（如凭据失效、重复签到）不应当作 UA 拦截，交给上层按凭据/业务语义处理
     auth = httpx.Response(200, json={"code": 10000, "message": "请求异常"})
     assert skland._ua_suspicion(auth, auth.json()) == ""
@@ -1906,3 +1909,150 @@ def test_taygedo_http_429_exhausted_reports_rate_limit(sf):
     with pytest.raises(sf.taygedo._RiskError) as excinfo:
         sf.taygedo._read_json(response, "塔吉多测试")
     assert "频繁" in str(excinfo.value) and "429" in str(excinfo.value)
+
+
+# ── 森空岛 / 明日方舟：HTTP 429 限流退避（不误切 UA 档案） ─────────────────────
+
+
+def _skland_credential() -> dict[str, str]:
+    return {"oauthToken": "", "token": "sign-token-1", "cred": "cred-1", "userId": "123"}
+
+
+def test_skland_signed_request_rate_limit_retries_without_switching_ua(sf):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"})
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(
+                429,
+                json={"code": 429, "message": "Too Many Requests"},
+                headers={"Retry-After": "1"},
+            )
+        return httpx.Response(200, json={"code": 0, "data": {"awards": []}})
+
+    waits, sleep = _recording_sleep()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await sf.skland._signed_request(
+                client,
+                "POST",
+                sf.skland.ARKNIGHTS_SIGN_URL,
+                _skland_credential(),
+                "Bdev",
+                body={"gameId": "1", "uid": "123"},
+                allow_already=True,
+                sleep=sleep,
+            )
+
+    payload = asyncio.run(run())
+    assert payload["code"] == 0
+    assert len(seen) == 2
+    assert waits == [1.0]
+    primary_ua = sf.skland.SIGNED_PROFILES[0]["user_agent"]
+    assert all(req.headers["user-agent"] == primary_ua for req in seen)
+
+
+def test_skland_signed_request_rate_limit_exhausted_reports_limit(sf):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"})
+        seen.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    waits, sleep = _recording_sleep()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await sf.skland._signed_request(
+                client,
+                "POST",
+                sf.skland.ARKNIGHTS_SIGN_URL,
+                _skland_credential(),
+                "Bdev",
+                body={"gameId": "1", "uid": "123"},
+                allow_already=True,
+                sleep=sleep,
+            )
+
+    with pytest.raises(ValueError) as excinfo:
+        asyncio.run(run())
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert len(seen) == 3
+    assert waits == [1.0, 1.0]
+    primary_ua = sf.skland.SIGNED_PROFILES[0]["user_agent"]
+    assert all(req.headers["user-agent"] == primary_ua for req in seen)
+
+
+def test_skland_refresh_rate_limit_retries_then_succeeds(sf):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        return httpx.Response(200, json={"code": 0, "data": {"token": "new-token"}})
+
+    waits, sleep = _recording_sleep()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await sf.skland._refresh_sign_token(
+                client, "cred-1", 10.0, sleep=sleep
+            )
+
+    _response, data = asyncio.run(run())
+    assert data["data"]["token"] == "new-token"
+    assert len(calls) == 2
+    assert waits == [1.0]
+    assert calls[0].headers["cred"] == "cred-1"
+    assert calls[0].headers["user-agent"] == calls[1].headers["user-agent"]
+
+
+def test_skland_refresh_rate_limit_exhausted_reports_limit(sf):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    waits, sleep = _recording_sleep()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await sf.skland._refresh_sign_token(client, "cred-1", 10.0, sleep=sleep)
+
+    with pytest.raises(ValueError) as excinfo:
+        asyncio.run(run())
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert len(calls) == 3
+    assert waits == [1.0, 1.0]
+    assert calls[0].headers["user-agent"] == calls[1].headers["user-agent"]
+
+
+def test_skland_grant_rate_limit_retries_without_ua_switch(sf):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        return httpx.Response(200, json={"status": 0, "data": {"code": "grant-1"}})
+
+    waits, sleep = _recording_sleep()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await sf.skland._grant_code(
+                client, "oauth-token", "Bdev", sleep=sleep
+            )
+
+    assert asyncio.run(run()) == "grant-1"
+    assert len(calls) == 2
+    assert waits == [1.0]
+    assert calls[0].headers["user-agent"] == calls[1].headers["user-agent"]

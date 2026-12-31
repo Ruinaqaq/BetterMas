@@ -11,12 +11,14 @@ import base64
 import gzip
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import re
 import time
 import uuid
 import weakref
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -40,7 +42,13 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import SmsCaptchaRequired, async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    SmsCaptchaRequired,
+    async_client,
+    rate_limit_delay,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.skland")
@@ -364,7 +372,9 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
                 for delay in (0.0, 1.0, 2.0):
                     if delay:
                         await asyncio.sleep(delay)
-                    response = await client.post(url, json=body, headers=headers)
+                    response = await _send_with_rate_limit(
+                        lambda headers=headers: client.post(url, json=body, headers=headers)
+                    )
                     payload = _decode_json_object(response)
                     if payload.get("code") != 1901:
                         break
@@ -400,6 +410,8 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
 def _decode_json_object(response: httpx.Response) -> dict[str, Any]:
     """只解码 JSON 对象，不校验业务状态码（设备验证 / 扫码状态接口状态码非 0）。"""
 
+    if response.status_code == 429:
+        raise ValueError("森空岛接口触发限流（HTTP 429），请稍后再试")
     try:
         payload = response.json()
     except (ValueError, UnicodeError) as exc:
@@ -453,14 +465,17 @@ def _ua_suspicion(
 ) -> str:
     """响应是否疑似由 User-Agent / 风控拦截触发（值得换一套 UA 档案重试）。
 
-    非 JSON（HTML 拦截页 / 空响应）与 403 / 429 / 5xx 一律视为疑似拦截；
-    ``include_business=True`` 时额外把业务层的“请求异常”(code 10000) 视作疑似拦截，
-    用于鹰角通行证 / 网页端这类没有签名凭据语义的接口。
+    非 JSON（HTML 拦截页 / 空响应）与 403 / 5xx 一律视为疑似拦截；
+    HTTP 429 是频率限制而非 UA 风控，由 ``_send_with_rate_limit`` 先退避重试，
+    不参与 UA 档案切换。``include_business=True`` 时额外把业务层的“请求异常”
+    (code 10000) 视作疑似拦截，用于鹰角通行证 / 网页端这类没有签名凭据语义的接口。
     """
 
+    if response.status_code == 429:
+        return ""
     if not isinstance(payload, dict):
         return f"HTTP {response.status_code} 非 JSON 响应"
-    if response.status_code in (403, 429) or response.status_code >= 500:
+    if response.status_code == 403 or response.status_code >= 500:
         return f"HTTP {response.status_code}"
     if not include_business or is_already_signed(payload):
         return ""
@@ -478,6 +493,35 @@ class _UaState:
 
     def __init__(self, index: int = 0) -> None:
         self.index = max(0, min(int(index), len(SIGNED_PROFILES) - 1))
+
+
+async def _send_with_rate_limit(
+    send: Callable[[], Awaitable[httpx.Response]],
+    *,
+    sleep: Callable[[float], Any] | None = None,
+) -> httpx.Response:
+    """发送一次请求；HTTP 429 是频率限制而非 UA 风控，先按 Retry-After / 指数退避重试。
+
+    重试次数用尽或单次等待超过上限时返回最后一次 429 响应，由调用方转成明确错误。
+    """
+
+    waiter = sleep or asyncio.sleep
+    response: httpx.Response | None = None
+    for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+        response = await send()
+        if response.status_code != 429:
+            return response
+        if attempt >= RATE_LIMIT_MAX_RETRIES:
+            return response
+        wait = rate_limit_delay(response, attempt)
+        if wait > RATE_LIMIT_MAX_WAIT:
+            return response
+        logger.info("bettermas.signflow: 森空岛接口触发 HTTP 429 限流，等待 %.1f 秒后重试", wait)
+        result = waiter(wait)
+        if inspect.isawaitable(result):
+            await result
+    assert response is not None
+    return response
 
 
 def parse_credential(raw: str | dict[str, Any]) -> dict[str, str]:
@@ -616,12 +660,16 @@ async def _post_with_ua_fallback(
     *,
     json_body: dict[str, Any],
     header_variants: list[dict[str, str]],
+    sleep: Callable[[float], Any] | None = None,
 ) -> httpx.Response:
-    """POST 到鹰角通行证接口；响应疑似被 UA / 风控拦截时换下一套请求头重试。"""
+    """POST 到鹰角通行证接口；HTTP 429 先退避重试，疑似被 UA / 风控拦截时换下一套请求头重试。"""
 
     response: httpx.Response | None = None
     for index, headers in enumerate(header_variants):
-        response = await client.post(url, json=json_body, headers=headers)
+        response = await _send_with_rate_limit(
+            lambda headers=headers: client.post(url, json=json_body, headers=headers),
+            sleep=sleep,
+        )
         try:
             payload: Any = response.json()
         except (ValueError, UnicodeError):
@@ -639,14 +687,21 @@ async def _post_with_ua_fallback(
 
 
 async def _get_with_ua_fallback(
-    client: httpx.AsyncClient, url: str, *, params: dict[str, str]
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, str],
+    sleep: Callable[[float], Any] | None = None,
 ) -> httpx.Response:
-    """GET 到鹰角通行证接口；响应疑似被 UA / 风控拦截时换下一套请求头重试。"""
+    """GET 到鹰角通行证接口；HTTP 429 先退避重试，疑似被 UA / 风控拦截时换下一套请求头重试。"""
 
     variants = _hypergryph_header_variants()
     response: httpx.Response | None = None
     for index, headers in enumerate(variants):
-        response = await client.get(url, params=params, headers=headers)
+        response = await _send_with_rate_limit(
+            lambda headers=headers: client.get(url, params=params, headers=headers),
+            sleep=sleep,
+        )
         try:
             payload: Any = response.json()
         except (ValueError, UnicodeError):
@@ -675,8 +730,13 @@ async def _signed_request(
     allow_already: bool = False,
     timeout: float = 30.0,
     ua_state: _UaState | None = None,
+    sleep: Callable[[float], Any] | None = None,
 ) -> dict[str, Any]:
-    """发起森空岛签名请求；响应疑似被 UA / 风控拦截（非 JSON、403/429/5xx）时切换备用档案重试。"""
+    """发起森空岛签名请求。
+
+    HTTP 429 是频率限制而非 UA 风控：先按 Retry-After / 指数退避重试，不切换 UA 档案；
+    响应疑似被 UA / 风控拦截（非 JSON、403、5xx）时再切换备用档案重试。
+    """
 
     await _sync_server_time(client)
     parsed = urlparse.urlparse(url)
@@ -686,26 +746,36 @@ async def _signed_request(
     payload: Any = None
     for index in range(state.index, len(SIGNED_PROFILES)):
         profile = SIGNED_PROFILES[index]
-        headers = signed_headers(
-            credential["token"],
-            path=parsed.path,
-            body_or_query=parsed.query or body_text,
-            device_id=device,
-            headers=_credential_headers(
-                credential["cred"], credential["token"], profile=profile
+
+        def build_headers(profile: dict[str, str] = profile) -> dict[str, str]:
+            # 每次发送（含 429 退避重试）都重新生成带时间戳的签名头，避免等待后签名过期
+            headers = signed_headers(
+                credential["token"],
+                path=parsed.path,
+                body_or_query=parsed.query or body_text,
+                device_id=device,
+                headers=_credential_headers(
+                    credential["cred"], credential["token"], profile=profile
+                ),
+                platform=profile["platform"],
+                version=profile["version"],
+            )
+            if extra_headers:
+                headers.update(extra_headers)
+            return headers
+
+        response = await _send_with_rate_limit(
+            lambda build_headers=build_headers: client.request(
+                method,
+                url,
+                headers=build_headers(),
+                content=body_text.encode("utf-8") if body_text else None,
+                timeout=timeout,
             ),
-            platform=profile["platform"],
-            version=profile["version"],
+            sleep=sleep,
         )
-        if extra_headers:
-            headers.update(extra_headers)
-        response = await client.request(
-            method,
-            url,
-            headers=headers,
-            content=body_text.encode("utf-8") if body_text else None,
-            timeout=timeout,
-        )
+        if response.status_code == 429:
+            raise ValueError("森空岛接口触发限流（HTTP 429），请稍后再试")
         try:
             payload = response.json()
         except (ValueError, UnicodeError):
@@ -728,12 +798,19 @@ async def _signed_request(
     raise AssertionError("森空岛签名请求未发出")
 
 
-async def _grant_code(client: httpx.AsyncClient, oauth_token: str, device_id: str) -> str:
+async def _grant_code(
+    client: httpx.AsyncClient,
+    oauth_token: str,
+    device_id: str,
+    *,
+    sleep: Callable[[float], Any] | None = None,
+) -> str:
     response = await _post_with_ua_fallback(
         client,
         GRANT_CODE_URL,
         json_body={"appCode": APP_CODE, "token": oauth_token, "type": 0},
         header_variants=_hypergryph_header_variants(device_id),
+        sleep=sleep,
     )
     data = _json_object(response)
     payload = data.get("data")
@@ -742,20 +819,34 @@ async def _grant_code(client: httpx.AsyncClient, oauth_token: str, device_id: st
     return str(payload["code"])
 
 
-async def _cred_by_code(client: httpx.AsyncClient, code: str, device_id: str) -> dict[str, Any]:
+async def _cred_by_code(
+    client: httpx.AsyncClient,
+    code: str,
+    device_id: str,
+    *,
+    sleep: Callable[[float], Any] | None = None,
+) -> dict[str, Any]:
     response: httpx.Response | None = None
     for index, user_agent in enumerate(WEB_USER_AGENTS):
-        headers = {
-            "content-type": "application/json",
-            "user-agent": user_agent,
-            "referer": "https://www.skland.com/",
-            "origin": "https://www.skland.com",
-            "dId": device_id,
-            "platform": "3",
-            "timestamp": str(int(_server_now())),
-            "vName": "1.0.0",
-        }
-        response = await client.post(CRED_CODE_URL, json={"code": code, "kind": 1}, headers=headers)
+        def build_headers(user_agent: str = user_agent) -> dict[str, str]:
+            # timestamp 参与签名校验，每次发送（含 429 重试）都重新取服务器时间
+            return {
+                "content-type": "application/json",
+                "user-agent": user_agent,
+                "referer": "https://www.skland.com/",
+                "origin": "https://www.skland.com",
+                "dId": device_id,
+                "platform": "3",
+                "timestamp": str(int(_server_now())),
+                "vName": "1.0.0",
+            }
+
+        response = await _send_with_rate_limit(
+            lambda build_headers=build_headers: client.post(
+                CRED_CODE_URL, json={"code": code, "kind": 1}, headers=build_headers()
+            ),
+            sleep=sleep,
+        )
         try:
             candidate: Any = response.json()
         except (ValueError, UnicodeError):
@@ -777,16 +868,26 @@ async def _cred_by_code(client: httpx.AsyncClient, code: str, device_id: str) ->
 
 
 async def _refresh_sign_token(
-    client: httpx.AsyncClient, cred: str, timeout: float
+    client: httpx.AsyncClient,
+    cred: str,
+    timeout: float,
+    *,
+    sleep: Callable[[float], Any] | None = None,
 ) -> tuple[httpx.Response, dict[str, Any]]:
-    """用 cred 刷新 signToken（不需要签名或 dId）；疑似被 UA / 风控拦截时切换档案重试。"""
+    """用 cred 刷新 signToken（不需要签名或 dId）。
+
+    HTTP 429 先退避重试（不切换 UA 档案）；疑似被 UA / 风控拦截时再切换档案重试。
+    """
 
     response: httpx.Response | None = None
     for index, profile in enumerate(SIGNED_PROFILES):
-        response = await client.get(
-            REFRESH_URL,
-            headers=_credential_headers(cred, profile=profile),
-            timeout=timeout,
+        response = await _send_with_rate_limit(
+            lambda profile=profile: client.get(
+                REFRESH_URL,
+                headers=_credential_headers(cred, profile=profile),
+                timeout=timeout,
+            ),
+            sleep=sleep,
         )
         try:
             body: Any = response.json()
@@ -909,8 +1010,8 @@ class SklandProvider:
     ) -> dict[str, str]:
         """用 OAuth Token 重新走 grant + generate_cred_by_code，换取新的 cred/token。"""
 
-        grant = await _grant_code(client, oauth_token, device)
-        cred_data = await _cred_by_code(client, grant, device)
+        grant = await _grant_code(client, oauth_token, device, sleep=self._sleep)
+        cred_data = await _cred_by_code(client, grant, device, sleep=self._sleep)
         return parse_credential(
             {
                 "oauthToken": oauth_token,
@@ -990,7 +1091,7 @@ class SklandProvider:
     ) -> dict[str, str]:
         # 刷新 signToken 只需要 cred，不需要签名或 dId
         response, data = await _refresh_sign_token(
-            client, credential["cred"], self._timeout
+            client, credential["cred"], self._timeout, sleep=self._sleep
         )
         payload = data["data"]
         _update_server_clock(response, data)
@@ -1005,7 +1106,14 @@ class SklandProvider:
         ua: _UaState | None = None,
     ) -> dict[str, Any]:
         return await _signed_request(
-            client, "GET", url, credential, device, timeout=self._timeout, ua_state=ua
+            client,
+            "GET",
+            url,
+            credential,
+            device,
+            timeout=self._timeout,
+            ua_state=ua,
+            sleep=self._sleep,
         )
 
     async def _bindings(
@@ -1064,6 +1172,7 @@ class SklandProvider:
             allow_already=True,
             timeout=self._timeout,
             ua_state=ua,
+            sleep=self._sleep,
         )
 
     async def _run(
@@ -1266,6 +1375,7 @@ class SklandProvider:
                 PHONE_CODE_URL,
                 json_body=body,
                 header_variants=_hypergryph_header_variants(str(device or "")),
+                sleep=self._sleep,
             )
         payload = _decode_json_object(response)
         data = payload.get("data")
@@ -1297,6 +1407,7 @@ class SklandProvider:
                 PHONE_TOKEN_URL,
                 json_body={"phone": phone_value, "code": code_value},
                 header_variants=_hypergryph_header_variants(str(device or "")),
+                sleep=self._sleep,
             )
             payload = _decode_json_object(response)
             data = payload.get("data")
@@ -1308,8 +1419,8 @@ class SklandProvider:
             if not oauth_token:
                 raise ValueError("森空岛验证码登录未返回账号凭据")
             device_id = await _device_id(client)
-            grant = await _grant_code(client, oauth_token, device_id)
-            cred_data = await _cred_by_code(client, grant, device_id)
+            grant = await _grant_code(client, oauth_token, device_id, sleep=self._sleep)
+            cred_data = await _cred_by_code(client, grant, device_id, sleep=self._sleep)
         return serialize_credential(
             {
                 "oauthToken": oauth_token,
@@ -1332,6 +1443,7 @@ class SklandProvider:
                 SCAN_CREATE_URL,
                 json_body={},
                 header_variants=_hypergryph_header_variants(),
+                sleep=self._sleep,
             )
             payload = _json_object(response)
             data = payload.get("data")
@@ -1349,7 +1461,7 @@ class SklandProvider:
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
             response = await _get_with_ua_fallback(
-                client, SCAN_STATUS_URL, params={"scanId": ticket}
+                client, SCAN_STATUS_URL, params={"scanId": ticket}, sleep=self._sleep
             )
             if not response.is_success:
                 raise ValueError(f"查询森空岛扫码状态失败：HTTP {response.status_code}")
@@ -1386,14 +1498,15 @@ class SklandProvider:
                 SCAN_TOKEN_URL,
                 json_body={"scanCode": scan_code},
                 header_variants=_hypergryph_header_variants(device),
+                sleep=self._sleep,
             )
             payload = _json_object(response)
             data = payload.get("data")
             if not isinstance(data, dict) or not data.get("token"):
                 raise ValueError("森空岛扫码响应未返回有效 Token")
             oauth_token = str(data["token"])
-            grant = await _grant_code(client, oauth_token, device)
-            cred_data = await _cred_by_code(client, grant, device)
+            grant = await _grant_code(client, oauth_token, device, sleep=self._sleep)
+            cred_data = await _cred_by_code(client, grant, device, sleep=self._sleep)
             return serialize_credential(
                 {
                     "oauthToken": oauth_token,
