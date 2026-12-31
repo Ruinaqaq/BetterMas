@@ -1,11 +1,9 @@
-/* 工具页只读信息总览：简洁的纯信息展示，无配置与操作入口。 */
 body.is-bmt-kb-dragging {
   cursor: grabbing;
   user-select: none;
   -webkit-user-select: none;
 }
 
-/* 与设置页同一套 Motion Token（工具页独立加载，需在本文件重复声明） */
 :root {
   --bm-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
   --bm-ease-exit: cubic-bezier(0.4, 0, 1, 1);
@@ -77,7 +75,6 @@ body.is-bmt-kb-dragging {
     border-radius: 10px;
   }
 
-  /* ── 页头 ────────────────────────────────────────────────── */
   .bettermas-tools-page .bmt-head {
     display: flex;
     align-items: center;
@@ -124,7 +121,6 @@ body.is-bmt-kb-dragging {
     font-variant-numeric: tabular-nums;
   }
 
-  /* ── 卡片 ────────────────────────────────────────────────── */
   .bettermas-tools-page .bmt-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -196,7 +192,6 @@ body.is-bmt-kb-dragging {
     min-width: 0;
   }
 
-  /* ── 信息行 ──────────────────────────────────────────────── */
   .bettermas-tools-page .bmt-rows {
     display: flex;
     flex-direction: column;
@@ -240,7 +235,6 @@ body.is-bmt-kb-dragging {
     font-variant-numeric: tabular-nums;
   }
 
-  /* ── 活动日历：紧凑数字栏 ────────────────────────────────── */
   .bettermas-tools-page .bmt-metrics {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -294,7 +288,6 @@ body.is-bmt-kb-dragging {
     color: var(--bmt-warn);
   }
 
-  /* ── 日志汇总：材料简列 ──────────────────────────────────── */
   .bettermas-tools-page .bmt-materials {
     margin: 2px 0 0;
     padding: 9px 0 2px;
@@ -305,7 +298,6 @@ body.is-bmt-kb-dragging {
     overflow-wrap: anywhere;
   }
 
-  /* ── 卡片内提示 ──────────────────────────────────────────── */
   .bettermas-tools-page .bmt-alerts {
     display: flex;
     flex-direction: column;
@@ -340,7 +332,6 @@ body.is-bmt-kb-dragging {
     list-style: disc;
   }
 
-  /* ── 游戏社区签到：进度 + 信息行 ─────────────────────────── */
   .bettermas-tools-page .bmt-sf-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -461,7 +452,6 @@ body.is-bmt-kb-dragging {
     padding-top: 0;
   }
 
-  /* ── 任务看板 ────────────────────────────────────────────── */
   .bettermas-tools-page .bmt-kb-wrap-card {
     padding: 15px 18px 14px;
   }
@@ -691,7 +681,7 @@ body.is-bmt-kb-dragging {
   }
 
   .bettermas-tools-page .bmt-kb-card.is-landing {
-    /* 拖拽落位回弹：仅用于小尺寸卡片，spring 曲线 + 大型动效时长 */
+
     animation: bmt-kb-settle var(--bm-dur-large) var(--bm-ease-spring) both;
     border-color: var(--bmt-primary);
     border-color: color-mix(in srgb, var(--bmt-primary) 26%, var(--bmt-border));
@@ -783,7 +773,6 @@ body.is-bmt-kb-dragging {
   .bettermas-tools-page .bmt-kb-tag--rose { background: #ffe4e6; color: #e11d48; }
   .bettermas-tools-page .bmt-kb-tag--slate { background: #f1f5f9; color: #475569; }
 
-  /* 跟随指针的浮起卡片（挂载在工具页根节点内，复用主题变量） */
   .bettermas-tools-page .bmt-kb-overlay {
     position: fixed;
     top: 0;
@@ -838,7 +827,6 @@ body.is-bmt-kb-dragging {
     border: 0;
   }
 
-  /* ── 页脚说明 ────────────────────────────────────────────── */
   .bettermas-tools-page .bmt-footnote {
     margin: 0;
     color: var(--bmt-faint);
@@ -904,9 +892,6 @@ body.is-bmt-kb-dragging {
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   工具页骨架屏（Skeleton Loading）：按真实看板/页头布局摆放同形占位块
-   ═══════════════════════════════════════════════════════════════════════════ */
 .bettermas-tools-page .bmt-skel-block {
   --bm-skel-base: var(--ant-color-fill-secondary, rgba(15, 23, 42, 0.07));
   --bm-skel-sheen: var(--ant-color-fill, rgba(15, 23, 42, 0.12));
@@ -970,7 +955,7 @@ body.is-bmt-kb-dragging {
 .bettermas-tools-page .bmt-skel-col-title {
   flex: none;
   width: 72px;
-  /* 真实列头 13px/1.5 行高 19.5px，骨架条高 20px 让列头总高保持 29px 不跳动 */
+
   height: 20px;
 }
 
@@ -1022,7 +1007,6 @@ body.is-bmt-kb-dragging {
   border-radius: 3px;
 }
 
-/* 数据到达后的交叉淡出：骨架绝对定位覆盖在真实内容上方，淡出后卸载 */
 .bettermas-tools-page.is-skeleton-overlay {
   position: relative;
 }
@@ -1045,7 +1029,6 @@ body.is-bmt-kb-dragging {
   to { opacity: 0; }
 }
 
-/* 真实内容淡入：300ms 交错 */
 @keyframes bettermas-tools-reveal {
   from {
     opacity: 0;

@@ -1,17 +1,3 @@
-"""日志汇总：读取各软件日志，提取「收尾汇总」式的材料 / 奖励记录并累计收集。
-
-数据来源：
-- AUTO-MAS 已配置托管（通用脚本 ``Script.LogPath`` / ``Script.LogPathFormat`` / ``Info.RootPath``；
-  MaaEnd ``Info.Path``；HSR ``Info.M7APath`` / ``Info.SRAPath``；BAAH ``Script.BAAHPath.parent``；
-  MaaFW / M9A / MSS 的宿主内嵌托管视图 ``data/mfw/<script_id前12位>/``，其中 M9A 业务日志位于
-  ``debug/custom/*.log``）；
-- 常见软件安装目录与运行中进程路径的自动发现（BetterGI、三月七小助手、MAA、M9A 等）。
-
-解析后的记录按「文件 + 内容签名」去重后持久化到
-``<宿主 data>/bettermas/log_summary.json``，重复读取不会重复计数；
-日志继续追加或新增当日日志时只增量更新变化的文件。
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +15,6 @@ from .catalog import GAME_PRESETS
 
 STORE_FILE = "log_summary.json"
 STORE_SCHEMA = 1
-# 解析规则版本：升级后丢弃文件缓存并重新解析日志，让新规则立即生效。
 PARSER_VERSION = 6
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
@@ -43,12 +28,10 @@ _STORE_LOCK = threading.RLock()
 
 _DATE_RE = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
 
-
 def _now_iso(ts: float | None = None) -> str:
     return datetime.fromtimestamp(ts if ts is not None else time.time()).astimezone().isoformat(
         timespec="seconds"
     )
-
 
 def _clamp_days(days: Any) -> int:
     try:
@@ -56,10 +39,6 @@ def _clamp_days(days: Any) -> int:
     except (TypeError, ValueError):
         value = DEFAULT_DAYS
     return max(1, min(MAX_DAYS, value))
-
-
-# ── 软件类型识别 ─────────────────────────────────────────────────────────────
-
 
 _SCRIPT_TYPE_KIND = {
     "bettergiconfig": "bettergi",
@@ -71,9 +50,7 @@ _SCRIPT_TYPE_KIND = {
     "baahconfig": "baah",
 }
 
-
 def _software_kind(script_type: str, name: str, log_path: str = "") -> str:
-    """按配置类型 / 托管名 / 日志路径判断软件类型。"""
     type_key = str(script_type or "").strip().lower()
     if type_key in _SCRIPT_TYPE_KIND:
         return _SCRIPT_TYPE_KIND[type_key]
@@ -98,7 +75,6 @@ def _software_kind(script_type: str, name: str, log_path: str = "") -> str:
         return "maa"
     return "general"
 
-
 _SOFTWARE_LABEL = {
     "bettergi": "BetterGI",
     "m7a": "三月七小助手",
@@ -111,7 +87,6 @@ _SOFTWARE_LABEL = {
     "maafgo": "MaaFGO",
     "general": "通用脚本",
 }
-
 
 def _preset_for_script(script_type: str, name: str) -> dict[str, Any] | None:
     for preset in GAME_PRESETS:
@@ -126,17 +101,14 @@ def _preset_for_script(script_type: str, name: str) -> dict[str, Any] | None:
             return preset
     return None
 
-
 def _default_patterns(kind: str) -> list[str]:
     if kind == "bettergi":
         return [r"better-genshin-impact.*\.log"]
     if kind == "m7a":
-        # M7A 日志通常是 YYYY-MM-DD.log；兼容 HSR 托管的 SRA 等其他 .log 命名。
         return [r"\d{4}-\d{2}-\d{2}\.log", r".*\.log"]
     if kind == "maa":
         return [r".*\.log"]
     return [r".*\.(?:log|txt)"]
-
 
 def _default_dirs(kind: str, root: Path) -> list[Path]:
     if kind == "bettergi":
@@ -146,7 +118,6 @@ def _default_dirs(kind: str, root: Path) -> list[Path]:
     if kind == "baah":
         return [root / "DATA" / "LOGS", root / "debug", root / "logs", root / "log"]
     if kind in {"m9a", "mss"}:
-        # M9A / MSS 的项目业务日志写在 <项目根>/debug/custom/*.log，需优先扫描该子目录。
         return [
             root / "debug" / "custom",
             root / "debug",
@@ -157,9 +128,7 @@ def _default_dirs(kind: str, root: Path) -> list[Path]:
         return [root / "debug", root / "logs", root / "log"]
     return [root / "log", root / "logs"]
 
-
 def _format_to_regex(fmt: str) -> str:
-    """把 strptime 风格的文件名格式（如 ``%Y%m%d``）转成文件名匹配正则。"""
     tokens = {
         "%Y": r"\d{4}",
         "%y": r"\d{2}",
@@ -194,27 +163,21 @@ def _format_to_regex(fmt: str) -> str:
         index += 1
     return "".join(out)
 
-
 _PREFIX_SENTINEL = "******"
 
-
 def _log_patterns(software: str, log_path: Path | None, log_format: str) -> list[str]:
-    """由 LogPath / LogPathFormat 推导日志文件名正则；推不出来时退回内置规则。"""
     patterns: list[str] = []
     suffix = log_path.suffix if log_path and log_path.suffix else ".log"
     fmt = (log_format or "").strip()
     if fmt:
         if fmt.endswith(_PREFIX_SENTINEL):
-            # 与宿主 AutoProxy 一致：****** 表示按 strptime 前缀匹配任意日志名。
             prefix_fmt = fmt[: -len(_PREFIX_SENTINEL)]
             patterns.append(_format_to_regex(prefix_fmt) + r".*" + re.escape(suffix))
         else:
             patterns.append(_format_to_regex(fmt) + re.escape(suffix))
-            # LogPathFormat 未带日期占位时也按裸格式名匹配
             if "%" not in fmt:
                 patterns.append(re.escape(fmt) + re.escape(suffix))
     if log_path and log_path.name:
-        # 同一目录下同前缀、同后缀的轮转日志（例如 better-genshin-impact20261219.log）
         stem = log_path.stem
         prefix = stem
         for index, char in enumerate(stem):
@@ -227,9 +190,7 @@ def _log_patterns(software: str, log_path: Path | None, log_format: str) -> list
     for pattern in _default_patterns(software):
         if pattern not in patterns:
             patterns.append(pattern)
-    # 去重保序
     return list(dict.fromkeys(pattern for pattern in patterns if pattern))
-
 
 def _attr_holder(entry: Any, *names: str) -> Any:
     for name in names:
@@ -237,7 +198,6 @@ def _attr_holder(entry: Any, *names: str) -> Any:
         if holder is not None:
             return holder
     return None
-
 
 def _attr_text(holder: Any, *names: str) -> str:
     if holder is None:
@@ -248,14 +208,11 @@ def _attr_text(holder: Any, *names: str) -> str:
             return str(value).strip()
     return ""
 
-
 def _entry_name(entry: Any) -> str:
     holder = _attr_holder(entry, "Info", "info")
     return _attr_text(holder, "Name", "name")
 
-
 def _configured_script_rows() -> list[dict[str, Any]]:
-    """读取 AUTO-MAS 已配置托管的日志配置；宿主外调用时返回空列表。"""
     try:
         from auto_mas_core import Config
 
@@ -289,14 +246,9 @@ def _configured_script_rows() -> list[dict[str, Any]]:
             continue
     return rows
 
-
-# ── 日志来源发现 ─────────────────────────────────────────────────────────────
-
 _COMMON_DIR_NAMES = ("程序", "Program Files", "Program Files (x86)", "Games", "apps", "Apps", "软件")
 
-
 def _scan_common_install_roots() -> list[tuple[str, Path]]:
-    """在常见安装根目录的一级子目录里找已知软件（仅列目录，不做递归搜索）。"""
     roots: list[Path] = []
     for env_name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
         base = os.environ.get(env_name)
@@ -345,9 +297,7 @@ def _scan_common_install_roots() -> list[tuple[str, Path]]:
             continue
     return found
 
-
 def _scan_process_roots() -> list[tuple[str, Path]]:
-    """从正在运行的软件进程可执行文件路径推断安装目录。"""
     try:
         import psutil  # type: ignore
 
@@ -375,9 +325,7 @@ def _scan_process_roots() -> list[tuple[str, Path]]:
             continue
     return found
 
-
 def _existing_files(directory: Path, patterns: list[re.Pattern[str]], cutoff: float) -> list[Path]:
-    """列出目录内匹配文件名模式且在时间窗口内的日志文件。"""
     result: list[Path] = []
     try:
         with os.scandir(directory) as entries:
@@ -397,24 +345,17 @@ def _existing_files(directory: Path, patterns: list[re.Pattern[str]], cutoff: fl
         return []
     return result
 
-
 def _window_cutoff(days: int) -> float:
-    """时间窗口起点：从今天 0 点往前推 N 天的 0 点（「最近 N 天」按自然日算）。"""
     midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     return (midnight - timedelta(days=days)).timestamp()
 
-
 def _window_start_date(days: int) -> str:
-    """与日志文件窗口一致的起始自然日（YYYY-MM-DD）。"""
     return datetime.fromtimestamp(_window_cutoff(days)).strftime("%Y-%m-%d")
-
 
 def _window_end_date() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
-
 def _entry_in_scope(entry: dict[str, Any]) -> bool:
-    """过滤不属于采集范围的记录（如兑换码及纯兑换码步骤）。"""
     title = str(entry.get("title") or "")
     raw_items = [item for item in (entry.get("items") or []) if isinstance(item, dict)]
     kept_items = [
@@ -428,9 +369,7 @@ def _entry_in_scope(entry: dict[str, Any]) -> bool:
         return False
     return True
 
-
 def entries_in_window(store: dict[str, Any], days: int) -> list[dict[str, Any]]:
-    """按「最近 N 天」过滤记录：旧记录保留在存储里，但不参与当前汇总。"""
     cutoff = _window_start_date(_clamp_days(days))
     entries = [
         entry
@@ -445,9 +384,7 @@ def entries_in_window(store: dict[str, Any], days: int) -> list[dict[str, Any]]:
     )
     return entries
 
-
 def _host_data_root() -> Path:
-    """宿主 data 目录；用于推导 MaaFW 内嵌托管视图 ``data/mfw/<script_id前12位>``。"""
     try:
         from auto_mas_core import Config
 
@@ -458,9 +395,7 @@ def _host_data_root() -> Path:
         pass
     return Path.cwd() / "data"
 
-
 def _embedded_mfw_view_dirs(script_id: str, data_root: Path) -> list[Path]:
-    """MaaFW / M9A / MSS 的运行视图目录（优先宿主真实命名，兼容测试/旧 ID 的前 12 位）。"""
     raw_id = str(script_id or "").strip()
     if not raw_id:
         return []
@@ -478,14 +413,12 @@ def _embedded_mfw_view_dirs(script_id: str, data_root: Path) -> list[Path]:
     existing = [root / name for name in names if (root / name).is_dir()]
     return existing or [root / names[0]]
 
-
 def _path_root_from_value(value: str) -> Path | None:
     text = str(value or "").strip()
     if not text:
         return None
     path = Path(text)
     return path.parent if path.suffix.lower() == ".exe" else path
-
 
 def _compile_patterns(patterns: Iterable[str]) -> list[re.Pattern[str]]:
     compiled: list[re.Pattern[str]] = []
@@ -496,7 +429,6 @@ def _compile_patterns(patterns: Iterable[str]) -> list[re.Pattern[str]]:
             continue
     return compiled
 
-
 def _collect_source_files(
     dirs: Iterable[str], patterns: Iterable[str], cutoff: float
 ) -> list[str]:
@@ -504,15 +436,12 @@ def _collect_source_files(
     files: list[Path] = []
     for directory in dirs:
         files.extend(_existing_files(Path(directory), compiled, cutoff))
-    # 去重（同文件可能命中多个目录）
     return list(dict.fromkeys(str(path) for path in files))
-
 
 def discover_sources(
     days: int = DEFAULT_DAYS,
     data_root: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """组装日志来源：已配置托管优先，再用常见安装目录 / 进程做兜底发现。"""
     days = _clamp_days(days)
     cutoff = _window_cutoff(days)
     host_data = Path(data_root) if data_root is not None else _host_data_root()
@@ -528,12 +457,10 @@ def discover_sources(
         if row["rootPath"]:
             roots.append(Path(row["rootPath"]))
         if type_key == "maaendconfig":
-            # MaaEnd 宿主把程序根路径存在 Info.Path，日志位于 <Path>/debug/maa.log。
             info_root = _path_root_from_value(row.get("infoPath") or "")
             if info_root is not None:
                 roots.append(info_root)
         elif type_key == "hsrconfig":
-            # HSR 托管由三月七 / SRA 路径派生日志目录：<root>/userdata/logs 与旧版 <root>/logs。
             for key in ("m7aPath", "sraPath"):
                 root_path = _path_root_from_value(row.get(key) or "")
                 if root_path is not None:
@@ -541,10 +468,8 @@ def discover_sources(
         elif type_key == "baahconfig":
             baah_path = str(row.get("baahPath") or "").strip()
             if baah_path:
-                # BAAHPath 是主程序路径，程序根目录是其 parent，日志在 <root>/DATA/LOGS。
                 roots.append(Path(baah_path).parent)
         elif type_key in {"maafwconfig", "m9aconfig", "mssconfig"}:
-            # Info.Path 只是导入来源；实际运行与落盘都在宿主内嵌视图 data/mfw/<script_id前12位>/。
             embedded_roots = _embedded_mfw_view_dirs(row.get("id") or "", host_data)
             roots.extend(embedded_roots)
         else:
@@ -555,8 +480,6 @@ def discover_sources(
             dirs.append(log_path.parent)
         for root in roots:
             if type_key == "m9aconfig" and root in embedded_roots:
-                # M9A 业务奖励在 <view>/debug/custom/*.log；宿主 debug/maafw.log 是 MaaFW 框架原生日志，
-                # 不再扫描顶层 debug 目录，避免同一批奖励行从两份日志重复计入。
                 dirs.extend(
                     [
                         root / "debug" / "custom",
@@ -567,8 +490,6 @@ def discover_sources(
             else:
                 dirs.extend(_default_dirs(kind, root))
                 if type_key == "maafwconfig":
-                    # MaaFWConfig 归类为 general，但原生日志固定落在 <项目根>/debug/maafw.log，
-                    # 项目自身日志可能写在 debug/custom/*.log。
                     dirs.extend([root / "debug" / "custom", root / "debug"])
             if log_path is not None:
                 try:
@@ -592,9 +513,6 @@ def discover_sources(
             }
         )
 
-    # 已配置来源先算出实际文件。只有真正发现日志文件的已配置来源才压制同类型自动发现：
-    # 即使视图目录存在（例如只有框架 debug/maafw.log、没有业务日志），也允许兜底扫描其他安装目录，
-    # 避免空配置 / 无日志窗口的来源把可自动发现的 M9A / MAA 日志一起屏蔽。
     configured_kinds: set[str] = set()
     configured_dirs: set[str] = set()
     for item in raw:
@@ -604,7 +522,6 @@ def discover_sources(
         if item["files"]:
             configured_kinds.add(item["software"])
 
-    # 兜底发现：只在该软件没有任何有效已配置来源时加入，避免重复读取同一批日志
     discovered: dict[str, dict[str, Any]] = {}
     for kind, root in [*_scan_common_install_roots(), *_scan_process_roots()]:
         if kind in configured_kinds:
@@ -643,9 +560,6 @@ def discover_sources(
         sources.append(item)
     return sources
 
-
-# ── 日志解析 ─────────────────────────────────────────────────────────────────
-
 _SUMMARY_NOTIFY_RE = re.compile(
     r"通知发送成功\s*[:：]\s*日期\s*[:：]?\s*(?P<date>\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[，,]\s*(?P<rest>.+)$"
 )
@@ -675,8 +589,6 @@ _MAAEND_ITEM_RE = re.compile(
 )
 _BAAH_RES_RE = re.compile(r"(进入|退出)游戏时OCR到的资源信息\s*[:：]?\s*(?P<body>\{.*\})")
 _BETTERGI_KEYWORDS = ("汇总", "通知发送成功", "获取", "领取", "交互或拾取")
-# BetterGI 的「交互或拾取："xxx"」同时会记录战斗/交互标记和圣遗物狗粮套装名，这些不是材料。
-# 真实日志行带 [HH:mm:ss.fff] [LEVEL] 前缀，OCR 文本也可能使用「」等中文引号，因此使用非锚定搜索并去掉外层引号。
 _BETTERGI_PICKUP_RE = re.compile(
     r"(?:^|\]\s*)交互或拾取\s*[:：]\s*(?P<name>.+?)\s*$"
 )
@@ -694,16 +606,12 @@ _BETTERGI_PICKUP_IGNORE = {
     "战狂",
     "流放者",
 }
-# BetterGI 0.68+ 自动秘境 / 自动首领（含培养计划）开启「奖励识别」后，每轮领奖记录一行：
-# 「自动秘境：本轮奖励识别结果 摩拉 x2000, 大英雄的经验 x3, 幽雾化形 x2」。
-# 这些都是角色 / 武器培养材料，单独归入「培养材料」记录。
 _BETTERGI_REWARD_RE = re.compile(
     r"本轮奖励识别结果\s*[:：]?\s*(?P<body>.+?)\s*$"
 )
 _BETTERGI_REWARD_ITEM_RE = re.compile(
     r"^(?P<name>.+?)\s*[xX×*]\s*(?P<qty>\d+)\s*$"
 )
-
 
 def _normalize_date(text: str) -> str:
     match = _DATE_RE.search(str(text or ""))
@@ -712,9 +620,7 @@ def _normalize_date(text: str) -> str:
     year, month, day = (int(part) for part in match.groups())
     return f"{year:04d}-{month:02d}-{day:02d}"
 
-
 def _date_from_filename(name: str) -> str:
-    # 常见文件名日期：20261219（BetterGI）或 2026-12-12（三月七小助手）
     for pattern in (r"(\d{4})(\d{2})(\d{2})", r"(\d{4})-(\d{1,2})-(\d{1,2})"):
         match = re.search(pattern, name)
         if not match:
@@ -724,9 +630,7 @@ def _date_from_filename(name: str) -> str:
             return f"{year:04d}-{month:02d}-{day:02d}"
     return ""
 
-
 def _date_from_line(line: str) -> str:
-    # 兼容裸日期、[2026-12-05 04:00:00] 与 [DEBUG] 2026-12-09 07:04:04 等日志前缀。
     match = re.match(r"^\s*(?:\[[A-Za-z]+\]\s*)?\[?(\d{4})-(\d{1,2})-(\d{1,2})[ T]", line)
     if match:
         year, month, day = (int(part) for part in match.groups())
@@ -734,9 +638,7 @@ def _date_from_line(line: str) -> str:
             return f"{year:04d}-{month:02d}-{day:02d}"
     return ""
 
-
 def _clean_pickup_name(value: str) -> str:
-    """去掉 BetterGI 拾取名称外层成对的引号 / 中文括号，并清理首尾空白。"""
     name = str(value or "").strip()
     pairs = {
         '"': '"',
@@ -752,7 +654,6 @@ def _clean_pickup_name(value: str) -> str:
         name = name[1:-1].strip()
     return name
 
-
 def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
     summary_records: list[dict[str, Any]] = []
     gain_records: list[dict[str, Any]] = []
@@ -763,8 +664,6 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
         if not line:
             continue
         if "本轮奖励识别结果" in line:
-            # 自动秘境 / 自动首领 / 培养计划的领奖识别结果，按文件汇总为「培养材料」。
-            # 跳过「本轮奖励识别结果为空」「…失败」等没有物品的提示行。
             reward_match = _BETTERGI_REWARD_RE.search(line)
             if reward_match:
                 body = _clean_pickup_name(reward_match.group("body"))
@@ -782,7 +681,6 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
                             rewards[name] = rewards.get(name, 0) + qty
             continue
         if "交互或拾取" in line:
-            # 怪物掉落 / 采集物 / 食材等：BetterGI 每拾取一次记录一行「交互或拾取："名称"」，无数量字段。
             pickup_match = _BETTERGI_PICKUP_RE.search(line)
             if pickup_match:
                 name = _clean_pickup_name(pickup_match.group("name"))
@@ -839,7 +737,6 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
                     }
                 )
 
-    # 已有收尾汇总通知时，单条「获取」行是同一批收益的拆分，跳过以避免重复计数
     has_summary_items = any(record["items"] for record in summary_records)
     records = summary_records + ([] if has_summary_items else gain_records)
 
@@ -869,7 +766,6 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
                     {"date": file_date, "title": "汇总通知", "items": [], "notes": [body]}
                 )
     if pickups:
-        # 每个文件按材料名汇总当天的拾取次数，数量即日志中的拾取次数。
         records.append(
             {
                 "date": file_date,
@@ -882,7 +778,6 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
             }
         )
     if rewards:
-        # 秘境 / 首领 / 培养计划奖励识别结果：按文件累计每种培养材料数量。
         records.append(
             {
                 "date": file_date,
@@ -895,7 +790,6 @@ def _parse_bettergi(text: str, file_date: str) -> list[dict[str, Any]]:
             }
         )
     return records + notes_by_title
-
 
 def _parse_m7a(text: str, file_date: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
@@ -937,9 +831,7 @@ def _parse_m7a(text: str, file_date: str) -> list[dict[str, Any]]:
         )
     return records
 
-
 def _parse_maa(text: str, file_date: str) -> list[dict[str, Any]]:
-    """解析 MAA 的「关卡 掉落统计」段，仅取括号里的本段增量 (+N)，避免累计数重复。"""
     records: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     in_block = False
@@ -980,7 +872,6 @@ def _parse_maa(text: str, file_date: str) -> list[dict[str, Any]]:
             continue
         inc = match.group("inc")
         if not inc:
-            # 没有 (+N) 的是历史累计未变化项，不计入本段收益。
             continue
         name = match.group("name").strip()
         qty = int(inc)
@@ -989,9 +880,7 @@ def _parse_maa(text: str, file_date: str) -> list[dict[str, Any]]:
     finish_block()
     return records
 
-
 def _parse_m9a(text: str, file_date: str) -> list[dict[str, Any]]:
-    """解析 M9A 的「掉落统计」与「材料掉落总结」；有总结时只用总结，避免重复计数。"""
     lines = text.splitlines()
     drop_records: list[dict[str, Any]] = []
     summary_records: list[dict[str, Any]] = []
@@ -1052,9 +941,7 @@ def _parse_m9a(text: str, file_date: str) -> list[dict[str, Any]]:
         index += 1
     return summary_records if summary_records else drop_records
 
-
 def _parse_maaend(text: str, file_date: str) -> list[dict[str, Any]]:
-    """解析 MaaEnd 的「获得以下物品」块，物品行格式为「名称 ×数量」。"""
     records: list[dict[str, Any]] = []
     lines = text.splitlines()
     items: list[dict[str, Any]] = []
@@ -1097,7 +984,6 @@ def _parse_maaend(text: str, file_date: str) -> list[dict[str, Any]]:
     finish_block()
     return records
 
-
 def _baah_resource_values(body: str) -> dict[str, int]:
     values: dict[str, int] = {}
     for key in ("credit", "diamond"):
@@ -1110,9 +996,7 @@ def _baah_resource_values(body: str) -> dict[str, int]:
             continue
     return values
 
-
 def _parse_baah(text: str, file_date: str) -> list[dict[str, Any]]:
-    """解析 BAAH 进出游戏时的资源 OCR 差值（信用点 / 青辉石）。"""
     records: list[dict[str, Any]] = []
     enter_values: dict[str, int] | None = None
     labels = (("credit", "信用点"), ("diamond", "青辉石"))
@@ -1144,7 +1028,6 @@ def _parse_baah(text: str, file_date: str) -> list[dict[str, Any]]:
             )
         enter_values = None
     return records
-
 
 def _parse_general(text: str, file_date: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
@@ -1184,9 +1067,7 @@ def _parse_general(text: str, file_date: str) -> list[dict[str, Any]]:
                 )
     return records
 
-
 def parse_log_file(software: str, path: Path, file_date: str) -> list[dict[str, Any]]:
-    """读取单个日志文件并返回原始记录（未去重）。"""
     try:
         size = path.stat().st_size
         if size <= 0 or size > MAX_FILE_BYTES:
@@ -1208,7 +1089,6 @@ def parse_log_file(software: str, path: Path, file_date: str) -> list[dict[str, 
         return _parse_baah(text, file_date)
     return _parse_general(text, file_date)
 
-
 def _file_date(path: Path) -> str:
     for candidate in (path.name, path.parent.name):
         date = _date_from_filename(candidate)
@@ -1219,16 +1099,13 @@ def _file_date(path: Path) -> str:
     except OSError:
         return datetime.now().strftime("%Y-%m-%d")
 
-
 def _normalize_file_id(path: Path | str) -> str:
-    """规范化日志文件完整路径，用作缓存键 / 去重键 / 记录归属标识。"""
     raw = Path(path)
     try:
         resolved = raw.resolve()
     except (OSError, RuntimeError):
         resolved = Path(os.path.abspath(os.fspath(raw)))
     return os.path.normcase(str(resolved))
-
 
 def _entry_key(software: str, script: str, file_id: str, record: dict[str, Any], index: int) -> str:
     payload = json.dumps(
@@ -1247,13 +1124,8 @@ def _entry_key(software: str, script: str, file_id: str, record: dict[str, Any],
     )
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
-
-# ── 存储与扫描 ───────────────────────────────────────────────────────────────
-
-
 def _store_path(data_dir: str | os.PathLike[str]) -> Path:
     return Path(data_dir) / STORE_FILE
-
 
 def _empty_store() -> dict[str, Any]:
     return {
@@ -1264,7 +1136,6 @@ def _empty_store() -> dict[str, Any]:
         "files": {},
         "sources": [],
     }
-
 
 def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
     path = _store_path(data_dir)
@@ -1286,7 +1157,6 @@ def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
         "sources": sources if isinstance(sources, list) else [],
     }
 
-
 def _save_store(data_dir: str | os.PathLike[str], store: dict[str, Any]) -> None:
     path = _store_path(data_dir)
     try:
@@ -1297,9 +1167,7 @@ def _save_store(data_dir: str | os.PathLike[str], store: dict[str, Any]) -> None
     except OSError:
         pass
 
-
 def clear_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
-    """清空已收集的汇总记录（保留文件缓存以免重复解析未变化日志）。"""
     with _STORE_LOCK:
         store = load_store(data_dir)
         store["entries"] = {}
@@ -1308,7 +1176,6 @@ def clear_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
         store["scannedAt"] = ""
         _save_store(data_dir, store)
     return store
-
 
 def _trim_entries(store: dict[str, Any]) -> None:
     entries: dict[str, Any] = store["entries"]
@@ -1325,7 +1192,6 @@ def _trim_entries(store: dict[str, Any]) -> None:
             if isinstance(keys, list) and key in keys:
                 keys.remove(key)
 
-
 def _source_summary(source: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": source.get("name") or "",
@@ -1336,13 +1202,11 @@ def _source_summary(source: dict[str, Any]) -> dict[str, Any]:
         "dirs": list(source.get("dirs") or [])[:4],
     }
 
-
 def scan_logs(
     data_dir: str | os.PathLike[str],
     days: int = DEFAULT_DAYS,
     sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """扫描各软件日志并累计到存储；返回最新汇总数据。"""
     days = _clamp_days(days)
     discovered = sources if sources is not None else discover_sources(days)
     now_iso = _now_iso()
@@ -1351,9 +1215,6 @@ def scan_logs(
         store = load_store(data_dir)
         entries: dict[str, Any] = store["entries"]
         if store.get("parserVersion") != PARSER_VERSION:
-            # 解析规则或记录标识升级：丢弃旧的增量缓存强制重新解析日志。
-            # v5 起记录键与 file 字段使用规范化完整路径，旧版仅含文件名的键与新键并存会重复计数，
-            # 因此升级时一并清空旧记录，由新规则重新生成。
             store["files"] = {}
             store["parserVersion"] = PARSER_VERSION
             entries.clear()
@@ -1416,7 +1277,6 @@ def scan_logs(
                         "file": file_id,
                         "collectedAt": now_iso,
                     }
-                # 同一文件重新解析后，移除已经不存在于该文件的旧记录（例如日志被截断）
                 old_keys = cached.get("keys") if isinstance(cached.get("keys"), list) else []
                 new_key_set = set(new_keys)
                 for old_key in old_keys:
@@ -1440,7 +1300,6 @@ def scan_logs(
         store["scannedAt"] = now_iso
         store["sources"] = source_rows
         _save_store(data_dir, store)
-    # 预取当前窗口内材料的图标（失败不阻塞，页面先用文字占位）
     try:
         from . import item_icons
 
@@ -1460,7 +1319,6 @@ def scan_logs(
     except Exception:
         pass
     return build_payload(store, days=days, data_dir=data_dir)
-
 
 def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     totals: dict[str, dict[str, Any]] = {}
@@ -1503,7 +1361,6 @@ def _aggregate_materials(entries: Iterable[dict[str, Any]]) -> list[dict[str, An
         material["software"] = sorted(material.get("software") or [])
     return materials
 
-
 def _material_icon(
     data_dir: str | os.PathLike[str] | None,
     resolver: Any,
@@ -1519,13 +1376,11 @@ def _material_icon(
     )
     return resolver.icon_data_uri(data_dir, material["name"], wiki=icon_hint)
 
-
 def _material_groups(
     entries: Iterable[dict[str, Any]],
     data_dir: str | os.PathLike[str] | None = None,
     resolver: Any = None,
 ) -> list[dict[str, Any]]:
-    """按游戏 / 软件分组聚合材料，避免不同游戏同名材料被混在一起。"""
     grouped_entries: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         software = str(entry.get("software") or "other").strip().lower() or "other"
@@ -1558,7 +1413,6 @@ def _material_groups(
             }
         )
     return groups
-
 
 def build_payload(
     store: dict[str, Any],
@@ -1606,9 +1460,7 @@ def build_payload(
         "entries": entries[:PUBLIC_ENTRY_LIMIT],
     }
 
-
 def _software_game_label(software: str, entries: Iterable[dict[str, Any]] = ()) -> str:
-    """软件来源对应的游戏名（用于通知汇总图标题）。"""
     labels = {
         "bettergi": "原神",
         "m7a": "崩坏：星穹铁道",
@@ -1629,11 +1481,9 @@ def _software_game_label(software: str, entries: Iterable[dict[str, Any]] = ()) 
             return script
     return key or "其他游戏"
 
-
 def group_entries_by_game(
     store: dict[str, Any], days: int
 ) -> dict[str, dict[str, Any]]:
-    """按游戏 / 软件分组聚合当前时间窗口内的材料（供通知汇总图使用）。"""
     groups: dict[str, dict[str, Any]] = {}
     for entry in entries_in_window(store, days):
         software = str(entry.get("software") or "other").lower()

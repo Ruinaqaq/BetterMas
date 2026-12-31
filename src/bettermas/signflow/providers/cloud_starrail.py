@@ -1,11 +1,3 @@
-"""云·星穹铁道签到 Provider：复用米游社凭据确认云端签到通知并统计新增免费时长。
-
-协议来自云·星穹铁道网页端公开客户端：
-- webLogin：``hkrpg-sdk`` 使用 app_id=8、channel_id=1、game_biz=hkrpg_cn；
-- combo token 签名密钥：``4650f3a396d34d576c3d65df26415394``；
-- 钱包 / 通知 / 确认通知接口位于 ``cg-hkrpg-api.mihoyo.com/hkrpg_cn/cg``。
-"""
-
 from __future__ import annotations
 
 from ._cloud_game import CloudGameProviderBase, parse_cookie
@@ -32,7 +24,6 @@ RISK_CODES = frozenset({"1034", "-3101", "-3503", "10035", "10041"})
 WEB_MDK_VERSION = "2.49.0"
 WEB_CLIENT_TYPE = "25"
 APP_VERSION = "4.7.0"
-
 
 class CloudStarrailProvider(CloudGameProviderBase):
     PLATFORM = PLATFORM

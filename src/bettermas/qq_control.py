@@ -1,21 +1,3 @@
-"""QQ 官方机器人控制。
-
-AUTO-MAS 的通知渠道 ``openclaw_qq`` 已经维护了官方 QQ 机器人网关（扫码绑定、
-令牌刷新、私聊 / 群聊事件接入）。本模块不再新建第二条网关连接，而是在宿主
-已绑定的机器人实例上挂一层指令分发：
-
-- 仅私聊（C2C）且发送者为 QQ 机器人绑定管理员（``OpenClawQQTargetOpenId``）；
-- 基础查询始终可用（状态 / 任务 / 队列 / 托管 / 插件 / 日志 / 查询帮助）；
-- 任务启停、插件管理、高危操作由三个权限开关控制，默认关闭；未开启时指令
-  会被拒绝且不会出现在 QQ 指令面板中；
-- 其它无关指令原样交回宿主；总开关默认关闭，启用后会接管本模块支持的同名
-  私聊指令（如 /重试、/启动队列、/帮助），关闭总开关即恢复宿主原生指令。
-
-挂接通过包装宿主 ``OpenClawQQSender._handle_command`` 实例方法完成：插件停用
-或重载时恢复原方法。宿主的 QQ 通知渠道不存在或接口变化时自动降级，并在
-设置页状态接口中报告原因，不影响插件其它功能。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -132,17 +114,14 @@ _CMD_DESC = {
     "help": "查看全部只读查询指令",
 }
 
-
 @dataclass(frozen=True)
 class QQQueryCommand:
-    """一条只读查询指令的展示信息；真正解析以 ``tokens`` 为准。"""
 
     key: str
     command: str
     aliases: str
     description: str
     tokens: tuple[str, ...]
-
 
 QQ_QUERY_COMMANDS: tuple[QQQueryCommand, ...] = (
     QQQueryCommand(
@@ -242,7 +221,6 @@ QQ_QUERY_COMMANDS: tuple[QQQueryCommand, ...] = (
     ),
 )
 
-# QQ 指令面板元素名称最多 14 字符、描述最多 30 字符（约 15 个汉字）。
 _PANEL_CMD_DESC = {
     "status": "查看运行状态与任务概览",
     "tasks": "查看运行中与最近任务",
@@ -269,10 +247,8 @@ QQ_CAPABILITY_LABELS = {
 }
 QQ_PANEL_ITEM_LIMIT = 20
 
-
 @dataclass(frozen=True)
 class QQActionCommand:
-    """一条受权限开关控制的快捷指令。"""
 
     key: str
     category: str
@@ -284,10 +260,8 @@ class QQActionCommand:
     panel_name: str
     panel_description: str
 
-
 @dataclass(frozen=True)
 class QQMediaPayload:
-    """QQ 富媒体回复内容，支持截屏图片、录制视频、文本图片与日志文件。"""
 
     kind: str
     data: bytes
@@ -296,7 +270,6 @@ class QQMediaPayload:
     height: int = 0
     duration: float = 0.0
     filename: str = ""
-
 
 QQ_ACTION_COMMANDS: tuple[QQActionCommand, ...] = (
     QQActionCommand(
@@ -480,7 +453,6 @@ QQ_ACTION_COMMANDS: tuple[QQActionCommand, ...] = (
 QQ_ACTION_SPECS: dict[str, QQActionCommand] = {
     command.key: command for command in QQ_ACTION_COMMANDS
 }
-# 常见英文双词写法，如 enable plugin BetterMas / stop task 日常。
 _ACTION_PHRASES: tuple[tuple[str, str], ...] = (
     ("enable plugin", "enable_plugin"),
     ("plugins enable", "enable_plugin"),
@@ -514,13 +486,7 @@ for _action in QQ_ACTION_COMMANDS:
     for _token in _action.tokens:
         _ACTION_TOKEN_MAP[_token.casefold()] = _action.key
 
-
 def parse_qq_query_command(content: str) -> str | None:
-    """解析 QQ 消息正文中的只读查询指令，非本功能指令返回 ``None``。
-
-    支持 ``/状态``、``状态``、``/status``、``查询 状态``、``query status``
-    等写法；``/插件 enable X`` 这类插件管理写法交回动作指令解析。
-    """
 
     text = str(content or "").strip()
     if not text:
@@ -542,9 +508,7 @@ def parse_qq_query_command(content: str) -> str | None:
         return _TOKEN_MAP.get(parts[1].casefold())
     return _TOKEN_MAP.get(first)
 
-
 def parse_qq_log_argument(content: str) -> str:
-    """提取 ``/日志`` 指令后的参数（日期或脚本名称），其他指令返回空字符串。"""
 
     text = str(content or "").strip()
     if not text:
@@ -570,9 +534,7 @@ def parse_qq_log_argument(content: str) -> str:
         argument = parts[1].strip() if len(parts) == 2 else ""
     return argument if _TOKEN_MAP.get(token) == "logs" else ""
 
-
 def should_render_query_image(key: str, text: str) -> bool:
-    """判断查询结果是否信息量较多，适合转为图片发送。"""
 
     if key not in QQ_IMAGE_QUERY_TITLES:
         return False
@@ -585,9 +547,7 @@ def should_render_query_image(key: str, text: str) -> bool:
         or len(lines) >= QQ_IMAGE_QUERY_MIN_LINES
     )
 
-
 def should_render_action_image(text: str) -> bool:
-    """操作指令返回的长文本（如 list 列表或较长帮助）同样转为图片。"""
 
     stripped = str(text or "").strip()
     if not stripped:
@@ -598,13 +558,7 @@ def should_render_action_image(text: str) -> bool:
         or len(lines) >= QQ_IMAGE_QUERY_MIN_LINES
     )
 
-
 def parse_qq_action_command(content: str) -> tuple[str, str, bool] | None:
-    """解析受权限开关控制的操作指令，返回 ``(key, argument, passthrough)``。
-
-    为兼容历史调用保留第三个返回值，但重试 / 启动队列现在统一由 BetterMas
-    校验参数与候选列表，不再直接透传给宿主原生处理器。
-    """
 
     text = str(content or "").strip()
     if not text:
@@ -636,9 +590,7 @@ def parse_qq_action_command(content: str) -> tuple[str, str, bool] | None:
             argument = argument[2:].strip()
     return key, argument, False
 
-
 def parse_qq_choice_reply(content: str) -> int | None:
-    """解析用户对候选列表的序号回复（支持 ``1``、``#1``、``1.``、``序号1``）。"""
 
     match = _CHOICE_REPLY_RE.match(str(content or ""))
     if not match:
@@ -648,11 +600,9 @@ def parse_qq_choice_reply(content: str) -> int | None:
     except (TypeError, ValueError):
         return None
 
-
 def _rank_choice_candidates(
     candidates: list[dict[str, str]], query: str
 ) -> list[dict[str, str]]:
-    """把与输入最接近的候选排在前面，其余候选保留在后面。"""
 
     raw = str(query or "").strip().casefold()
     if not raw or not candidates:
@@ -690,11 +640,9 @@ def _rank_choice_candidates(
     matched.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in matched] + rest
 
-
 def build_qq_panel_items(
     capabilities: dict[str, bool] | None = None,
 ) -> list[dict[str, str]]:
-    """按当前已开启的权限生成 QQ 指令面板元素，基础查询始终包含。"""
 
     caps = capabilities or {}
     items = [dict(item) for item in QQ_PANEL_ITEMS]
@@ -716,9 +664,7 @@ def build_qq_panel_items(
             _append(action)
     return items[:QQ_PANEL_ITEM_LIMIT]
 
-
 def qq_help_text() -> str:
-    """生成 QQ 私聊中的指令帮助。"""
 
     lines = ["AUTO-MAS QQ 机器人（BetterMas）", "", "基础查询（始终可用）："]
     for command in QQ_QUERY_COMMANDS:
@@ -744,9 +690,7 @@ def qq_help_text() -> str:
     )
     return "\n".join(lines)
 
-
 def split_qq_text(text: str, limit: int = TEXT_CHUNK_LIMIT) -> list[str]:
-    """按行切分长回复，保证每段不超过 QQ 文本块限制。"""
 
     text = str(text or "").strip()
     if not text:
@@ -770,7 +714,6 @@ def split_qq_text(text: str, limit: int = TEXT_CHUNK_LIMIT) -> list[str]:
         chunks.append(current)
     return chunks or [text]
 
-
 def _mask_id(value: Any, head: int = 4, tail: int = 4) -> str:
     text = str(value or "").strip()
     if not text:
@@ -779,17 +722,14 @@ def _mask_id(value: Any, head: int = 4, tail: int = 4) -> str:
         return "*" * len(text)
     return f"{text[:head]}…{text[-tail:]}"
 
-
 def _panel_not_found_error(exc: BaseException) -> bool:
     text = str(exc)
     return "40030006" in text or "指令面板不存在" in text
-
 
 def _panel_token_error(exc: BaseException) -> bool:
     text = str(exc)
     lowered = text.lower()
     return "401" in text or "token" in lowered or "令牌" in text
-
 
 def _panel_retry_delay(exc: BaseException) -> float:
     text = str(exc)
@@ -803,24 +743,19 @@ def _panel_retry_delay(exc: BaseException) -> float:
         return PANEL_RATE_LIMIT_RETRY_SECONDS
     return PANEL_RETRY_SECONDS
 
-
 def _panel_chunks(values: list[str], size: int = PANEL_TARGET_CHUNK_LIMIT) -> list[list[str]]:
     return [values[index : index + size] for index in range(0, len(values), size)]
-
 
 def _enum_text(value: Any) -> str:
     raw = getattr(value, "value", value)
     return str(raw or "")
-
 
 def _attr(obj: Any, name: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
         return obj.get(name, default)
     return getattr(obj, name, default)
 
-
 def _collection_items(collection: Any) -> list[Any]:
-    """把 ConfigCollection / 字典 / 列表统一转换为值列表。"""
 
     if collection is None:
         return []
@@ -828,7 +763,7 @@ def _collection_items(collection: Any) -> list[Any]:
     if callable(items):
         try:
             return [value for _key, value in items()]
-        except Exception:  # noqa: BLE001 - 非集合对象退回迭代
+        except Exception:  # noqa: BLE001
             pass
     values = getattr(collection, "values", None)
     if callable(values):
@@ -840,7 +775,6 @@ def _collection_items(collection: Any) -> list[Any]:
         return list(collection)
     except Exception:  # noqa: BLE001
         return []
-
 
 def _fmt_dt(value: Any) -> str:
     if value is None:
@@ -855,29 +789,20 @@ def _fmt_dt(value: Any) -> str:
     text = str(value or "").strip()
     return text[:16] if text else ""
 
-
 def _task_info(task: Any) -> Any:
     info = _attr(task, "info")
     return info
 
-
 def _task_name(task: Any) -> str:
     info = _task_info(task)
     return str(_attr(info, "name", "") or "").strip()
-
 
 def _script_entry_name(entry: Any, fallback: str = "") -> str:
     info = getattr(entry, "Info", None) or getattr(entry, "info", None)
     name = str(getattr(info, "Name", "") or getattr(info, "name", "") or "").strip()
     return name or fallback
 
-
 class AutoMasQQDataProvider:
-    """从 AUTO-MAS 宿主读取只读数据并生成私聊回复文本。
-
-    所有宿主访问都放在方法内部按需导入，便于在测试中单独验证指令解析、
-    权限与回复逻辑，而不需要启动完整宿主。
-    """
 
     async def reply_for(self, key: str, argument: str = "") -> str | QQMediaPayload:
         if key == "help":
@@ -903,8 +828,6 @@ class AutoMasQQDataProvider:
         from auto_mas_core.host.core import TaskManager
 
         return TaskManager
-
-    # ── 状态 ────────────────────────────────────────────────────────────────
 
     async def _query_status(self) -> str:
         Config = self._config()
@@ -939,7 +862,7 @@ class AutoMasQQDataProvider:
         try:
             task_info = manager.task_info
             values = list(dict(task_info).values()) if task_info is not None else []
-        except Exception:  # noqa: BLE001 - 宿主旧版或正在停止
+        except Exception:  # noqa: BLE001
             logger.debug("bettermas: 读取运行任务列表失败", exc_info=True)
             values = []
         for task in values[:8]:
@@ -958,8 +881,6 @@ class AutoMasQQDataProvider:
             )
             lines.append(f"- {name}（{mode}｜{trigger}｜{status}）")
         return lines
-
-    # ── 任务 ────────────────────────────────────────────────────────────────
 
     async def _query_tasks(self) -> str:
         manager = self._task_manager()
@@ -1029,8 +950,6 @@ class AutoMasQQDataProvider:
             lines.append("最近结束：无记录")
         return "\n".join(lines)
 
-    # ── 队列 ────────────────────────────────────────────────────────────────
-
     async def _query_queues(self) -> str:
         Config = self._config()
         queues = _collection_items(getattr(Config, "QueueConfig", None))
@@ -1056,8 +975,6 @@ class AutoMasQQDataProvider:
             tags.append(f"{item_count} 项")
             lines.append(f"{index}. {name}｜" + "｜".join(tags))
         return "\n".join(lines)
-
-    # ── 托管 ────────────────────────────────────────────────────────────────
 
     async def _query_scripts(self) -> str:
         Config = self._config()
@@ -1099,8 +1016,6 @@ class AutoMasQQDataProvider:
             lines.append(f"{index}. {name}" + (f"｜{'｜'.join(tags)}" if tags else ""))
         return "\n".join(lines)
 
-    # ── 插件 ────────────────────────────────────────────────────────────────
-
     async def _query_plugins(self) -> str:
         Config = self._config()
         records = _collection_items(getattr(Config, "plugin_registry", None))
@@ -1131,7 +1046,6 @@ class AutoMasQQDataProvider:
         return "\n".join([header, *rows])
 
     async def plugin_cards(self) -> list[dict[str, Any]]:
-        """返回插件卡片数据（含头像、官方/本地标签与启用状态）。"""
 
         Config = self._config()
         records = _collection_items(getattr(Config, "plugin_registry", None))
@@ -1143,7 +1057,7 @@ class AutoMasQQDataProvider:
             from app.core.i18n import PluginResources
 
             icon_getter = getattr(PluginResources, "get_plugin_icon", None)
-        except Exception:  # noqa: BLE001 - 独立测试环境可能没有宿主包
+        except Exception:  # noqa: BLE001
             icon_getter = None
 
         async def _icon_for(record: Any, plugin_name: str) -> str:
@@ -1197,8 +1111,6 @@ class AutoMasQQDataProvider:
                 }
             )
         return cards
-
-    # ── 日志 ────────────────────────────────────────────────────────────────
 
     @staticmethod
     def _parse_log_query(argument: str) -> tuple[str, date | None, str | None]:
@@ -1502,9 +1414,7 @@ class AutoMasQQDataProvider:
             self._build_log_payload, data, target_path.name
         )
 
-
 class AutoMasQQActionExecutor:
-    """执行任务启停 / 插件管理 / 高危操作指令，复用宿主现有业务入口。"""
 
     def __init__(
         self,
@@ -1623,7 +1533,7 @@ class AutoMasQQActionExecutor:
                 )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - QQ 回复中返回友好错误
+        except Exception as exc:  # noqa: BLE001
             logger.exception("bettermas: QQ 操作指令 %s 执行失败", key)
             detail = " ".join(str(exc).split())
             if len(detail) > 160:
@@ -1633,7 +1543,6 @@ class AutoMasQQActionExecutor:
 
     @staticmethod
     def parse_record_seconds(argument: str) -> float:
-        """解析录屏秒数参数，缺省 5 秒，允许 1-30 秒。"""
 
         text = str(argument or "").strip()
         if not text:
@@ -1693,12 +1602,10 @@ class AutoMasQQActionExecutor:
         )
 
     async def capture_screenshot(self) -> QQMediaPayload:
-        """截取当前全部屏幕并编码为 JPEG。"""
 
         return await asyncio.to_thread(self._capture_screenshot_sync)
 
     async def record_screen(self, seconds: float) -> QQMediaPayload:
-        """调用 BetterMas 内置录屏后端录制一段 720p 屏幕视频。"""
 
         from .recorder import RecorderError, ensure_executable, record_once
 
@@ -1730,7 +1637,7 @@ class AutoMasQQActionExecutor:
                 from .recorder import _video_probe
 
                 _frames, _fps, width, height = _video_probe(output)
-            except Exception:  # noqa: BLE001 - 仅影响摘要里的分辨率信息
+            except Exception:  # noqa: BLE001
                 pass
         if not data:
             raise RuntimeError("录屏文件为空")
@@ -1765,7 +1672,7 @@ class AutoMasQQActionExecutor:
     def _script_choices(self) -> list[dict[str, str]] | None:
         try:
             config = self._config()
-        except Exception:  # noqa: BLE001 - 宿主模块不可用时退回原生处理器
+        except Exception:  # noqa: BLE001
             return None
         collection = getattr(config, "ScriptConfig", None)
         if collection is None:
@@ -1793,7 +1700,7 @@ class AutoMasQQActionExecutor:
     def _queue_choices(self) -> list[dict[str, str]] | None:
         try:
             config = self._config()
-        except Exception:  # noqa: BLE001 - 宿主模块不可用时退回原生处理器
+        except Exception:  # noqa: BLE001
             return None
         collection = getattr(config, "QueueConfig", None)
         if collection is None:
@@ -2156,9 +2063,7 @@ class AutoMasQQActionExecutor:
             await result
         return f"已提交{verb}插件：{name}"
 
-
 class QQControl:
-    """在 AUTO-MAS 已绑定的 QQ 官方机器人上挂载查询与受控操作指令。"""
 
     def __init__(
         self,
@@ -2204,10 +2109,7 @@ class QQControl:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._reply_seqs: dict[str, int] = {}
 
-    # ── 后台任务 / 宿主兼容 / 消息序号 ───────────────────────────────────────
-
     def _schedule_background(self, coro: Any) -> asyncio.Task[Any]:
-        """把耗时的查询 / 动作执行移出宿主 QQ 网关读取循环。"""
 
         task = asyncio.create_task(coro, name="bettermas-qq-command")
 
@@ -2217,7 +2119,7 @@ class QQControl:
                 done.result()
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001 - 后台任务异常只记录，不影响宿主网关
+            except Exception:  # noqa: BLE001
                 logger.exception("bettermas: QQ 机器人在后台处理指令失败")
 
         self._background_tasks.add(task)
@@ -2225,7 +2127,6 @@ class QQControl:
         return task
 
     async def _wait_background(self) -> None:
-        """等待当前所有后台指令完成（停用 / 测试等待使用）。"""
 
         while self._background_tasks:
             tasks = list(self._background_tasks)
@@ -2240,11 +2141,9 @@ class QQControl:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _host_channel_enabled(self, sender: Any) -> bool:
-        """与宿主 ``_handle_command`` 一致：QQ 通知渠道关闭或解绑时不再处理 / 发送。"""
 
         enabled_fn = getattr(sender, "_enabled", None)
         if not callable(enabled_fn):
-            # 测试替身没有宿主配置入口，保持放行。
             return True
         try:
             return bool(enabled_fn())
@@ -2253,7 +2152,6 @@ class QQControl:
 
     @asynccontextmanager
     async def _send_guard(self, sender: Any):
-        """尽量复用宿主发送锁，避免与通知推送、解绑 / 重绑并发冲突。"""
 
         lock = getattr(sender, "_send_lock", None)
         if lock is None:
@@ -2263,7 +2161,6 @@ class QQControl:
             yield
 
     def _next_reply_seq(self, sender: Any, message_id: str) -> int:
-        """同一被动回复 ``msg_id`` 的 ``msg_seq`` 递增且不重复（文字 / 媒体共用）。"""
 
         if not message_id:
             return self._next_message_seq(sender)
@@ -2295,8 +2192,6 @@ class QQControl:
             return executor
         return AutoMasQQActionExecutor(pending_store=self._pending_choices)
 
-    # ── 生命周期 ────────────────────────────────────────────────────────────
-
     def start(self) -> None:
         if self._task is not None and not self._task.done():
             return
@@ -2318,19 +2213,18 @@ class QQControl:
             if sender is not None and self._saved_panel_id():
                 try:
                     await asyncio.wait_for(self._delete_saved_panel(sender), timeout=6.0)
-                except Exception:  # noqa: BLE001 - 停用时清理失败不阻塞宿主
+                except Exception:  # noqa: BLE001
                     logger.warning("bettermas: 停用时移除 QQ 指令面板失败", exc_info=True)
         self._detach()
 
     async def tick(self, *, force_panel: bool = False) -> None:
-        """按当前开关与宿主状态挂接 / 解除挂接，并同步 QQ 指令面板。"""
 
         if not self._is_enabled():
             await self._handle_disabled()
             return
         try:
             sender = self._resolve_sender()
-        except Exception as exc:  # noqa: BLE001 - 宿主旧版或通知渠道未注册
+        except Exception as exc:  # noqa: BLE001
             self._last_error = str(exc) or type(exc).__name__
             return
         try:
@@ -2368,7 +2262,6 @@ class QQControl:
         return caps
 
     async def _maybe_refresh_admin_profile(self, sender: Any) -> None:
-        """读取绑定管理员的 QQ 昵称，用于状态区展示；失败时回退脱敏 OpenID。"""
 
         try:
             app_id, client_secret, openid = sender._credentials()
@@ -2400,8 +2293,6 @@ class QQControl:
             return
         self._admin_name = str(payload.get("username") or "").strip()
         self._admin_profile_next_at = now + 600.0
-
-    # ── 首次绑定自动发送查询帮助 ─────────────────────────────────────────────
 
     @staticmethod
     def _binding_key(app_id: str, openid: str) -> str:
@@ -2473,7 +2364,6 @@ class QQControl:
         user_openid: str,
         text: str,
     ) -> None:
-        """向绑定管理员主动发送纯文字消息（不带被动回复 msg_id）。"""
 
         chunks = split_qq_text(text)
         if not chunks:
@@ -2500,7 +2390,6 @@ class QQControl:
                 )
 
     async def _maybe_send_first_help(self, sender: Any) -> None:
-        """首次启用并绑定 QQBot 后，向绑定管理员自动发送一份查询帮助图片。"""
 
         try:
             app_id, client_secret, openid = sender._credentials()
@@ -2589,8 +2478,6 @@ class QQControl:
                 logger.info("bettermas: 已向绑定管理员自动发送首次 QQ 查询帮助")
         finally:
             self._help_sending = False
-
-    # ── QQ 指令面板（官方 /v2/panels） ──────────────────────────────────────
 
     def _load_panel_state(self) -> dict[str, Any]:
         if self._panel_state_loaded:
@@ -2863,7 +2750,6 @@ class QQControl:
             scope = str(detail.get("scope") or "")
             target_type = str(detail.get("target_type") or "")
             if scope != "c2c" or target_type != "specific":
-                # 同备注但不是面向指定管理员的旧面板：删除后按当前管理员重建。
                 await self._panel_api(
                     sender,
                     app_id,
@@ -2987,8 +2873,6 @@ class QQControl:
                     self._panel_next_attempt_at = 0.0
         self._detach()
 
-    # ── 状态快照（供设置页展示，不返回 Secret / 完整 OpenID） ─────────────────
-
     def snapshot(self) -> dict[str, Any]:
         enabled = self._is_enabled()
         data: dict[str, Any] = {
@@ -3067,8 +2951,6 @@ class QQControl:
             data["panelState"] = "disabled"
         return data
 
-    # ── 宿主挂接 ─────────────────────────────────────────────────────────────
-
     @staticmethod
     def _resolve_sender() -> Any:
         from auto_mas_core.services import Notify
@@ -3090,7 +2972,7 @@ class QQControl:
             handled = False
             try:
                 handled = await controller._handle_incoming(data, group=group)
-            except Exception:  # noqa: BLE001 - 插件异常不影响宿主原指令
+            except Exception:  # noqa: BLE001
                 logger.exception("bettermas: QQ 只读查询处理异常")
             if not handled:
                 await original(data, group=group)
@@ -3129,8 +3011,6 @@ class QQControl:
             logger.info("bettermas: 已解除 QQ 机器人控制挂接")
         self._sender = None
 
-    # ── 消息处理 ─────────────────────────────────────────────────────────────
-
     def _is_enabled(self) -> bool:
         try:
             return bool(self._enabled())
@@ -3138,7 +3018,6 @@ class QQControl:
             return False
 
     async def _handle_incoming(self, data: dict[str, Any], *, group: bool = False) -> bool:
-        """处理私聊消息；返回 True 表示已由本功能处理，不再交回宿主。"""
 
         if not self._is_enabled() or group or not isinstance(data, dict):
             return False
@@ -3184,7 +3063,6 @@ class QQControl:
         if not self._host_channel_enabled(sender):
             return False
         if not self._is_fresh(data):
-            # 已识别为本功能指令但事件过期：消费掉，不回复也不再交给宿主。
             return True
         try:
             app_id, client_secret, bound_openid = sender._credentials()
@@ -3216,7 +3094,6 @@ class QQControl:
                 choice_index,
             )
             return True
-        # 管理员发送新的查询或操作指令时，取消上一轮尚未回复的候选选择。
         self._pending_choices.pop(user_openid, None)
         if query_key is not None:
             provider = self._provider or AutoMasQQDataProvider()
@@ -3479,7 +3356,6 @@ class QQControl:
         message_id: str,
         choice_index: int,
     ) -> None:
-        """处理管理员回复的候选序号，并继续执行对应的操作指令。"""
 
         pending = self._pending_choices.get(user_openid)
         if not isinstance(pending, dict):
@@ -3624,7 +3500,6 @@ class QQControl:
         argument: str,
         executor: Any,
     ) -> None:
-        """处理截屏 / 录屏：调用执行器采集媒体并通过 QQ 富媒体发送。"""
 
         label = "截屏" if action_key == "screenshot" else "录屏"
         if not self._host_channel_enabled(sender):
@@ -3716,11 +3591,6 @@ class QQControl:
         message_id: str,
         payload: QQMediaPayload,
     ) -> None:
-        """上传富媒体并发送 QQ C2C 多媒体消息（图片=1，视频=2，文件=4）。
-
-        带 ``message_id`` 时写入 ``msg_id`` 作为被动回复（不占用每月主动消息额度），
-        并与文字分段共用同一份 ``msg_seq`` 递增序列；首次帮助图片主动消息不写 ``msg_id``。
-        """
 
         if not self._host_channel_enabled(sender):
             return
@@ -3787,7 +3657,6 @@ class QQControl:
     def _is_fresh(data: dict[str, Any]) -> bool:
         raw = data.get("timestamp")
         if not raw:
-            # QQ 事件一定带 timestamp；缺失仅发生在本地测试，直接放行。
             return True
         try:
             stamp = datetime.fromisoformat(str(raw))
@@ -3800,7 +3669,6 @@ class QQControl:
 
     @staticmethod
     def _claim_message(sender: Any, message_id: str) -> bool:
-        """借助宿主去重表记录已处理消息，避免重连后重复回复。"""
 
         command_ids = getattr(sender, "_command_ids", None)
         if command_ids is None:

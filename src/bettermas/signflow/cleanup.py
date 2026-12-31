@@ -1,5 +1,3 @@
-"""运行时签到结束后的隐藏收尾判定（纯函数，便于单元测试）。"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -16,17 +14,9 @@ from .state import (
     parse_iso,
 )
 
-
 def assess_cleanup(
     snapshot: dict[str, Any], *, now: Any = None
 ) -> tuple[bool, list[str], list[str]]:
-    """判断签到是否正常运行，并拆分「可补签」与「需通知说明」目标。
-
-    返回 ``(是否异常, 可补签目标 id, 需随通知告知的目标 id)``：
-    - done 且未到时刻的 pending 视为正常；
-    - pending 与可重试 failed 视为仍可签到，交给 ``trigger_cleanup`` 补签；
-    - waiting(login/captcha)、blocked、登录/验证类 failed 不重试，只随通知说明。
-    """
 
     retryable: list[str] = []
     problems: list[str] = []

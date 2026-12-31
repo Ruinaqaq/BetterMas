@@ -1,9 +1,3 @@
-"""向专项插件提供森空岛绑定与明日方舟干员练度，凭据读写留在 BetterMas。
-
-MAA 专项通过 ``signflow.skland.roles`` / ``signflow.skland.progression`` 调用；
-只返回角色标识、昵称与养成所需练度字段，不暴露 Token 明文。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,17 +35,14 @@ _SUCCESS_TTL = 300.0
 _FAILURE_TTL = 60.0
 Snapshot = tuple[dict[str, object], int]
 
-
 class _CredentialConflict(ValueError):
-    """查询期间账号被替换、删除或用户修改了凭据。"""
-
+    pass
 
 @dataclass
 class _Entry:
     expires: float
     snapshot: Snapshot | None
     retain: bool
-
 
 @dataclass
 class _AccountCache:
@@ -60,9 +51,7 @@ class _AccountCache:
     roles_expire: float = 0.0
     progress: dict[str, _Entry] = field(default_factory=dict)
 
-
 def _roles(bindings: list[dict[str, Any]]) -> dict[str, str]:
-    """只保留明日方舟角色；无 appCode 的分组里排除带 roleId/roles 的条目。"""
 
     result: dict[str, str] = {}
     for entry in bindings:
@@ -83,7 +72,6 @@ def _roles(bindings: list[dict[str, Any]]) -> dict[str, str]:
             result[uid] = str(name).strip() or uid
     return result
 
-
 def _rows(value: object) -> list[dict[str, Any]]:
     return (
         [item for item in value if isinstance(item, dict)]
@@ -91,9 +79,7 @@ def _rows(value: object) -> list[dict[str, Any]]:
         else []
     )
 
-
 def _progression(payload: dict[str, Any]) -> dict[str, object]:
-    """只保留养成需要的字段，排除玩家资料、仓库和其他无关数据。"""
 
     chars: list[dict[str, object]] = []
     for char in _rows(payload.get("chars")):
@@ -117,9 +103,7 @@ def _progression(payload: dict[str, Any]) -> dict[str, object]:
         raise ValueError("森空岛没有返回干员练度")
     return {"chars": chars}
 
-
 class ArknightsService:
-    """与签到共用账号库和森空岛会话锁的只读查询服务（带短时缓存）。"""
 
     def __init__(
         self,
@@ -141,8 +125,6 @@ class ArknightsService:
         self._wall_clock = wall_clock
         self._cache: dict[str, _AccountCache] = {}
 
-    # ── 账号 / 缓存 ─────────────────────────────────────────────────────────
-
     def _credential(self, uid: str) -> str:
         account: AccountRecord | None = self._service.accounts.get(uid)
         return str(account.token("SklandToken") or "") if account is not None else ""
@@ -153,8 +135,6 @@ class ArknightsService:
         if cache is None or cache.fingerprint != fingerprint:
             cache = self._cache[uid] = _AccountCache(fingerprint)
         return cache
-
-    # ── 森空岛请求 ──────────────────────────────────────────────────────────
 
     async def _authorize(
         self, client: httpx.AsyncClient, oauth_token: str, device: str
@@ -177,7 +157,6 @@ class ArknightsService:
         credential: dict[str, str],
     ) -> dict[str, str]:
         del device
-        # 刷新 signToken 只需要 cred，不需要签名或 dId
         response, data = await _refresh_sign_token(
             client, credential["cred"], self._timeout, sleep=self._sleep
         )
@@ -193,15 +172,13 @@ class ArknightsService:
         *,
         relogin: bool,
     ) -> tuple[dict[str, str], bool]:
-        """恢复凭据，返回 (新凭据, 是否已重新换取 cred)。"""
 
         if not relogin and credential["cred"] and credential["token"]:
             try:
                 return await self._refresh(client, device, credential), False
             except _RateLimitError:
-                # 续期限流是临时平台故障，不是凭据失效；继续上抛为可重试失败。
                 raise
-            except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
+            except Exception:  # noqa: BLE001
                 pass
         if credential["oauthToken"]:
             return (
@@ -291,7 +268,6 @@ class ArknightsService:
         cache: _AccountCache,
         game_uid: str = "",
     ) -> Snapshot | None:
-        """调用方已持有森空岛会话锁；轮换 Token 后按旧值比较并回写。"""
 
         async with async_client(
             transport=self._transport,
@@ -342,11 +318,9 @@ class ArknightsService:
                     ua.index = 0
                     try:
                         roles, snapshot = await fetch_once(credential)
-                    except _AuthExpired as retry_exc:
+                    except _AuthExpired:
                         if reissued or not credential["oauthToken"]:
                             raise
-                        # signToken 续期后仍被拒（例如续期成功后变成 10002），说明 cred
-                        # 本身也失效了：用 OAuth Token 重签一次再重试。
                         credential = await self._authorize(
                             client, credential["oauthToken"], device
                         )
@@ -354,7 +328,6 @@ class ArknightsService:
                         ua.index = 0
                         roles, snapshot = await fetch_once(credential)
             except _AuthExpired as exc:
-                # 凭据恢复后仍报鉴权失效：疑似 UA/风控被拦，切换备用 UA 档案兜底重试
                 if len(SIGNED_PROFILES) <= 1:
                     raise
                 for index in range(1, len(SIGNED_PROFILES)):
@@ -392,10 +365,7 @@ class ArknightsService:
                 return None
             return snapshot, int(self._wall_clock())
 
-    # ── 对外接口 ────────────────────────────────────────────────────────────
-
     async def roles(self) -> list[dict[str, str]]:
-        """列出全部已配置森空岛凭据账号的明日方舟角色；单账号失败跳过。"""
 
         result: list[dict[str, str]] = []
         for account in self._service.accounts.all():
@@ -415,7 +385,7 @@ class ArknightsService:
                         await self._fetch(uid, current, cache)
                     except asyncio.CancelledError:
                         raise
-                    except Exception:  # noqa: BLE001 - 单账号失败不影响其他账号
+                    except Exception:  # noqa: BLE001
                         if self._credential(uid) != current:
                             self._cache.pop(uid, None)
                         continue
@@ -437,7 +407,6 @@ class ArknightsService:
         force: bool = False,
         fallback_to_cached: bool = False,
     ) -> Snapshot | None:
-        """返回指定角色练度与采集时间；缓存 5 分钟，失败 1 分钟内不重复请求。"""
 
         if not game_uid or not game_uid.isascii() or not game_uid.isdecimal():
             return None
@@ -460,7 +429,7 @@ class ArknightsService:
                 )
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - 用于判断可回退缓存与新凭据
+            except Exception:  # noqa: BLE001
                 current = self._credential(account_uid)
                 if (
                     not current

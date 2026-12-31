@@ -1,5 +1,3 @@
-"""扫码登录会话管理：聚合各平台 Provider 的二维码创建 / 轮询 / 换取凭据。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +17,6 @@ logger = logging.getLogger("bettermas.signflow.qr")
 QR_PLATFORMS = {"miyoushe": "米游社", "skland": "森空岛"}
 QR_TIMEOUT_SECONDS = 180.0
 
-
 @dataclass(slots=True)
 class QrSession:
     login_id: str
@@ -35,13 +32,7 @@ class QrSession:
     locked: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-
 class QrLoginManager:
-    """内存态扫码登录会话（进程内生命周期，重启后前端重新生成即可）。
-
-    扫码确认后 Token 不会返回给浏览器：已指定 ``uid`` 且账号存在时直接写入
-    账号；否则暂存为一次性 ``credentialId``，等保存新账号时再解析。
-    """
 
     def __init__(
         self,
@@ -123,7 +114,7 @@ class QrLoginManager:
             provider = self._provider(session.platform)
             try:
                 data = await provider.query_qr_login(session.ticket, session.device)
-            except Exception as exc:  # noqa: BLE001 - 单次轮询失败不终止会话
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("bettermas.signflow.qr: 轮询扫码状态失败：%s", exc)
                 return {
                     "loginId": session.login_id,
@@ -157,7 +148,7 @@ class QrLoginManager:
                         )
                         if inspect.isawaitable(account_public):
                             account_public = await account_public
-                    except Exception:  # noqa: BLE001 - 直接写入失败时退回暂存引用
+                    except Exception:  # noqa: BLE001
                         logger.exception(
                             "bettermas.signflow.qr: 账号 %s 直接写入扫码凭据失败",
                             session.uid,
@@ -193,6 +184,5 @@ class QrLoginManager:
 
     def cancel(self, login_id: str) -> bool:
         return self._sessions.pop(str(login_id or "").strip(), None) is not None
-
 
 __all__ = ["QrLoginManager", "QR_PLATFORMS", "clear_providers", "register_provider"]

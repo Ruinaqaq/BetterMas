@@ -1,22 +1,3 @@
-"""分辨率方案：按「脚本 → 它控制的游戏进程」固定分辨率 + Unity 运行前分辨率快照 / 还原。
-
-规则作用对象始终是 **游戏进程**（脚本自己的窗口不碰），两类落地方式：
-
-1. **启动参数（游戏由 AUTO-MAS 启动时）**
-   - 解析插件配置 ``Resolution.GameResolutions``：每行
-     ``脚本 [-> 游戏进程] = 宽x高 [全屏|无边框|窗口]``；
-   - 给 Unity 独立播放器追加 ``-screen-width W -screen-height H -screen-fullscreen 0|1``
-     （无边框再加 ``-popupwindow``），并剔除用户原参数里重复的分辨率参数。
-
-2. **运行期窗口校正（游戏由脚本自己拉起时，见 :mod:`bettermas.runtime`）**
-   - 按规则里的游戏进程名找到该进程的主窗口，把客户区调整到目标尺寸。
-
-配套的 **运行前分辨率快照 / 还原（Unity PlayerPrefs）**：
-   - 从 ``<exe 同名>_Data\\app.info`` 前两行反查 ``HKCU\\Software\\<公司>\\<产品>``；
-   - 快照 ``Screenmanager *`` 这组值（含是否存在、类型、原值）；
-   - 恢复时按快照整表写回、原本不存在的删掉——因为 Unity 退出时会把当前分辨率写回注册表。
-"""
-
 from __future__ import annotations
 
 import base64
@@ -28,13 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-try:  # pragma: no cover - 只在 Windows 上可用
+try:  # pragma: no cover
     import winreg as _winreg
 except ImportError:  # pragma: no cover
     _winreg = None  # type: ignore[assignment]
-
-
-# ── 规则解析 ────────────────────────────────────────────────────────────────
 
 MODE_WINDOWED = "windowed"
 MODE_FULLSCREEN = "fullscreen"
@@ -51,20 +29,12 @@ _BORDERLESS_TOKENS = {"无边框", "无边框窗口", "borderless", "borderlessw
 _WINDOWED_TOKENS = {"窗口", "窗口化", "windowed", "window"}
 
 _SIZE_RE = re.compile(r"^(\d{2,5})\s*[xX×*]\s*(\d{2,5})$")
-# 「脚本 -> 游戏进程」分隔符：-> / => / →
 _SELECTOR_RE = re.compile(r"\s*(?:->|=>|→)\s*")
 _MIN_SIDE = 320
 _MAX_SIDE = 16384
 
-
 @dataclass(frozen=True)
 class ResolutionRule:
-    """一条「某脚本控制的游戏进程以什么分辨率运行」的规则。
-
-    - ``key``：脚本标识（托管名 / 脚本 exe 名；``*`` 表示任意脚本）；
-    - ``process_key``：游戏进程标识（游戏 exe 名 / 进程名 / 完整路径），留空表示
-      用该托管里配置好的游戏（``Game.ProcessName`` / ``Game.Path``）。
-    """
 
     key: str
     width: int
@@ -80,9 +50,6 @@ class ResolutionRule:
     def label(self) -> str:
         return f"{self.width}×{self.height} {self.mode_label}"
 
-    def script_label(self) -> str:
-        return self.key or "*"
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "key": self.key,
@@ -94,9 +61,7 @@ class ResolutionRule:
             "label": self.label(),
         }
 
-
 def parse_resolution_rules(text: str) -> tuple[list[ResolutionRule], list[str]]:
-    """解析多行规则文本；返回 ``(规则列表, 无法解析的行说明)``，不抛异常。"""
 
     rules: list[ResolutionRule] = []
     errors: list[str] = []
@@ -105,7 +70,6 @@ def parse_resolution_rules(text: str) -> tuple[list[ResolutionRule], list[str]]:
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
-        # 支持 = 与全角 ＝
         parts = re.split(r"[=＝]", line, maxsplit=1)
         if len(parts) != 2:
             errors.append(f"第 {lineno} 行缺少「=」：{line}")
@@ -128,7 +92,6 @@ def parse_resolution_rules(text: str) -> tuple[list[ResolutionRule], list[str]]:
             errors.append(f"第 {lineno} 行缺少脚本名：{line}")
             continue
         key = key or "*"
-        # 允许「1920 × 1080」这种乘号两侧带空格的写法
         value = re.sub(r"(\d)\s*[xX×*]\s*(\d)", r"\1x\2", value, count=1)
         tokens = value.split()
         if not tokens:
@@ -179,9 +142,7 @@ def parse_resolution_rules(text: str) -> tuple[list[ResolutionRule], list[str]]:
         )
     return rules, errors
 
-
 def _key_variants(text: str) -> set[str]:
-    """把一个名称拆成可比较的候选：原文、文件名、去 .exe。"""
     t = str(text or "").strip().strip('"').strip("'")
     if not t:
         return set()
@@ -193,11 +154,6 @@ def _key_variants(text: str) -> set[str]:
         out.add(name[:-4].casefold())
     return out
 
-
-# 常见模拟器厂商/管理器 → 游戏窗口进程候选。插件托管通常只提供模拟器名称、
-# 管理器路径或 emulator_type，不认识具体窗口进程；这里是按公开默认进程名做的
-# 保守映射，匹配规则里写了对应进程的规则，同时在条件允许时用于窗口校正。
-# (任意线索子串, 仅标识符边界匹配的短 token, 窗口进程候选)
 _EMULATOR_PROCESS_PATTERNS: tuple[
     tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...
 ] = (
@@ -220,23 +176,17 @@ _EMULATOR_PROCESS_PATTERNS: tuple[
     (("memuconsole", "memuplayer", "逍遥"), ("memu",), ("MEmu.exe",)),
 )
 
-
 def _looks_like_path_or_exe(text: str) -> bool:
-    """路径/文件名线索只允许用完整管理器名匹配，避免短 token 误命中目录名。"""
 
     low = text.strip().lower()
     return "\\" in low or "/" in low or ":" in low or ".exe" in low
 
-
 def _short_identifier_matches(token: str, text: str) -> bool:
-    """短 token 只匹配标识符/显示名中的完整词，例如 NoxControl / MEmuControl。"""
 
     pattern = rf"(?<![A-Za-z0-9])(?i:{re.escape(token)})(?![a-z0-9])"
     return re.search(pattern, text) is not None
 
-
 def emulator_process_candidates(*hints: Any) -> list[str]:
-    """从模拟器适配器/配置信息推断可能的窗口进程名（按常见程度排序）。"""
 
     texts: list[str] = []
     for hint in hints:
@@ -273,7 +223,6 @@ def emulator_process_candidates(*hints: Any) -> list[str]:
                 found.append(name)
     return found
 
-
 def match_script_rule(
     rules: Iterable[ResolutionRule],
     *,
@@ -282,19 +231,6 @@ def match_script_rule(
     game_process: str = "",
     game_processes: Iterable[str] = (),
 ) -> ResolutionRule | None:
-    """为「某个脚本 + 它控制的游戏进程」匹配一条规则。
-
-    匹配顺序（逐轮筛选，先写先匹配；通配规则不能遮蔽专属规则）：
-
-    1. 写了游戏进程的专属脚本规则：脚本命中且进程命中；
-    2. 没写游戏进程的专属脚本规则：脚本命中；
-    3. 兼容旧写法：规则左侧直接写的就是游戏名 / 进程名；
-    4. 通配脚本 + 指定游戏进程规则（``* -> 进程``）；
-    5. 通配默认规则（``*`` / ``* -> *``）。
-
-    ``game_processes`` 用于插件托管的模拟器：配置里只能拿到模拟器厂商信息、
-    无法确定唯一窗口进程时，把候选进程名一并参与匹配。
-    """
 
     script_variants = _key_variants(script_name) | _key_variants(script_exe)
     game_variants = _key_variants(game_process)
@@ -305,7 +241,6 @@ def match_script_rule(
     def _is_wildcard(rule: ResolutionRule) -> bool:
         return rule.key == "*"
 
-    # 1. 专属脚本 + 指定进程（优先级最高）
     for rule in ordered:
         if _is_wildcard(rule) or not rule.process_key:
             continue
@@ -314,34 +249,29 @@ def match_script_rule(
         if _key_variants(rule.process_key) & game_variants:
             return rule
 
-    # 2. 专属脚本 + 未指定进程（使用托管里配好的游戏）
     for rule in ordered:
         if _is_wildcard(rule) or rule.process_key:
             continue
         if _key_variants(rule.key) & script_variants:
             return rule
 
-    # 3. 兼容旧写法：规则左侧直接写游戏名 / 进程名
     for rule in ordered:
         if rule.key in ("*",) or not (_key_variants(rule.key) & game_variants):
             continue
         if not rule.process_key or (_key_variants(rule.process_key) & game_variants):
             return rule
 
-    # 4. 通配脚本 + 指定进程
     for rule in ordered:
         if not _is_wildcard(rule) or not rule.process_key:
             continue
         if _key_variants(rule.process_key) & game_variants:
             return rule
 
-    # 5. 通配默认
     for rule in ordered:
         if _is_wildcard(rule) and not rule.process_key:
             return rule
 
     return None
-
 
 def match_rule(
     rules: Iterable[ResolutionRule],
@@ -350,7 +280,6 @@ def match_rule(
     exe_path: str = "",
     process_name: str = "",
 ) -> ResolutionRule | None:
-    """旧签名包装：把 exe 路径 / 进程名当作游戏进程交给 :func:`match_script_rule`。"""
 
     game = process_name or exe_path
     return match_script_rule(
@@ -360,9 +289,7 @@ def match_rule(
         game_process=game,
     )
 
-
 def rule_target_process(rule: ResolutionRule, *, game_process: str = "", game_path: str = "") -> str:
-    """规则的落地目标：优先规则里写的游戏进程，其次托管里配的游戏。"""
 
     if rule.process_key:
         return rule.process_key
@@ -372,18 +299,12 @@ def rule_target_process(rule: ResolutionRule, *, game_process: str = "", game_pa
         return str(game_path).replace("\\", "/").rsplit("/", 1)[-1]
     return ""
 
-
-# ── 启动参数合并 ────────────────────────────────────────────────────────────
-
 _RES_VALUE_FLAGS = ("-screen-width", "-screen-height", "-screen-fullscreen", "-window-mode")
 _RES_SWITCH_FLAGS = ("-popupwindow",)
 
-# 受管分辨率启动参数（测试与展示用）
 RESOLUTION_FLAGS = (*_RES_VALUE_FLAGS, *_RES_SWITCH_FLAGS)
 
-
 def unity_launch_args(rule: ResolutionRule, existing_args: Iterable[str]) -> list[str]:
-    """把分辨率参数合并进已有启动参数：剔除旧的分辨率参数，再追加规则对应的一组。"""
 
     tokens = [str(item) for item in existing_args if str(item).strip() != ""]
     kept: list[str] = []
@@ -417,12 +338,8 @@ def unity_launch_args(rule: ResolutionRule, existing_args: Iterable[str]) -> lis
         extra.append("-popupwindow")
     return kept + extra
 
-
-# ── Unity 运行前分辨率快照 / 还原 ──────────────────────────────────────────
-
 UNITY_APP_INFO_NAME = "app.info"
 
-# Unity 播放器分辨率相关键（后缀是键名哈希，跨游戏、跨 Unity 版本一致）
 _WIDTH_VALUE = "Screenmanager Resolution Width_h182942802"
 _HEIGHT_VALUE = "Screenmanager Resolution Height_h2627697771"
 _USE_NATIVE_VALUE = "Screenmanager Resolution Use Native_h1405027254"
@@ -441,9 +358,7 @@ UNITY_MANAGED_VALUES: tuple[str, ...] = (
     _LEGACY_IS_FULLSCREEN_VALUE,
 )
 
-
 def resolve_unity_registry_path(exe_path: str | os.PathLike[str]) -> str | None:
-    """从 exe 反查 Unity PlayerPrefs 的 HKCU 相对路径；不是 Unity 游戏返回 None。"""
 
     exe = Path(exe_path)
     info_path = exe.parent / f"{exe.stem}_Data" / UNITY_APP_INFO_NAME
@@ -459,13 +374,10 @@ def resolve_unity_registry_path(exe_path: str | os.PathLike[str]) -> str | None:
         return None
     return rf"Software\{company}\{product}"
 
-
 def journal_key(exe_path: str | os.PathLike[str]) -> str:
-    """把 exe 路径规范成 journal 字典里的稳定键。"""
 
     text = os.path.normcase(os.path.normpath(str(exe_path)))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-
 
 def _encode_value(value: Any, value_type: int | None) -> dict[str, Any]:
     if isinstance(value, bytes):
@@ -477,15 +389,12 @@ def _encode_value(value: Any, value_type: int | None) -> dict[str, Any]:
         }
     return {"exists": True, "type": value_type, "value": value}
 
-
 def _decode_value(item: dict[str, Any]) -> Any:
     if item.get("b64"):
         return base64.b64decode(str(item.get("value") or ""))
     return item.get("value")
 
-
 def _read_key_values(registry: Any, path: str) -> dict[str, dict[str, Any]] | None:
-    """读取受管值的当前状态；键不存在返回 None。"""
 
     out: dict[str, dict[str, Any]] = {}
     try:
@@ -507,7 +416,6 @@ def _read_key_values(registry: Any, path: str) -> dict[str, dict[str, Any]] | No
         return None
     return out
 
-
 def _resolution_of(values: dict[str, dict[str, Any]] | None) -> str | None:
     if not isinstance(values, dict):
         return None
@@ -523,14 +431,12 @@ def _resolution_of(values: dict[str, dict[str, Any]] | None) -> str | None:
         return None
     return f"{w}×{h}"
 
-
 def capture_unity_snapshot(
     exe_path: str | os.PathLike[str],
     *,
     registry_module: Any | None = None,
     now: str | None = None,
 ) -> dict[str, Any] | None:
-    """快照 Unity 游戏当前保存的分辨率相关注册表值；非 Unity / 读不到返回 None。"""
 
     registry = registry_module if registry_module is not None else _winreg
     if registry is None:
@@ -550,19 +456,16 @@ def capture_unity_snapshot(
         "capturedAt": now or _iso_now(),
     }
 
-
 def describe_snapshot(snapshot: dict[str, Any] | None) -> str:
     if not isinstance(snapshot, dict):
         return "—"
     return str(snapshot.get("resolution") or "未记录分辨率")
-
 
 def restore_unity_snapshot(
     snapshot: dict[str, Any],
     *,
     registry_module: Any | None = None,
 ) -> dict[str, Any]:
-    """按快照恢复 Unity 分辨率注册表值；返回 ``{ok, changed, message}``。"""
 
     registry = registry_module if registry_module is not None else _winreg
     if registry is None:
@@ -636,15 +539,12 @@ def restore_unity_snapshot(
     except OSError as exc:
         return {"ok": False, "changed": False, "message": f"打开注册表失败：{exc}"}
 
-
 def _iso_now() -> str:
     from datetime import datetime
 
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
-
 def snapshot_digest(snapshot: dict[str, Any] | None) -> str:
-    """调试 / 展示用：快照内容的短摘要。"""
 
     if not isinstance(snapshot, dict):
         return ""
@@ -653,7 +553,6 @@ def snapshot_digest(snapshot: dict[str, Any] | None) -> str:
     except (TypeError, ValueError):
         return ""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:10]
-
 
 __all__ = [
     "MODE_BORDERLESS",

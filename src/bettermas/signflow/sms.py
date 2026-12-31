@@ -1,5 +1,3 @@
-"""短信验证码登录会话管理：米游社 / 森空岛 / 库街区 / 塔吉多。"""
-
 from __future__ import annotations
 
 import logging
@@ -34,7 +32,6 @@ SMS_SEND_INTERVAL_SECONDS = 60.0
 SMS_MAX_ATTEMPTS = 5
 PHONE_PATTERN = r"^1[3-9]\d{9}$"
 
-
 @dataclass(slots=True)
 class SmsSession:
     login_id: str
@@ -49,13 +46,7 @@ class SmsSession:
     attempts: int = 0
     meta: dict[str, Any] = field(default_factory=dict, repr=False)
 
-
 class SmsLoginManager:
-    """内存态短信登录会话（进程内生命周期，不落盘手机号与验证码）。
-
-    登录成功后 Token 不返回浏览器：已指定 ``uid`` 且账号存在时直接写入账号；
-    否则暂存为一次性 ``credentialId``，等保存新账号时再解析。
-    """
 
     def __init__(
         self,
@@ -175,7 +166,6 @@ class SmsLoginManager:
                     session.meta[key] = value
         elif result:
             message = str(result)
-        # 发送期间会话可能被关闭，确认仍存在后再写状态。
         if login_id in self._sessions:
             session.sent = True
             session.last_sent_at = time.time()
@@ -231,7 +221,7 @@ class SmsLoginManager:
                 )
                 if inspect.isawaitable(account_public):
                     account_public = await account_public
-            except Exception:  # noqa: BLE001 - 直接写入失败时退回暂存引用
+            except Exception:  # noqa: BLE001
                 logger.exception(
                     "bettermas.signflow.sms: 账号 %s 直接写入登录凭据失败",
                     session.uid,
@@ -253,6 +243,5 @@ class SmsLoginManager:
 
     def cancel(self, login_id: str) -> bool:
         return self._sessions.pop(str(login_id or "").strip(), None) is not None
-
 
 __all__ = ["SmsLoginManager", "SMS_PLATFORMS", "TOKEN_FIELDS"]

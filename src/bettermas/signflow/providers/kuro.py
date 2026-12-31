@@ -1,9 +1,6 @@
-"""库街区签到 Provider：战双帕弥什 / 鸣潮游戏签到 + 库洛币社区打卡。"""
-
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -74,19 +71,16 @@ GAME_FALLBACK_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 "
     "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
 )
-# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
 UA_FALLBACKS: dict[str, str] = {
     BBS_UA: BBS_FALLBACK_UA,
     GAME_USER_AGENT: GAME_FALLBACK_USER_AGENT,
 }
-
 
 def _fallback_user_agent(headers: dict[str, str]) -> str:
     for key, value in headers.items():
         if key.lower() == "user-agent":
             return UA_FALLBACKS.get(str(value).strip(), "")
     return ""
-
 
 BBS_HEADERS = {
     "Accept": "*/*",
@@ -118,13 +112,11 @@ LOGIN_HEADERS = {**BBS_HEADERS, "version": "2.2.0", "versioncode": "2200"}
 RISK_MARKERS = ("风控", "安全验证", "短信验证", "需要验证", "频繁", "captcha", "security", "risk")
 COIN_TASK_LABELS = {"read": "浏览", "like": "点赞", "share": "分享"}
 
-
 def _device_ids(token: str) -> tuple[str, str]:
     return (
         str(uuid.uuid3(uuid.NAMESPACE_URL, f"bettermas:kuro:devcode:{token}")),
         str(uuid.uuid3(uuid.NAMESPACE_URL, f"bettermas:kuro:distinct:{token}")),
     )
-
 
 def parse_kuro_credential(raw: str) -> tuple[str, str, str]:
     value = str(raw or "").strip()
@@ -150,18 +142,14 @@ def parse_kuro_credential(raw: str) -> tuple[str, str, str]:
         raise ValueError("库街区 Token 或设备标识格式无效")
     return parts
 
-
 class _KuroAuthError(Exception):
     pass
-
 
 class _KuroRiskError(Exception):
     pass
 
-
 class _KuroRateLimitError(Exception):
-    """HTTP 429 限流重试耗尽：可重试的平台失败，不等同于风控或验证码。"""
-
+    pass
 
 class KuroProvider:
     name = PLATFORM
@@ -229,7 +217,6 @@ class KuroProvider:
                 headers = self._headers(BBS_HEADERS, token, dev_code, distinct_id)
                 profile = await self._user_info(client, headers)
                 user_id = profile["userId"]
-                nick = profile.get("nickName") or user_id
                 roles = await self._roles(
                     client, BBS_HEADERS, token, dev_code, distinct_id, user_id, enabled
                 )
@@ -245,8 +232,6 @@ class KuroProvider:
                             )
                         )
                 for index, role in enumerate(signable):
-                    game_id = role["gameId"]
-                    game_name = GAMES[game_id]
                     result = await self._sign_role(
                         client, token, dev_code, distinct_id, user_id, role
                     )
@@ -294,8 +279,6 @@ class KuroProvider:
         if distinct_id:
             headers["distinct_id"] = distinct_id
         return headers
-
-    # ── 短信验证码登录（库街区无扫码登录接口） ──
 
     async def send_login_sms(
         self,
@@ -412,11 +395,6 @@ class KuroProvider:
         *,
         allow_ua_fallback: bool = True,
     ) -> httpx.Response:
-        """登录类请求：保持固定头，疑似被 UA 拦截时切备用 UA 再试一次。
-
-        短信发送等非幂等接口必须传入 ``allow_ua_fallback=False``：5xx/空响应可能
-        表示上游已经处理了请求，自动重试会造成重复发短信/重复登录。
-        """
 
         attempts = [headers]
         fallback_ua = _fallback_user_agent(headers) if allow_ua_fallback else ""
@@ -464,8 +442,6 @@ class KuroProvider:
                 if wait > RATE_LIMIT_MAX_WAIT:
                     raise _KuroRateLimitError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
                 await self._sleep(wait)
-            # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
-            # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
             if response.status_code == 401 or (
                 response.status_code == 403 and not (response.text or "").strip()
             ):
@@ -601,7 +577,6 @@ class KuroProvider:
                 stage=f"{game_name}签到",
             )
         except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError) as exc:
-            # 认证 / 风控直接向上抛出，由引擎标记登录失效或等待周期结束
             raise type(exc)(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             return GameResult(key=key, name=game_name, status=RESULT_FAILED, reason=str(exc))
@@ -700,8 +675,6 @@ class KuroProvider:
         return GameResult(
             key=key, name="库街区社区打卡", status=RESULT_SUCCESS, reward=reward, optional=True
         )
-
-    # ── 库洛币每日任务：浏览 3 篇 / 点赞 5 次 / 分享 1 次（社区打卡另计） ─────
 
     async def _coin_tasks(
         self,
@@ -1011,13 +984,11 @@ class KuroProvider:
         amount = _as_int(data.get("goldNum"))
         return f"库洛币 {amount}" if amount is not None else ""
 
-
 def _as_int(value: Any) -> int | None:
     try:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return None
-
 
 def _extract_records(value: Any) -> list[dict[str, Any]]:
     if value is None:

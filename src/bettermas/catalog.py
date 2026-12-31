@@ -1,16 +1,9 @@
-"""脚本 / 游戏进程目录：给设置页的自动填充与按游戏推荐分辨率用。
-
-这里维护的是 AUTO-MAS 常见脚本适配器的默认对应关系。脚本名允许用户自定义，
-所以优先用配置类型（``MAAConfig`` 等）匹配；类型拿不到时再退回脚本名/别名。
-"""
-
 from __future__ import annotations
 
 import os
 from pathlib import Path
 from typing import Any, Iterable
 
-# 每项：脚本类型、显示名、游戏名、常见进程、推荐分辨率（16:9）。
 GAME_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "scriptType": "BetterGIConfig",
@@ -138,13 +131,10 @@ GAME_PRESETS: tuple[dict[str, Any], ...] = (
     },
 )
 
-
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
-
 def _entry_name(entry: Any) -> str:
-    """兼容通用托管的大写 ``Info.Name`` 与插件托管的小写 ``info.name``。"""
     for holder_name in ("Info", "info"):
         holder = getattr(entry, holder_name, None)
         if holder is None:
@@ -155,22 +145,18 @@ def _entry_name(entry: Any) -> str:
                 return value
     return ""
 
-
 def _bound_emulator_process(entry: Any) -> str:
-    """插件托管绑定了模拟器时，从绑定配置推断模拟器窗口进程（如 MuMuPlayer.exe）。"""
     try:
         from . import resolution as res_mod
-        from .runtime import _host_emulator_hints, _pick_emulator_process
+        from .host_env import host_emulator_hints, pick_emulator_process
 
-        hints = _host_emulator_hints(entry)
+        hints = host_emulator_hints(entry)
         candidates = res_mod.emulator_process_candidates(*hints)
-        return _pick_emulator_process(candidates)
+        return pick_emulator_process(candidates)
     except Exception:
         return ""
 
-
 def _entry_process(entry: Any, preset: dict[str, Any] | None) -> str:
-    """取托管里配置的游戏进程；通用托管读 ``Game.ProcessName``/``Game.Path``。"""
     for holder_name in ("Game", "game"):
         holder = getattr(entry, holder_name, None)
         if holder is None:
@@ -194,9 +180,7 @@ def _entry_process(entry: Any, preset: dict[str, Any] | None) -> str:
             return str(processes[0])
     return ""
 
-
 def _running_game_processes() -> list[str]:
-    """只回传命中预设的进程名，避免把整机进程列表带到前端。"""
     known = {
         str(name).lower()
         for preset in GAME_PRESETS
@@ -216,7 +200,6 @@ def _running_game_processes() -> list[str]:
     return sorted(
         name for name in found if name and name.lower() in known
     )
-
 
 def _configured_scripts() -> list[dict[str, str]]:
     try:
@@ -247,9 +230,7 @@ def _configured_scripts() -> list[dict[str, str]]:
         )
     return scripts
 
-
 def build_catalog() -> dict[str, Any]:
-    """设置页一次拉取：预设、已配置托管、当前运行中的常见游戏进程。"""
     return {
         "presets": [
             {

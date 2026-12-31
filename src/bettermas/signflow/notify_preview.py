@@ -1,5 +1,3 @@
-"""签到测试通知用的虚假快照与结果图片渲染。"""
-
 from __future__ import annotations
 
 import io
@@ -29,7 +27,6 @@ _STATUS_COLORS = {
     "risk": ("#b45309", "#fef3c7"),
 }
 
-
 def _load_font(size: int, *, bold: bool = False):
     from PIL import ImageFont  # type: ignore
 
@@ -53,7 +50,6 @@ def _load_font(size: int, *, bold: bool = False):
         except Exception:
             continue
     return ImageFont.load_default()
-
 
 def _draw_text(
     draw,
@@ -85,7 +81,6 @@ def _draw_text(
         draw_y = y
     draw.text((draw_x - box[0], draw_y - box[1]), text, font=font, fill=fill)
 
-
 def _truncate(draw, text: str, font, max_width: float) -> str:
     if draw.textlength(text, font=font) <= max_width:
         return text
@@ -94,7 +89,6 @@ def _truncate(draw, text: str, font, max_width: float) -> str:
     while result and draw.textlength(result + ellipsis, font=font) > max_width:
         result = result[:-1]
     return (result + ellipsis) if result else ellipsis
-
 
 def _draw_pill(
     draw,
@@ -122,9 +116,7 @@ def _draw_pill(
     )
     return width
 
-
 def build_signflow_test_snapshot() -> dict[str, Any]:
-    """构造一份只有展示用途的虚假签到快照，绝不触发真实签到。"""
 
     return {
         "today": "2026-12-23",
@@ -212,7 +204,6 @@ def build_signflow_test_snapshot() -> dict[str, Any]:
         ],
     }
 
-
 def render_signflow_test_image(
     rows: list[Mapping[str, Any]],
     *,
@@ -220,7 +211,6 @@ def render_signflow_test_image(
     success: int | None = None,
     failed: int | None = None,
 ) -> bytes:
-    """把签到行渲染成 PNG 图片，用于测试通知里的虚假签到情况展示。"""
 
     from PIL import Image, ImageDraw  # type: ignore
 
@@ -251,7 +241,6 @@ def render_signflow_test_image(
     detail_font = _load_font(17)
     footer_font = _load_font(15)
 
-    # 顶部标题栏
     draw.rectangle((0, 0, _WIDTH, _HEADER_H), fill=_HEADER_BG)
     _draw_text(draw, 32, 28, "BetterMas 签到结果（测试）", title_font, "#ffffff")
     subtitle_parts = []
@@ -268,7 +257,6 @@ def render_signflow_test_image(
         _HEADER_MUTED,
     )
 
-    # 结果卡片
     draw.rounded_rectangle(
         (_MARGIN, _CARD_TOP, _WIDTH - _MARGIN, card_bottom),
         radius=18,

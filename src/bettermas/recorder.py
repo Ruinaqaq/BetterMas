@@ -1,5 +1,3 @@
-"""内置轻录屏后端的构建、分段缓冲与片段合并。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,13 +21,10 @@ _PACKAGE_DIR = Path(__file__).resolve().parent
 _VENDOR_DIR = _PACKAGE_DIR / "vendor" / "light_recorder"
 _SOURCE_FILES = ("Capture.cs", "Media.cs", "Sound.cs", "Merge.cs", "Headless.cs")
 
-
 class RecorderError(RuntimeError):
-    """内置录屏后端无法启动或保存视频。"""
-
+    pass
 
 def _require_cv2() -> Any:
-    """延迟加载 OpenCV：仅在读取 / 合并视频时需要，不阻塞插件导入。"""
     try:
         import cv2
     except ImportError as exc:
@@ -37,7 +32,6 @@ def _require_cv2() -> Any:
             "缺少 OpenCV 依赖（opencv-python），无法读取或合并录屏"
         ) from exc
     return cv2
-
 
 _RESOLUTION_HEIGHTS = {
     "original": 0,
@@ -47,11 +41,8 @@ _RESOLUTION_HEIGHTS = {
     "480p": 480,
 }
 
-
 def resolution_max_height(resolution: str) -> int:
-    """返回分辨率预设对应的最大画面高度，0 表示原始分辨率。"""
     return max(0, int(_RESOLUTION_HEIGHTS.get(resolution, 0)))
-
 
 CAPTURE_MODE_FULLSCREEN = "fullscreen"
 CAPTURE_MODE_WINDOW = "window"
@@ -59,31 +50,24 @@ CAPTURE_MODES = frozenset({CAPTURE_MODE_FULLSCREEN, CAPTURE_MODE_WINDOW})
 
 BUFFER_SECONDS_OPTIONS = (60, 180, 300, 600)
 BUFFER_SECONDS_MIN = BUFFER_SECONDS_OPTIONS[0]
-BUFFER_SECONDS_MAX = BUFFER_SECONDS_OPTIONS[-1]
 
 FPS_OPTIONS = (30, 60, 90, 120)
 
-
 def normalize_fps(value: Any) -> int:
-    """规范化录制帧率：仅保留 30/60/90/120 档位，旧档位或其他值回退 30。"""
     try:
-        fps = int(round(float(value)))
-    except (TypeError, ValueError):
+        number = float(value)
+        if not math.isfinite(number):
+            return FPS_OPTIONS[0]
+        fps = int(round(number))
+    except (TypeError, ValueError, OverflowError):
         return FPS_OPTIONS[0]
     return fps if fps in FPS_OPTIONS else FPS_OPTIONS[0]
 
-
 def normalize_capture_mode(value: Any) -> str:
-    """规范化录制范围配置值，未知值回退为全屏。"""
     mode = str(value or "").strip().lower()
     return mode if mode in CAPTURE_MODES else CAPTURE_MODE_FULLSCREEN
 
-
 def normalize_buffer_seconds(value: Any) -> int:
-    """规范化缓冲时长：仅保留 1/3/5/10 分钟档位（60/180/300/600 秒）。
-
-    旧配置的 30-240 秒档位就近迁移到新档位，等距时取较长档（如 120→180、240→300）。
-    """
     try:
         seconds = float(value)
     except (TypeError, ValueError):
@@ -95,9 +79,7 @@ def normalize_buffer_seconds(value: Any) -> int:
         key=lambda option: (abs(option - seconds), -option),
     )
 
-
 def _capture_args(capture_mode: str, window_processes: tuple[str, ...] = ()) -> list[str]:
-    """生成控制录制范围的无界面录制器参数。"""
     mode = normalize_capture_mode(capture_mode)
     args = ["--capture-mode", mode]
     names = tuple(
@@ -106,7 +88,6 @@ def _capture_args(capture_mode: str, window_processes: tuple[str, ...] = ()) -> 
     if mode == CAPTURE_MODE_WINDOW and names:
         args.extend(["--window-processes", ",".join(names)])
     return args
-
 
 def _source_digest() -> str:
     digest = hashlib.sha256()
@@ -120,7 +101,6 @@ def _source_digest() -> str:
         digest.update(b"\0")
     return digest.hexdigest()
 
-
 @dataclass(frozen=True)
 class RecorderOptions:
     buffer_seconds: int = 60
@@ -133,22 +113,17 @@ class RecorderOptions:
     record_system_audio: bool = False
     hardware_encoding: bool = True
 
-
 @dataclass(frozen=True)
 class ReplayResult:
     path: Path
     archive_mode: Literal["copy", "move"]
 
-
 _RECORDING_PREFIXES = ("replay_", "snapshot_", "test_")
 _RECORDING_SUFFIXES = {".mp4", ".mkv", ".mov", ".ts"}
 
-
 def _safe_recording_reason(reason: Any) -> str:
-    """把快照原因清洗成文件名安全片段（只保留字母、数字、中文、下划线与连字符）。"""
     text = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "-", str(reason or "").strip())
     return text.strip("-_")[:24].strip("-_")
-
 
 def prune_recordings(
     directory: Path,
@@ -159,7 +134,6 @@ def prune_recordings(
     now: float | None = None,
     protected: tuple[Path, ...] = (),
 ) -> list[Path]:
-    """按保留天数或总容量清理最老的录像文件，仅处理本插件生成的录像。"""
     if mode not in {"time", "size"}:
         return []
     root = Path(directory)
@@ -220,7 +194,6 @@ def prune_recordings(
         logger.info("bettermas: 自动清理最老录屏 %s", path.name)
     return deleted
 
-
 def _compiler_candidates() -> list[Path]:
     windows = Path(os.environ.get("WINDIR", r"C:\Windows"))
     names = ("Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
@@ -231,16 +204,13 @@ def _compiler_candidates() -> list[Path]:
         candidates.append(Path(found))
     return candidates
 
-
 def find_compiler() -> Path | None:
     for candidate in _compiler_candidates():
         if candidate.is_file():
             return candidate
     return None
 
-
 async def compile_cli(target_root: Path) -> Path:
-    """用 Windows 自带的 .NET Framework 编译器从内置源码构建无界面录制器。"""
     if sys.platform != "win32":
         raise RecorderError("内置录屏仅支持 Windows")
     compiler = find_compiler()
@@ -299,14 +269,10 @@ async def compile_cli(target_root: Path) -> Path:
     logger.info(f"内置录屏已从内置源码编译完成: {output}")
     return output
 
-
 async def ensure_executable(data_dir: Path) -> Path:
-    """返回可直接执行的 LightRecorderCli，必要时从内置源码编译并缓存。"""
     return await compile_cli(data_dir)
 
-
 def _video_probe(path: Path) -> tuple[int, float, int, int]:
-    """读取片段帧数、帧率与画面尺寸；无法打开时返回 0。"""
     cv2 = _require_cv2()
     capture = cv2.VideoCapture(str(path))
     try:
@@ -320,11 +286,9 @@ def _video_probe(path: Path) -> tuple[int, float, int, int]:
     finally:
         capture.release()
 
-
 def collect_recent_segments(
     buffer_dir: Path, buffer_seconds: int, fallback_fps: int
 ) -> list[Path]:
-    """按时间顺序挑选覆盖最近 buffer_seconds 秒的分段。"""
     files = sorted(buffer_dir.glob("seg_*.mp4"), key=lambda p: p.name)
     if not files:
         return []
@@ -350,20 +314,16 @@ def collect_recent_segments(
     selected.reverse()
     return selected
 
-
 def _target_video_size(segments: list[Path]) -> tuple[int, int] | None:
-    """取最近一段有效片段的分辨率，窗口模式切换目标后仍保持清晰度。"""
     for segment in reversed(segments):
         frames, _fps, width, height = _video_probe(segment)
         if frames > 0 and width > 0 and height > 0:
             return width, height
     return None
 
-
 def _try_native_merge(
     executable: Path, segments: list[Path], temp: Path, timeout: float
 ) -> bool:
-    """调用内置 C# 合并器；成功时保留视频音轨并返回 True，失败则回退 OpenCV。"""
     command = [
         str(executable),
         "--merge",
@@ -381,7 +341,7 @@ def _try_native_merge(
             timeout=timeout,
             creationflags=creationflags,
         )
-    except Exception as exc:  # noqa: BLE001 - 合并器异常时回退到 OpenCV 合并
+    except Exception as exc:  # noqa: BLE001
         logger.warning("bettermas: 内置录屏原生合并失败，回退 OpenCV：%s", exc)
         return False
     if result.returncode == 0 and temp.is_file() and temp.stat().st_size > 0:
@@ -395,7 +355,6 @@ def _try_native_merge(
         pass
     return False
 
-
 def merge_video_segments(
     segments: list[Path],
     output: Path,
@@ -404,7 +363,6 @@ def merge_video_segments(
     executable: Path | None = None,
     native_timeout: float = 600.0,
 ) -> Path:
-    """把分段片段按顺序合并为一个 MP4 文件；优先透传原始视频/音轨，必要时缩放并回退 OpenCV。"""
     if not segments:
         raise RecorderError("没有可合并的录屏片段")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -424,7 +382,7 @@ def merge_video_segments(
                     os.replace(temp, output)
                     return output
                 logger.warning("bettermas: 原生合并结果无效，回退 OpenCV 合并")
-        except Exception as exc:  # noqa: BLE001 - 原生合并校验失败时回退
+        except Exception as exc:  # noqa: BLE001
             logger.warning("bettermas: 原生合并结果校验失败，回退 OpenCV：%s", exc)
         try:
             if temp.exists():
@@ -484,7 +442,6 @@ def merge_video_segments(
         raise RecorderError("合并后的录屏文件无效")
     return output
 
-
 async def record_once(
     executable: Path,
     output: Path,
@@ -498,7 +455,6 @@ async def record_once(
     record_system_audio: bool = False,
     hardware_encoding: bool,
 ) -> Path:
-    """调用无界面录制器录制一段测试视频。"""
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         if output.exists():
@@ -535,9 +491,7 @@ async def record_once(
         raise RecorderError("内置录屏生成的文件无法读取")
     return output
 
-
 class DaemonRecorder:
-    """管理一个持续分段录制的无界面内置录屏进程。"""
 
     def __init__(
         self,
@@ -603,7 +557,6 @@ class DaemonRecorder:
         return ""
 
     def consume_error(self) -> str:
-        """读取后台录制进程的错误信息，不抛出。"""
         detail = self._read_error_file()
         if self._task is not None:
             if self._task.done():
@@ -616,7 +569,7 @@ class DaemonRecorder:
                     else:
                         try:
                             result = self._task.result()
-                        except Exception as error:  # pragma: no cover - defensive
+                        except Exception as error:  # pragma: no cover
                             detail = detail or str(error)
                         else:
                             if result.returncode != 0:
@@ -702,7 +655,6 @@ class DaemonRecorder:
             except Exception:
                 pass
         elif task is not None:
-            # 吸收后台任务异常，避免停止流程出现未取回异常。
             try:
                 task.exception()
             except (asyncio.CancelledError, Exception):
@@ -710,7 +662,6 @@ class DaemonRecorder:
         shutil.rmtree(self.buffer_dir, ignore_errors=True)
 
     async def save_replay(self, output_dir: Path | None = None) -> Path:
-        """让后台进程收尾当前分段，并将最近 buffer_seconds 秒合并为单个 MP4。"""
         return await self._flush_buffer(
             output_dir, prefix="replay", clear_segments=True
         )
@@ -718,13 +669,6 @@ class DaemonRecorder:
     async def save_snapshot(
         self, output_dir: Path | None = None, *, reason: str = ""
     ) -> Path:
-        """保存最近缓冲为快照文件（``snapshot_`` 前缀），不参与失败回放的归档。
-
-        快照不是任务结束时的最终回放，必须保留滚动缓冲分段：否则快照完成到任务失败之间
-        若没有新分段写入，失败回放会缺少快照前的画面，甚至因缓冲为空而保存失败。
-        旧分段交由后台录制进程按缓冲时长自动裁剪（依赖 `vendor/light_recorder/Headless.cs`
-        按 `startMs` 的时间裁剪逻辑；升级录制器时需保持该清理逻辑，避免旧分段长期堆积）。
-        """
         return await self._flush_buffer(
             output_dir, prefix="snapshot", reason=reason, clear_segments=False
         )
@@ -747,8 +691,6 @@ class DaemonRecorder:
             f"{prefix}_{stamp}" + (f"_{safe_reason}" if safe_reason else "") + ".mp4"
         )
         async with self._save_mutex():
-            # 每次保存使用唯一 token 握手：save.request / save.ready / save.done / save.ack
-            # 都携带同一 token，避免连续保存时上一轮清理尚未结束就删掉新的握手文件。
             token = f"{time.time_ns()}-{os.getpid()}"
             for path in (
                 self.save_request,
@@ -784,7 +726,6 @@ class DaemonRecorder:
                     self._exe,
                 )
                 if clear_segments:
-                    # 合并成功后清空缓冲分段；此时后台进程正等待 save.done，不会写入新分段。
                     for segment in self.buffer_dir.glob("seg_*.mp4"):
                         try:
                             segment.unlink()
@@ -796,7 +737,6 @@ class DaemonRecorder:
                     await self._finish_save_handshake(token)
 
     async def _finish_save_handshake(self, token: str) -> None:
-        """写入带 token 的完成信号，并等待 daemon 清理握手文件后确认。"""
         try:
             self._write_control(self.save_done, token)
         except OSError:
@@ -815,7 +755,6 @@ class DaemonRecorder:
                 return
             await asyncio.sleep(0.03)
         logger.warning("bettermas: 等待内置录屏确认保存握手超时")
-
 
 def _merge_for_options(
     buffer_dir: Path,

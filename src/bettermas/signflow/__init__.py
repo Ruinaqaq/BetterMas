@@ -1,17 +1,3 @@
-"""BetterMas 内置 signflow（游戏社区签到流程管理）模块。
-
-分层：
-- ``state``：状态 / 结果 / 错误码常量、周期换算、退避；
-- ``store``：账本 ``state.json`` 的原子存取与换日滚动；
-- ``engine``：调度、状态机、重试、恢复、并发与面板状态投影；
-- ``accounts``：账号库 ``accounts.json`` 与宿主凭据加密适配；
-- ``providers``：平台协议 Provider 接口与注册表（P1 为空实现）；
-- ``migrate``：从旧 SignFlow / 宿主旧配置迁移账号；
-- ``service``：装配层，插件只与它交互。
-
-模块顶层只依赖标准库与同包模块，宿主 SDK 一律延迟导入。
-"""
-
 from __future__ import annotations
 
 from .accounts import (

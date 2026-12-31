@@ -1,10 +1,3 @@
-"""米哈游云游戏签到 Provider 共用实现。
-
-云原神、云·星穹铁道等米哈游云游戏共用「webLogin 换取 combo token →
-查钱包免费时长 → 读取未读通知 → 确认通知 → 复查免费时长」的签到链路，
-差异集中在业务域名、app_id、签名密钥与请求头，由子类通过类属性配置。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,19 +38,14 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 )
-# 备用 UA 档案：与蛋挞启动器云游戏签到一致的 Chrome 99 UA，主 UA 被 WAF 拦截时切换重试。
 CLOUD_FALLBACK_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/99.0.4844.84 Safari/537.36"
 )
-# 与蛋挞启动器云游戏签到一致：钱包入账可能比确认通知落后数秒，
-# 未检测到新增时长且剩余免费时长较少时，等待 3–6 秒再复查一次钱包。
 CLOUD_SETTLE_RECHECK_DELAY = (3.0, 6.0)
 CLOUD_SETTLE_RECHECK_MAX_FREE_TIME = 600
 
-
 def format_duration(minutes: int) -> str:
-    """把云游戏钱包的免费时长（分钟）格式化为中文时长。"""
 
     hours, remaining = divmod(max(0, int(minutes)), 60)
     parts: list[str] = []
@@ -66,7 +54,6 @@ def format_duration(minutes: int) -> str:
     if remaining or not parts:
         parts.append(f"{remaining} 分钟")
     return " ".join(parts)
-
 
 def parse_cookie(raw: str) -> dict[str, str]:
     cookies: dict[str, str] = {}
@@ -78,7 +65,6 @@ def parse_cookie(raw: str) -> dict[str, str]:
         if key:
             cookies[key] = value.strip()
     return cookies
-
 
 def json_or_raise(response: httpx.Response, stage: str) -> dict[str, Any]:
     if response.status_code == 429:
@@ -92,7 +78,6 @@ def json_or_raise(response: httpx.Response, stage: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"{stage}返回数据格式无效")
     return payload
-
 
 def build_combo_token(
     *,
@@ -113,26 +98,20 @@ def build_combo_token(
         f"si={signature};bi={game_biz}"
     )
 
-
 class _AuthError(ValueError):
     pass
-
 
 class _BusinessError(ValueError):
     pass
 
-
 class _RiskError(ValueError):
     pass
 
-
 class _RateLimitError(ValueError):
-    """HTTP 429 限流耗尽：属于可重试的平台失败，不等同于风控验证码。"""
-
+    pass
 
 class _ServerError(ValueError):
-    """HTTP 5xx、空响应或非风控非 JSON 响应：属于可重试的瞬时故障。"""
-
+    pass
 
 def _wallet_gained(
     before: int,
@@ -140,12 +119,6 @@ def _wallet_gained(
     after: int,
     after_gain: int,
 ) -> int:
-    """计算本次实际新增的免费时长（分钟）。
-
-    钱包可能首次查询就已返回 send_freetime（入账已完成），也可能在后续查询中
-    才返回；同时 free_time 存在 600 分钟上限，send_freetime 可能大于实际入账，
-    因此需要用余额增量与上限余量做约束，避免漏判首次入账或虚报溢出时长。
-    """
 
     cap = CLOUD_SETTLE_RECHECK_MAX_FREE_TIME
     delta = max(0, after - before)
@@ -158,9 +131,7 @@ def _wallet_gained(
         earlier = min(before_gain, max(0, cap - base_before))
     return max(delta, later, earlier)
 
-
 class CloudGameProviderBase:
-    """云游戏签到 Provider 共用基类。"""
 
     PLATFORM = ""
     LABEL = ""
@@ -255,8 +226,6 @@ class CloudGameProviderBase:
                 try:
                     credential, from_cookie = await self._prepare_credential(client, raw)
                 except _BusinessError as exc:
-                    # webLogin 的业务拒绝（如 retcode=-109）与官方 SignFlow 归类一致：
-                    # 视为账号不可用云游戏而跳过，不当作登录失效，也不拖累普通签到。
                     return Outcome(
                         results=[
                             GameResult(
@@ -464,16 +433,9 @@ class CloudGameProviderBase:
             raise ValueError("quantity 字段格式无效")
         return value
 
-    async def _query_free_time(
-        self, client: httpx.AsyncClient, headers: dict[str, str]
-    ) -> int:
-        free_time, _ = await self._query_wallet(client, headers)
-        return free_time
-
     async def _query_wallet(
         self, client: httpx.AsyncClient, headers: dict[str, str]
     ) -> tuple[int, int]:
-        """查询钱包，返回 (剩余免费时长, 本次入账时长 send_freetime)。"""
 
         payload = await self._request(client, "GET", self.WALLET_URL, headers)
         data = payload.get("data")
@@ -584,7 +546,6 @@ class CloudGameProviderBase:
                 raise _BusinessError(f"{self.LABEL}接口失败（错误码 {payload.get('retcode', '未知')}）")
             return payload
         raise _RiskError(f"{self.LABEL}接口请求失败")
-
 
 __all__ = [
     "CloudGameProviderBase",

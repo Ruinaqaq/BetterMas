@@ -1,5 +1,3 @@
-"""活动日历通知图：把所选游戏的未来 7 天活动提醒合并绘制成一张 PNG。"""
-
 from __future__ import annotations
 
 import io
@@ -31,9 +29,7 @@ _ENDING_BG = "#fff3dc"
 _STARTING = "#2563eb"
 _STARTING_BG = "#e8f1ff"
 
-
 def _load_font(size: int, *, bold: bool = False):
-    """加载中文字体，找不到时回退到 Pillow 默认字体。"""
     from PIL import ImageFont  # type: ignore
 
     candidates = []
@@ -57,7 +53,6 @@ def _load_font(size: int, *, bold: bool = False):
             continue
     return ImageFont.load_default()
 
-
 def _draw_text(
     draw,
     x: float,
@@ -69,7 +64,6 @@ def _draw_text(
     align: str = "left",
     valign: str = "top",
 ) -> None:
-    """按实际字形外框对齐绘制文字，避免不同字体基线偏移。"""
     if not text:
         return
     box = draw.textbbox((0, 0), text, font=font)
@@ -89,7 +83,6 @@ def _draw_text(
         draw_y = y
     draw.text((draw_x - box[0], draw_y - box[1]), text, font=font, fill=fill)
 
-
 def _truncate(draw, text: str, font, max_width: float) -> str:
     if draw.textlength(text, font=font) <= max_width:
         return text
@@ -98,7 +91,6 @@ def _truncate(draw, text: str, font, max_width: float) -> str:
     while result and draw.textlength(result + ellipsis, font=font) > max_width:
         result = result[:-1]
     return (result + ellipsis) if result else ellipsis
-
 
 def _draw_pill(
     draw,
@@ -132,9 +124,7 @@ def _draw_pill(
     )
     return width
 
-
 def _paste_game_icon(canvas, draw, code: str, label: str, x: int, y: int, size: int) -> None:
-    """把游戏图标裁成圆角方块贴到卡片上；缺失时用首字占位。"""
     from PIL import Image, ImageDraw  # type: ignore
 
     icon_path = ASSET_DIR / f"game-{code}.webp"
@@ -176,15 +166,12 @@ def _paste_game_icon(canvas, draw, code: str, label: str, x: int, y: int, size: 
         valign="middle",
     )
 
-
 def _resolve_cover_path(cover_dir: Any, name: Any) -> Path | None:
-    """只允许读取封面缓存目录下的单个文件名，避免路径穿越。"""
     text = str(name or "").strip()
     if not cover_dir or not text or "/" in text or "\\" in text:
         return None
     path = Path(cover_dir) / text
     return path if path.is_file() else None
-
 
 def _paste_cover(
     canvas,
@@ -198,7 +185,6 @@ def _paste_cover(
     code: str,
     label: str,
 ) -> None:
-    """把活动封面居中裁剪成圆角缩略图；缺失时显示游戏图标占位。"""
     from PIL import Image, ImageDraw, ImageOps  # type: ignore
 
     path = _resolve_cover_path(cover_dir, name)
@@ -243,7 +229,6 @@ def _paste_cover(
         icon_size,
     )
 
-
 def _format_range(summary: Mapping[str, Any]) -> str:
     def _fmt(value: Any) -> str:
         text = str(value or "").strip()
@@ -257,9 +242,7 @@ def _format_range(summary: Mapping[str, Any]) -> str:
         return f"{start} — {end}"
     return f"未来 {int(summary.get('days') or 7)} 天"
 
-
 def _measure_layout(summary: Mapping[str, Any]) -> tuple[int, int, int]:
-    """返回：图片高度、即将结束起始 y、即将开始起始 y。"""
     ending = list(summary.get("ending") or [])
     starting = list(summary.get("starting") or [])
     y = _MARGIN + _HEADER_H + 24
@@ -271,7 +254,6 @@ def _measure_layout(summary: Mapping[str, Any]) -> tuple[int, int, int]:
         y += _SECTION_HEADER_H + len(starting) * _ROW_H + (len(starting) - 1) * _ROW_GAP + 22
     footer_y = y + _FOOTER_GAP
     return footer_y + 22 + _MARGIN, ending_y, starting_y
-
 
 def _draw_section_header(draw, y: int, title: str, count: int, subtitle: str, color: str, bg: str) -> None:
     draw.rounded_rectangle((_MARGIN, y + 2, _MARGIN + 6, y + 30), radius=3, fill=color)
@@ -298,7 +280,6 @@ def _draw_section_header(draw, y: int, title: str, count: int, subtitle: str, co
         _TEXT_MUTED,
         align="right",
     )
-
 
 def _draw_rows(
     canvas,
@@ -398,13 +379,11 @@ def _draw_rows(
             right_x=right_x,
         )
 
-
 def render_activity_notification_image(
     summary: Mapping[str, Any],
     *,
     cover_dir: Any = None,
 ) -> bytes:
-    """把 build_notification_summary 的结果合并渲染为一张 PNG 图片（带活动封面）。"""
     from PIL import Image, ImageDraw  # type: ignore
 
     ending = list(summary.get("ending") or [])
@@ -413,7 +392,6 @@ def render_activity_notification_image(
     canvas = Image.new("RGBA", (_WIDTH, height), _BACKGROUND)
     draw = ImageDraw.Draw(canvas)
 
-    # 顶部标题栏
     header_x0, header_y0 = _MARGIN, _MARGIN
     header_x1, header_y1 = _WIDTH - _MARGIN, _MARGIN + _HEADER_H
     draw.rounded_rectangle(
@@ -448,7 +426,6 @@ def render_activity_notification_image(
         _HEADER_MUTED,
     )
 
-    # 右上角统计卡片
     card_left = header_x1 - 28 - 172
     card_right = header_x1 - 28
     metric_font = _load_font(13)
@@ -550,6 +527,5 @@ def render_activity_notification_image(
     output = io.BytesIO()
     canvas.convert("RGB").save(output, format="PNG", optimize=True)
     return output.getvalue()
-
 
 __all__ = ["render_activity_notification_image"]

@@ -1,5 +1,3 @@
-"""signflow 平台 Provider 包。"""
-
 from __future__ import annotations
 
 from .base import (
@@ -13,9 +11,7 @@ from .base import (
     unregister_provider,
 )
 
-
 def builtin_providers() -> list[Provider]:
-    """返回内置的真实平台 Provider 实例（延迟导入避免无谓依赖加载）。"""
 
     from .cloud_genshin import CloudGenshinProvider
     from .cloud_starrail import CloudStarrailProvider
@@ -32,7 +28,6 @@ def builtin_providers() -> list[Provider]:
         CloudGenshinProvider(),
         CloudStarrailProvider(),
     ]
-
 
 __all__ = [
     "PROVIDERS",
