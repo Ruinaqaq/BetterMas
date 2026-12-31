@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.2] - 2026-12-31
+
+### Added
+
+- QQ 机器人动作指令新增统一帮助与 `list` / `列表` 子命令：`/重试托管`、`/启动队列`、`/停止任务`、`/启用插件`、`/禁用插件`、`/重载插件`、`/卸载插件` 支持 `帮助` / `help` / `?` / `？` 查看用法；`/停止任务 list` 列出正在运行或等待中的任务，`/启用插件 list` 等按当前动作的候选范围列出可操作插件，`/重试托管 list` / `/启动队列 list` 转交宿主列出托管或队列；帮助与 `list` 仅作只读展示，不进入待选状态、不触发实际动作。
+- 新增架构分层与无环导入测试（L0–L4）以及 36 条 Hypothesis 属性测试，CI 两个作业加入 `hypothesis`；`host_env.py` 独立承接宿主环境探测，`catalog` 不再依赖 `runtime`，`runtime` 保留旧私有名称兼容别名。
+- UI 完整适配系统「减少动态效果」偏好：设置页与工具页看板通过 `prefers-reduced-motion` 压缩动画与过渡、停用装饰性持续动画，并跳过平滑滚轮、滚动显现、展开收起高度动画、聚焦闪烁与看板 FLIP / 落位动画；弹窗、遮罩、Tooltip、Popconfirm 与 Select 下拉等 AntD 弹层同步覆盖。
+
+### Changed
+
+- 生产代码移除注释与 docstring、清理未引用死代码（包括重复的 `SignFlowEngine.wait_idle` 一次性定义、未使用的 `winapi` 平台函数与结构体、`settings.js` 中 6 个未引用常量等），保留 `CredentialRegistry.peek`、`normalizeSignflowTime`、`resetSignflowTarget` 等兼容入口；触屏兼容性断言改为结构性检查。
+- QQ 日志查询的通配符模式按 `LogPath` 后缀（默认 `.log`）过滤文件，排除 `.log.bak` / `.tmp` 等备份或临时文件，精确日志文件优先，否则按文件名倒序选择；目标日期缺失时同样扫描最近 14 天并展示最近有日志的日期。
+- README 修正 SignFlow 自动触发默认值与互斥说明（`AutoOnStartup` 默认开启、`AutoOnScriptRun` 默认关闭），补齐自动清理范围中的 `snapshot_`，同步 QQ 动作子命令、通配符日志、减少动态效果说明与 `0.5.2` 发布示例。
+
+### Fixed
+
+- 修复 `recorder.normalize_fps` 对 `inf` 等非有限值触发 `OverflowError` 的问题，统一回退 30 fps。
+- 修复通配符日志路径在目标文件缺失时匹配到 `.log.bak` 等备份文件或误选备份日志的问题。
+
 ## [0.5.1] - 2026-12-30
 
 ### Added

@@ -40,7 +40,7 @@
 
 ## 功能特性
 
-- **QQ 机器人控制**：复用 AUTO-MAS 已绑定的 QQ 官方机器人，仅绑定管理员私聊可用；支持中英文查询指令、截屏 / 录屏、缺参数候选序号选择与 QQ 指令面板同步，任务启停 / 插件管理 / 高危操作由权限开关控制，首次启用绑定后自动发送一份查询帮助图片。
+- **QQ 机器人控制**：复用 AUTO-MAS 已绑定的 QQ 官方机器人，仅绑定管理员私聊可用；支持中英文查询指令、动作指令帮助 / `list` 子命令、截屏 / 录屏、缺参数候选序号选择与 QQ 指令面板同步，任务启停 / 插件管理 / 高危操作由权限开关控制，首次启用绑定后自动发送一份查询帮助图片。
 - **八卡片统一配置**：自动登录、启动分辨率固定、输入法固定、日志汇总、失败录屏、活动日历、游戏社区签到、QQ 机器人控制集中在「插件中心 → 已安装 → 插件设置」。
 - **失败录屏与旧版 / 官方 OBS 共存**：失败录屏通过 `obs.save_replay` 提供失败回放；与官方「OBS 失败回放」插件（`obs_replay`）同时安装时按官方插件实时启停状态自动让出 / 接管服务，BetterMas 启用后再安装或重装官方插件同样生效，避免同名服务冲突；若旧版独立 `light_recorder` 插件仍处于启用状态，BetterMas 会让出该服务且不启动本地后台录屏，避免双录屏与资源冲突。升级后请先停用旧版插件并重载 BetterMas（或重启 AUTO-MAS）再启用内置失败录屏。
 - **工具页只读看板**：AUTO-MAS 工具页提供四列只读看板（登录与签到 / 任务期护航 / 活动信息 / 日志与材料），单区读取失败只标记对应分区，不影响其它信息展示；支持鼠标 / 触控笔拖动与触屏长按 200ms 后拖动、边缘自动滚动、落位回弹与重置。
@@ -50,7 +50,7 @@
 - **分层帮助提示**：卡片标题旁的小问号点击打开 Popover（滚动自动收起）；展开页内的小问号悬停或聚焦显示 Tooltip。
 - **即时操作反馈**：校验、保存、导入已配置托管、刷新设置统一使用顶部居中气泡弹窗；删除签到账号、删除分辨率规则与清空日志汇总提供 6 秒撤销提示条，强制重跑等高风险操作使用气泡确认。
 - **内联校验与登录体验**：表单字段失焦后首次校验、报错后随输入实时反馈；扫码与短信验证码登录可在弹窗内直接切换，验证码使用 6 格输入（支持粘贴、方向键与填满自动提交）。
-- **过渡动画**：卡片展开收起、弹窗、滚动显现与平滑滚动统一使用设计令牌，平滑滚动仅作用于设置页与插件弹层；BetterMas 设置页与看板动效由插件自身控制，不随系统「减弱动态效果」降级，确保从看板跳转后的聚焦展开动画可见。
+- **过渡动画与减弱动效**：卡片展开收起、弹窗、滚动显现与平滑滚动统一使用设计令牌，平滑滚动仅作用于设置页与插件弹层；设置页与工具页看板遵循系统「减少动态效果」（`prefers-reduced-motion: reduce`）偏好，自动压缩动画与过渡、停用装饰性持续动画，并跳过平滑滚轮、滚动显现、展开收起高度动画、聚焦闪烁与看板拖拽落位动画，弹窗、遮罩、Tooltip、Popconfirm 与下拉等弹层同步适配。
 - **三语界面**：所有界面文案与帮助说明均提供简体中文、English、日本語。
 - **独立设置工具**：可打开随包附带的 `BetterMas.exe` 独立设置工具查看自动登录状态与配置。
 
@@ -71,7 +71,7 @@
 ├── pyproject.toml
 └── src\
     └── bettermas\
-        ├── plugin.py / runtime.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / activity_calendar.py / activity_notify_image.py / qq_control.py / qq_text_image.py / item_icons.py / winapi.py / recorder.py / recorder_control.py
+        ├── plugin.py / runtime.py / host_env.py / resolution.py / catalog.py / log_summary.py / log_summary_image.py / activity_calendar.py / activity_notify_image.py / qq_control.py / qq_text_image.py / item_icons.py / winapi.py / recorder.py / recorder_control.py
         ├── signflow\（账号库、签到引擎、凭据加密、扫码 / 短信登录与各平台 Provider）
         ├── vendor\light_recorder\（内置轻录屏无界面源码）
         ├── apply_helper.py
@@ -256,6 +256,8 @@ MAA -> MuMuPlayer.exe = 1280x720 无边框
 - **首次帮助与主动消息额度**：首次启用（或更换绑定管理员）后自动向绑定管理员发送一份查询帮助图片，每个绑定只发送一次；这是主动消息，会占用 QQ 单聊每月 4 条主动消息额度中的 1 条。之后普通文字和图片 / 视频 / 文件回复都使用被动回复 `msg_id`（同一消息的 `msg_seq` 递增且不重复），不额外消耗主动消息额度。
 - **查询指令**：`/状态`、`/任务`、`/队列`、`/托管`、`/插件`、`/日志`、`/查询帮助`，支持中英文别名（如 `status`、`tasks`、`help` 等）。内容较多的查询结果（如 `/插件`、`/查询帮助` 等）自动渲染为图片发送，`/插件` 使用插件卡片图片；缺少参数或名称写错时返回带序号的候选列表，可直接回复序号选择（5 分钟内有效）。
 - **日志指令**：`/日志` 发送当天（按日期过滤）的 AUTO-MAS 应用日志；`/日志 2026-12-29` 发送指定日期应用日志；`/日志 BetterGI` 发送指定脚本当天日志；`/日志 BetterGI 2026-12-29` 发送指定脚本指定日期日志。日期支持 `YYYY-MM-DD`、`YYYYMMDD`、`今天` / `昨天`，日期与脚本名顺序可互换。日志过大时自动压缩为 zip；压缩后仍超过 QQ 直传限制（5MB）会返回明确的超限提示，建议指定日期或脚本缩小范围。读取、日期过滤与压缩均在后台线程执行。
+- **通配符脚本日志**：托管配置的 `LogPathFormat` 以 `******` 结尾时按通配符匹配，文件过滤按 `LogPath` 后缀（默认 `.log`）执行，排除 `.log.bak` / `.tmp` 等备份或临时文件；同名精确日志优先，否则按文件名倒序选择。目标日期没有日志时同样扫描最近 14 天并提示最近有日志的日期。
+- **动作子命令**：快捷动作指令统一支持 `帮助` / `help` / `?` / `？` 查看用法，以及 `list` / `列表` 查看候选：`/停止任务 list` 列出正在运行或等待中的任务，`/启用插件 list` / `/禁用插件 list` / `/重载插件 list` / `/卸载插件 list` 按当前动作的候选范围列出插件，`/重试托管 list` / `/启动队列 list` 转交宿主列出可操作的托管或队列。帮助与 `list` 均为只读展示，不会创建待选状态或触发实际动作。
 - **快捷指令**：
 
   | 权限 | 指令 |
@@ -324,7 +326,7 @@ uv build --python <Python 3.12 可执行文件>
 也可以使用仓库自带的 `build.ps1`（默认使用本机 AUTO-MAS 的 Python 与 uv，可按实际安装路径调整）。构建后检查 `dist\automas_bettermas-<版本>-py3-none-any.whl` 包含：
 
 - `bettermas/ui/manifest.json`、`overview.js`、`overview.css`、`settings.js`、`settings.css`、`ui/assets/`（含游戏图标、脚本图标、活动封面、社区图标与验证脚本）
-- `bettermas/apply_helper.py`、`runtime.py`、`resolution.py`、`catalog.py`、`item_icons.py`、`log_summary.py`、`log_summary_image.py`、`qq_control.py`、`qq_text_image.py`、`recorder.py`、`recorder_control.py`、`winapi.py`
+- `bettermas/apply_helper.py`、`runtime.py`、`host_env.py`、`resolution.py`、`catalog.py`、`item_icons.py`、`log_summary.py`、`log_summary_image.py`、`qq_control.py`、`qq_text_image.py`、`recorder.py`、`recorder_control.py`、`winapi.py`
 - `bettermas/signflow/`（账号库、凭据加密、状态机、通知与各平台 Provider）
 - `bettermas/builtin_icons/*.png`（材料图标兜底）与 `bettermas/vendor/light_recorder/*`（内置轻录屏源码）
 - `bettermas/i18n/zh-CN.json`、`en-US.json`、`ja-JP.json`
@@ -336,7 +338,7 @@ uv build --python <Python 3.12 可执行文件>
 - `PLUGIN_API_VERSION = "6"`，且 `PLUGIN` 继承 `ToolPlugin`（保留 `config_class` 提供插件设置配置）。
 - `ui/manifest.json` 同时提供 `overview` 与 `settings` 页面，`panelApi` 为 `2`，`bindings` 同时绑定工具页与设置页。
 - `config_class` 包含 `Status`、`Resolution`、`InputMethod`、`LogSummary`、`ActivityCalendar`、`SignFlow`、`Recorder`、`QQBot` 分组，`decl` 声明 `ToolDecl(tool_class=BetterMasTool)`。
-- 页面样式通过 `@scope (.mas-plugin-root[data-plugin-id='bettermas'])` 限定在插件根节点内；弹层（Modal / Popover / Tooltip / 下拉菜单 / 撤销提示条）使用 `bettermas-*` 类名（及 `body:has(...)`）限定，跨页面共享的 CSS 变量统一使用 `--bm-*` 前缀；BetterMas 设置页与看板动效不随系统 `prefers-reduced-motion` 降级。
+- 页面样式通过 `@scope (.mas-plugin-root[data-plugin-id='bettermas'])` 限定在插件根节点内；弹层（Modal / Popover / Tooltip / 下拉菜单 / 撤销提示条）使用 `bettermas-*` 类名（及 `body:has(...)`）限定，跨页面共享的 CSS 变量统一使用 `--bm-*` 前缀；BetterMas 设置页与看板动效遵循系统 `prefers-reduced-motion` 偏好，CSS 统一压缩动画与过渡，JS 跳过平滑滚轮、滚动显现、展开收起高度动画、聚焦闪烁与看板 FLIP / 落位动画。
 - 三个语言文件 key 一致，界面没有裸露的 i18n key。
 - `CHANGELOG.md` 使用 `## [版本] - 日期` 格式；版本号只在发布时修改。
 - 在 Windows 10/11 实测：插件中心出现「插件设置」与工具页「更好的MAS」标签，保存自动登录会弹 UAC 且密码只写入 LSA；任务期护航可以正常挂接 / 还原；看板跳转与返回可正常定位卡片；失败录屏卡片可在全屏 / 窗口模式测试录制、打开文件位置，并能保存带音轨的失败回放。
@@ -348,11 +350,11 @@ uv build --python <Python 3.12 可执行文件>
 
 1. 确认 `pyproject.toml` 的 `name`、`version`、`authors`、`[project.urls]` 无误，并把 `version` 改为新版本号，同步更新 `CHANGELOG.md`。
 2. 提交并推送到 `main`。
-3. 打同名标签并推送（版本 `0.5.1` 对应 `v0.5.1`）：
+3. 打同名标签并推送（版本 `0.5.2` 对应 `v0.5.2`）：
 
    ```powershell
-   git tag v0.5.1
-   git push origin v0.5.1
+   git tag v0.5.2
+   git push origin v0.5.2
    ```
 
 4. GitHub Actions 工作流 `.github/workflows/publish.yml`（「构建并发布 PyPI 包」）会自动校验标签与版本号一致、构建并检查发行包，再通过 PyPI Trusted Publishing 发布到 PyPI，无需在本机保存或填写 PyPI API token；成功后仓库主页右侧「部署」会出现 `pypi` 记录。
