@@ -191,14 +191,19 @@ class ArknightsService:
         credential: dict[str, str],
         *,
         relogin: bool,
-    ) -> dict[str, str]:
+    ) -> tuple[dict[str, str], bool]:
+        """恢复凭据，返回 (新凭据, 是否已重新换取 cred)。"""
+
         if not relogin and credential["cred"] and credential["token"]:
             try:
-                return await self._refresh(client, device, credential)
+                return await self._refresh(client, device, credential), False
             except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
                 pass
         if credential["oauthToken"]:
-            return await self._authorize(client, credential["oauthToken"], device)
+            return (
+                await self._authorize(client, credential["oauthToken"], device),
+                True,
+            )
         raise _AuthExpired("森空岛登录凭据已失效，请重新登录", relogin=True)
 
     async def _signed_get(
@@ -322,23 +327,26 @@ class ArknightsService:
 
             roles: dict[str, str] | None = None
             snapshot: dict[str, object] | None = None
+            reissued = False
             try:
                 try:
                     roles, snapshot = await fetch_once(credential)
                 except _AuthExpired as exc:
-                    credential = await self._recover_credential(
+                    credential, reissued = await self._recover_credential(
                         client, device, credential, relogin=exc.relogin
                     )
                     ua.index = 0
                     try:
                         roles, snapshot = await fetch_once(credential)
                     except _AuthExpired as retry_exc:
-                        if retry_exc.relogin or not credential["oauthToken"]:
+                        if reissued or not credential["oauthToken"]:
                             raise
-                        # signToken 续期后仍被拒，说明 cred 本身也失效了：用 OAuth Token 重签一次
+                        # signToken 续期后仍被拒（例如续期成功后变成 10002），说明 cred
+                        # 本身也失效了：用 OAuth Token 重签一次再重试。
                         credential = await self._authorize(
                             client, credential["oauthToken"], device
                         )
+                        reissued = True
                         ua.index = 0
                         roles, snapshot = await fetch_once(credential)
             except _AuthExpired as exc:

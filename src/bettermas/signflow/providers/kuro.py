@@ -159,6 +159,10 @@ class _KuroRiskError(Exception):
     pass
 
 
+class _KuroRateLimitError(Exception):
+    """HTTP 429 限流重试耗尽：可重试的平台失败，不等同于风控或验证码。"""
+
+
 class KuroProvider:
     name = PLATFORM
     label = LABEL
@@ -268,6 +272,8 @@ class KuroProvider:
                 return Outcome(results=results)
         except _KuroAuthError as exc:
             raise SignError(str(exc), code=ERR_AUTH, retryable=False) from exc
+        except _KuroRateLimitError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _KuroRiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except httpx.HTTPError as exc:
@@ -326,6 +332,7 @@ class KuroProvider:
                     "mobile": phone_value,
                     "geeTestData": json.dumps(payload_for_geetest, ensure_ascii=False),
                 },
+                allow_ua_fallback=False,
             )
         self._check_login_response(response, "发送短信验证码")
         return "验证码已发送"
@@ -357,6 +364,7 @@ class KuroProvider:
                     "devCode": str(device),
                     "gameList": "",
                 },
+                allow_ua_fallback=False,
             )
         payload = self._check_login_response(response, "短信验证码登录")
         data = payload.get("data")
@@ -401,11 +409,17 @@ class KuroProvider:
         url: str,
         headers: dict[str, str],
         data: dict[str, Any],
+        *,
+        allow_ua_fallback: bool = True,
     ) -> httpx.Response:
-        """登录类请求：保持固定头，疑似被 UA 拦截时切备用 UA 再试一次。"""
+        """登录类请求：保持固定头，疑似被 UA 拦截时切备用 UA 再试一次。
+
+        短信发送等非幂等接口必须传入 ``allow_ua_fallback=False``：5xx/空响应可能
+        表示上游已经处理了请求，自动重试会造成重复发短信/重复登录。
+        """
 
         attempts = [headers]
-        fallback_ua = _fallback_user_agent(headers)
+        fallback_ua = _fallback_user_agent(headers) if allow_ua_fallback else ""
         if fallback_ua:
             attempts.append(swap_user_agent(headers, fallback_ua))
         response: httpx.Response | None = None
@@ -445,10 +459,10 @@ class KuroProvider:
                 if response.status_code != 429:
                     break
                 if attempt >= RATE_LIMIT_MAX_RETRIES:
-                    raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），重试后仍未恢复，请稍后再试")
+                    raise _KuroRateLimitError("库街区请求触发频率限制（HTTP 429），重试后仍未恢复，请稍后再试")
                 wait = rate_limit_delay(response, attempt)
                 if wait > RATE_LIMIT_MAX_WAIT:
-                    raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+                    raise _KuroRateLimitError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
                 await self._sleep(wait)
             # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
             # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
@@ -550,7 +564,7 @@ class KuroProvider:
                             "roleName": str(item.get("roleName") or item.get("role_name") or ""),
                         }
                     )
-            except (_KuroAuthError, _KuroRiskError):
+            except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                 raise
             except Exception as exc:  # noqa: BLE001
                 roles.append({"gameId": game_id, "queryError": str(exc)})
@@ -586,7 +600,7 @@ class KuroProvider:
                 allow_already_signed=True,
                 stage=f"{game_name}签到",
             )
-        except (_KuroAuthError, _KuroRiskError) as exc:
+        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError) as exc:
             # 认证 / 风控直接向上抛出，由引擎标记登录失效或等待周期结束
             raise type(exc)(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -662,7 +676,7 @@ class KuroProvider:
                 allow_already_signed=True,
                 stage="库街区社区打卡",
             )
-        except (_KuroAuthError, _KuroRiskError):
+        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return GameResult(
@@ -740,7 +754,7 @@ class KuroProvider:
                                     client, headers, page_index=page
                                 )
                             )
-                        except (_KuroAuthError, _KuroRiskError):
+                        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                             raise
                         except Exception as exc:  # noqa: BLE001
                             errors.append(f"{COIN_TASK_LABELS[kind]}任务失败：{exc}")
@@ -762,7 +776,7 @@ class KuroProvider:
                         action_code = await self._coin_action(
                             client, headers, kind, post
                         )
-                    except (_KuroAuthError, _KuroRiskError):
+                    except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         errors.append(f"{COIN_TASK_LABELS[kind]}任务失败：{exc}")
@@ -772,7 +786,7 @@ class KuroProvider:
                     await self._sleep(3.0 if kind in ("read", "share") else 1.0)
                     try:
                         current = (await self._task_progress(client, headers)).get(kind)
-                    except (_KuroAuthError, _KuroRiskError):
+                    except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         errors.append(f"{COIN_TASK_LABELS[kind]}进度查询失败：{exc}")
@@ -805,6 +819,14 @@ class KuroProvider:
             )
         except _KuroAuthError:
             raise
+        except _KuroRateLimitError as exc:
+            return GameResult(
+                key=key,
+                name=name,
+                status=RESULT_FAILED,
+                reason=str(exc),
+                optional=True,
+            )
         except _KuroRiskError as exc:
             return GameResult(
                 key=key,
@@ -979,7 +1001,7 @@ class KuroProvider:
                 headers=headers,
                 stage="查询库洛币余额",
             )
-        except (_KuroAuthError, _KuroRiskError):
+        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
             raise
         except Exception:  # noqa: BLE001
             return ""

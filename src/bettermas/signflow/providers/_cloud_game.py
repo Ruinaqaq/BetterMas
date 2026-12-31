@@ -122,6 +122,35 @@ class _RiskError(ValueError):
     pass
 
 
+class _RateLimitError(ValueError):
+    """HTTP 429 限流耗尽：属于可重试的平台失败，不等同于风控验证码。"""
+
+
+def _wallet_gained(
+    before: int,
+    before_gain: int,
+    after: int,
+    after_gain: int,
+) -> int:
+    """计算本次实际新增的免费时长（分钟）。
+
+    钱包可能首次查询就已返回 send_freetime（入账已完成），也可能在后续查询中
+    才返回；同时 free_time 存在 600 分钟上限，send_freetime 可能大于实际入账，
+    因此需要用余额增量与上限余量做约束，避免漏判首次入账或虚报溢出时长。
+    """
+
+    cap = CLOUD_SETTLE_RECHECK_MAX_FREE_TIME
+    delta = max(0, after - before)
+    later = max(0, after_gain)
+    if later:
+        later = min(later, max(0, cap - before))
+    earlier = 0
+    if before_gain > 0:
+        base_before = max(0, before - before_gain)
+        earlier = min(before_gain, max(0, cap - base_before))
+    return max(delta, later, earlier)
+
+
 class CloudGameProviderBase:
     """云游戏签到 Provider 共用基类。"""
 
@@ -232,7 +261,7 @@ class CloudGameProviderBase:
                     )
                 headers = self._api_headers(credential, raw)
                 try:
-                    before, _ = await self._query_wallet(client, headers)
+                    before, before_gain = await self._query_wallet(client, headers)
                     ids = await self._list_notifications(client, headers)
                     for index, notification_id in enumerate(ids):
                         await self._ack(client, headers, notification_id)
@@ -241,7 +270,7 @@ class CloudGameProviderBase:
                     if ids:
                         await self._sleep(1.0)
                     after, send_gain = await self._query_wallet(client, headers)
-                    gained = max(0, after - before, send_gain)
+                    gained = _wallet_gained(before, before_gain, after, send_gain)
                     if (
                         not gained
                         and before < CLOUD_SETTLE_RECHECK_MAX_FREE_TIME
@@ -250,7 +279,9 @@ class CloudGameProviderBase:
                         recheck, recheck_send_gain = await self._query_wallet(
                             client, headers
                         )
-                        gained = max(0, recheck - before, recheck_send_gain)
+                        gained = _wallet_gained(
+                            before, before_gain, recheck, recheck_send_gain
+                        )
                 except _BusinessError as exc:
                     if from_cookie:
                         return Outcome(
@@ -288,6 +319,8 @@ class CloudGameProviderBase:
                 )
         except SignError:
             raise
+        except _RateLimitError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _RiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except _AuthError as exc:
@@ -472,10 +505,10 @@ class CloudGameProviderBase:
                 if response.status_code != 429:
                     break
                 if attempt >= RATE_LIMIT_MAX_RETRIES:
-                    raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），重试后仍未恢复，请稍后再试")
+                    raise _RateLimitError(f"{self.LABEL}接口触发限流（HTTP 429），重试后仍未恢复，请稍后再试")
                 wait = rate_limit_delay(response, attempt)
                 if wait > RATE_LIMIT_MAX_WAIT:
-                    raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+                    raise _RateLimitError(f"{self.LABEL}接口触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试")
                 await self._sleep(wait)
             if response.headers.get("x-rpc-aigis") not in (None, "", "{}"):
                 raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试")

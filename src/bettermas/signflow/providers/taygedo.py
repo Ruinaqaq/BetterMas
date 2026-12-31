@@ -15,7 +15,7 @@ import re
 import secrets
 import string
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from Crypto.Cipher import AES
@@ -156,6 +156,46 @@ def _md5_join(data: dict[str, Any], secret: str) -> str:
     return hashlib.md5(f"{values}{secret}".encode("utf-8")).hexdigest()
 
 
+def _resign_laohu_sms(data: dict[str, Any], *, time_ms: bool = False) -> dict[str, Any]:
+    """重建老虎短信/登录接口的 t + sign（重试或切换 UA 前调用）。"""
+
+    payload = {key: value for key, value in data.items() if key != "sign"}
+    now = time.time() * 1000 if time_ms else time.time()
+    payload["t"] = str(int(now))
+    payload["sign"] = _laohu_sms_sign(payload)
+    return payload
+
+
+def _resign_cloud_params(params: dict[str, Any]) -> dict[str, Any]:
+    """重建云异环时长接口的 t + sign（重试或切换 UA 前调用）。"""
+
+    payload = {key: value for key, value in params.items() if key != "sign"}
+    payload["t"] = str(int(time.time()))
+    payload["sign"] = _md5_join(payload, CLOUD_APP_KEY)
+    return payload
+
+
+def _refresh_signed_kwargs(
+    kwargs: dict[str, Any],
+    resign: Callable[[dict[str, Any]], dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """重试/切换 UA 前刷新带时间戳的请求头与表单/查询签名。"""
+
+    updated = dict(kwargs)
+    headers = updated.get("headers")
+    if isinstance(headers, dict):
+        headers = dict(headers)
+        if headers.get("ds"):
+            headers["ds"] = _make_ds()
+        updated["headers"] = headers
+    if resign is not None:
+        if isinstance(updated.get("data"), dict):
+            updated["data"] = resign(updated["data"])
+        if isinstance(updated.get("params"), dict):
+            updated["params"] = resign(updated["params"])
+    return updated
+
+
 def parse_credential(raw: str) -> dict[str, Any]:
     text = str(raw or "").strip()
     if not text:
@@ -224,7 +264,7 @@ def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
     if response.status_code in (401, 402, 403):
         raise _AuthError(f"{stage}鉴权失败（HTTP {response.status_code}）")
     if response.status_code == 429:
-        raise _RiskError(f"{stage}请求过于频繁（HTTP 429），重试后仍未恢复，请稍后再试")
+        raise _RateLimitError(f"{stage}请求过于频繁（HTTP 429），重试后仍未恢复，请稍后再试")
     try:
         data = response.json()
     except ValueError as exc:
@@ -243,6 +283,10 @@ class _AuthError(ValueError):
 
 class _RiskError(ValueError):
     pass
+
+
+class _RateLimitError(ValueError):
+    """接口限流耗尽：属于可重试的平台失败，不等同于风控或验证码。"""
 
 
 class _ApiError(ValueError):
@@ -267,8 +311,10 @@ def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> Va
     combined = " ".join(item for item in raw_messages if item)
     code = str(data.get("code", "unknown")).strip()
     lowered = combined.lower()
-    if any(marker in lowered for marker in ("频繁", "风控", "安全验证", "captcha")):
+    if any(marker in lowered for marker in ("风控", "安全验证", "captcha")):
         return _RiskError(f"{stage}触发风控：{message}")
+    if code in ("429", "-429") or "频繁" in lowered or "rate limit" in lowered:
+        return _RateLimitError(f"{stage}触发限流：{message}")
     # 上游部分接口把提示放在 message 字段（msg 为空或为默认文案），且云异环
     # 用的是“登陆失效”而非“登录失效”，这里合并两个字段一起判断，并覆盖 402 / 10004 过期码。
     if code in ("401", "4011", "402", "403", "10004", "22") or any(
@@ -325,32 +371,37 @@ class TaygedoProvider:
         client: httpx.AsyncClient,
         method: str,
         url: str,
+        *,
+        allow_ua_fallback: bool = True,
+        resign: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
         """发送请求。
 
-        - HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试并在重试前刷新 ds；
+        - HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试；
+        - 每次重试（含切换备用 UA 的首次请求）前重新生成 ds，以及调用方提供的
+          body/query 时间戳签名（resign），避免退避后签名过期；
         - 响应疑似被 UA / WAF 拦截（403 HTML、5xx、2xx 非 JSON/空壳）时，
-          切到备用 UA 再试一次，避免一次风控页直接判成鉴权失败。
+          切到备用 UA 再试一次，避免一次风控页直接判成鉴权失败；
+          短信发送等非幂等接口可通过 ``allow_ua_fallback=False`` 禁用此重试。
         """
 
         headers = kwargs.get("headers")
         attempts: list[dict[str, Any]] = [kwargs]
-        fallback_ua = _fallback_user_agent(headers)
+        fallback_ua = _fallback_user_agent(headers) if allow_ua_fallback else ""
         if fallback_ua:
             attempts.append({**kwargs, "headers": swap_user_agent(headers, fallback_ua)})
         response: httpx.Response | None = None
+        sent = False
         for index, attempt_kwargs in enumerate(attempts):
             for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
-                request_kwargs = attempt_kwargs
-                current_headers = attempt_kwargs.get("headers")
-                if attempt and isinstance(current_headers, dict) and current_headers.get("ds"):
-                    # ds 含时间戳，重试前重新生成，避免退避等待后签名过期。
-                    request_kwargs = {
-                        **attempt_kwargs,
-                        "headers": {**current_headers, "ds": _make_ds()},
-                    }
+                request_kwargs = (
+                    _refresh_signed_kwargs(attempt_kwargs, resign)
+                    if sent
+                    else attempt_kwargs
+                )
                 response = await client.request(method, url, **request_kwargs)
+                sent = True
                 if response.status_code != 429:
                     break
                 if attempt >= RATE_LIMIT_MAX_RETRIES:
@@ -461,7 +512,7 @@ class TaygedoProvider:
                             results.append(
                                 await self._coin_tasks(client, access_token, uid, device_id)
                             )
-                    except (_AuthError, _RiskError) as exc:
+                    except (_AuthError, _RiskError, _RateLimitError) as exc:
                         auth_error = exc
                 if coin_enabled and not (access_token and uid) and auth_error is None:
                     results.append(
@@ -476,6 +527,8 @@ class TaygedoProvider:
                 if "cloud" in enabled and credential.get("cloudToken") and credential.get("cloudUserId"):
                     results.extend(await self._cloud(client, credential, account_name))
                 if auth_error is not None:
+                    if isinstance(auth_error, _RateLimitError):
+                        raise SignError(str(auth_error), code=ERR_PLATFORM, retryable=True)
                     if isinstance(auth_error, _RiskError):
                         raise SignError(str(auth_error), code=ERR_CAPTCHA, retryable=True)
                     if credential.get("refreshToken"):
@@ -508,6 +561,8 @@ class TaygedoProvider:
             raise
         except _AuthError as exc:
             raise SignError(str(exc), code=ERR_AUTH, retryable=False) from exc
+        except _RateLimitError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _RiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except httpx.HTTPError as exc:
@@ -611,6 +666,8 @@ class TaygedoProvider:
                 SEND_SMS_CODE_URL,
                 data=data,
                 headers=self._sms_headers(),
+                allow_ua_fallback=False,
+                resign=_resign_laohu_sms,
             )
         payload = _read_json(response, "塔吉多发送短信验证码")
         message = str(payload.get("message") or payload.get("msg") or "").strip()
@@ -651,6 +708,8 @@ class TaygedoProvider:
                 CHECK_SMS_CODE_URL,
                 data=data,
                 headers=self._sms_headers(),
+                allow_ua_fallback=False,
+                resign=_resign_laohu_sms,
             )
         payload = _read_json(response, "塔吉多校验短信验证码")
         message = str(payload.get("message") or payload.get("msg") or "").strip()
@@ -694,6 +753,8 @@ class TaygedoProvider:
                 SMS_LOGIN_URL,
                 data=data,
                 headers=self._sms_headers(),
+                allow_ua_fallback=False,
+                resign=lambda payload: _resign_laohu_sms(payload, time_ms=True),
             )
             payload = _read_json(response, "塔吉多短信登录")
             result = payload.get("result")
@@ -859,7 +920,7 @@ class TaygedoProvider:
             if not _is_code(data.get("code"), 0):
                 raise _api_error("塔吉多游戏角色卡", response, data)
             roles = _normalize_roles(_extract_roles(data.get("data")))
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             issue = _role_issue("游戏角色卡", response, exc)
@@ -880,7 +941,7 @@ class TaygedoProvider:
                 data = _read_json(response, f"塔吉多角色({game_id})")
                 if not _is_code(data.get("code"), 0):
                     err = _api_error(f"塔吉多角色({game_id})", response, data)
-                    if isinstance(err, (_AuthError, _RiskError)):
+                    if isinstance(err, (_AuthError, _RiskError, _RateLimitError)):
                         raise err
                     issue = _role_issue(f"角色查询({game_id})", response, err)
                     issues.append(issue)
@@ -895,7 +956,7 @@ class TaygedoProvider:
                         item = {**item, "gameId": game_id}
                     normalized = _normalize_roles([item])
                     roles.extend(normalized)
-            except (_AuthError, _RiskError):
+            except (_AuthError, _RiskError, _RateLimitError):
                 raise
             except Exception as exc:  # noqa: BLE001
                 issue = _role_issue(f"角色查询({game_id})", response, exc)
@@ -944,7 +1005,7 @@ class TaygedoProvider:
                 reason=message or f"HTTP {response.status_code}",
                 optional=True,
             )
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return GameResult(
@@ -987,7 +1048,7 @@ class TaygedoProvider:
                     detail = await self._post_full(client, headers, post_id)
                     browsed.append({**post, **detail, "postId": post_id})
                     done["browse"] += 1
-                except (_AuthError, _RiskError):
+                except (_AuthError, _RiskError, _RateLimitError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"浏览帖子失败：{exc}")
@@ -1006,7 +1067,7 @@ class TaygedoProvider:
                 try:
                     await self._like_post(client, headers, post_id)
                     done["like"] += 1
-                except (_AuthError, _RiskError):
+                except (_AuthError, _RiskError, _RateLimitError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"点赞帖子失败：{exc}")
@@ -1028,7 +1089,7 @@ class TaygedoProvider:
                             client, headers, str(share_post["postId"])
                         )
                         done["share"] += 1
-                    except (_AuthError, _RiskError):
+                    except (_AuthError, _RiskError, _RateLimitError):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         errors.append(f"分享帖子失败：{exc}")
@@ -1057,6 +1118,14 @@ class TaygedoProvider:
             )
         except _AuthError:
             raise
+        except _RateLimitError as exc:
+            return GameResult(
+                key=key,
+                name=name,
+                status=RESULT_FAILED,
+                reason=str(exc),
+                optional=True,
+            )
         except _RiskError as exc:
             return GameResult(
                 key=key,
@@ -1261,7 +1330,7 @@ class TaygedoProvider:
             data = _read_json(response, "塔吉多塔塔币状态")
             if not _is_code(data.get("code"), 0):
                 err = _api_error("塔吉多塔塔币状态", response, data)
-                if isinstance(err, (_AuthError, _RiskError)):
+                if isinstance(err, (_AuthError, _RiskError, _RateLimitError)):
                     raise err
                 return ""
             if not isinstance(data.get("data"), dict):
@@ -1277,7 +1346,7 @@ class TaygedoProvider:
                 gold = _to_optional_int(state.get(field))
                 if gold is not None:
                     return f"塔塔币 {gold}"
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception:  # noqa: BLE001
             return ""
@@ -1343,7 +1412,7 @@ class TaygedoProvider:
                 status=status,
                 reward=_format_rewards(reward_map, day_index),
             )
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return GameResult(key=key, name=display, status=RESULT_FAILED, reason=str(exc))
@@ -1387,6 +1456,7 @@ class TaygedoProvider:
                 },
                 data=params,
                 timeout=self._timeout,
+                resign=_resign_cloud_params,
             )
             data = _read_json(response, "云异环时长")
             result = data.get("result")
@@ -1413,7 +1483,7 @@ class TaygedoProvider:
                     reason="今日未检测到新增的云异环每日首登时长",
                 )
             ]
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return [

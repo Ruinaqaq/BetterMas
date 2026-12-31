@@ -1772,7 +1772,7 @@ def test_cloud_genshin_rechecks_wallet_after_delay_when_no_gain(sf):
     assert len(waits) == 2 and 3.0 <= waits[1] <= 6.0
 
 
-def test_cloud_genshin_rate_limit_exhausted_maps_to_captcha_error(sf):
+def test_cloud_genshin_rate_limit_exhausted_maps_to_retryable_platform_error(sf):
     wallet_calls = [0]
     waits, sleep = _recording_sleep()
     handler = httpx.MockTransport(
@@ -1793,7 +1793,8 @@ def test_cloud_genshin_rate_limit_exhausted_maps_to_captcha_error(sf):
                 )
             )
         )
-    assert excinfo.value.code == sf.state.ERR_CAPTCHA
+    # 限流重试耗尽映射成可重试的平台失败，不再占用验证码等待周期
+    assert excinfo.value.code == sf.state.ERR_PLATFORM
     assert excinfo.value.retryable is True
     assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
     assert wallet_calls[0] == 3
@@ -1824,7 +1825,7 @@ def test_kuro_rate_limit_retries_with_retry_after(sf):
     assert waits == [1.0]
 
 
-def test_kuro_rate_limit_exhausted_maps_to_captcha_error(sf):
+def test_kuro_rate_limit_exhausted_maps_to_retryable_platform_error(sf):
     calls: list[httpx.Request] = []
     waits, sleep = _recording_sleep()
 
@@ -1843,7 +1844,7 @@ def test_kuro_rate_limit_exhausted_maps_to_captcha_error(sf):
     )
     with pytest.raises(sf.state.SignError) as excinfo:
         asyncio.run(provider.sign(ctx))
-    assert excinfo.value.code == sf.state.ERR_CAPTCHA
+    assert excinfo.value.code == sf.state.ERR_PLATFORM
     assert excinfo.value.retryable is True
     assert "频率限制" in str(excinfo.value) and "429" in str(excinfo.value)
     assert len(calls) == 3
@@ -1906,7 +1907,7 @@ def test_taygedo_http_429_exhausted_reports_rate_limit(sf):
     assert response.status_code == 429
     assert len(calls) == 3
     assert waits == [1.0, 1.0]
-    with pytest.raises(sf.taygedo._RiskError) as excinfo:
+    with pytest.raises(sf.taygedo._RateLimitError) as excinfo:
         sf.taygedo._read_json(response, "塔吉多测试")
     assert "频繁" in str(excinfo.value) and "429" in str(excinfo.value)
 
@@ -2146,3 +2147,237 @@ def test_skland_grant_rate_limit_retries_without_ua_switch(sf):
     assert len(calls) == 2
     assert waits == [1.0]
     assert calls[0].headers["user-agent"] == calls[1].headers["user-agent"]
+
+
+# ── 评审修复回归：限流语义、云钱包入账、短信防重发、签名刷新、凭据恢复状态机 ──
+
+
+def test_cloud_genshin_counts_initial_send_freetime(sf):
+    wallet_calls = [0]
+    waits, sleep = _recording_sleep()
+    handler = _cloud_genshin_handler(wallet_calls, [(115, 15), (115, 0)])
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    provider._sleep = sleep
+    account = _cloud_genshin_account(sf)
+    outcome = asyncio.run(
+        provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_genshin",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+    )
+    result = outcome.results[0]
+    # 首次查钱包就已带 send_freetime=15，后续查询归零也不能漏判成本次已发放
+    assert result.status == sf.state.RESULT_SUCCESS
+    assert result.reward == "新增 15 分钟"
+    assert wallet_calls[0] == 2
+    assert waits == [1.0]
+
+
+def test_cloud_genshin_caps_gained_minutes_at_wallet_limit(sf):
+    wallet_calls = [0]
+    waits, sleep = _recording_sleep()
+    handler = _cloud_genshin_handler(wallet_calls, [(590, 0), (600, 15)])
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    provider._sleep = sleep
+    account = _cloud_genshin_account(sf)
+    outcome = asyncio.run(
+        provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_genshin",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+    )
+    result = outcome.results[0]
+    # 600 分钟封顶：实际从 590 到 600 只入账 10 分钟，不能按 send_freetime=15 虚报
+    assert result.status == sf.state.RESULT_SUCCESS
+    assert result.reward == "新增 10 分钟"
+    assert wallet_calls[0] == 2
+    assert waits == [1.0]
+
+
+def test_kuro_sms_send_does_not_retry_with_fallback_ua_on_5xx(sf):
+    calls: list[httpx.Request] = []
+    provider = sf.kuro.KuroProvider(
+        transport=httpx.MockTransport(
+            lambda request: (calls.append(request), httpx.Response(504, text="<html>gateway</html>"))[1]
+        )
+    )
+    verification = {
+        "captcha_id": sf.kuro.KURO_CAPTCHA_ID,
+        "lot_number": "lot-1",
+        "pass_token": "pass-1",
+        "gen_time": "1700000000",
+        "captcha_output": "out-1",
+    }
+    with pytest.raises(ValueError):
+        asyncio.run(
+            provider.send_login_sms("13800138000", verification, "dev1", "dist1")
+        )
+    # 非幂等发送接口收到 5xx/空响应时不能自动切 UA 再 POST 一次，避免重复发短信
+    assert len(calls) == 1
+
+
+def test_taygedo_sms_send_does_not_retry_with_fallback_ua_on_5xx(sf):
+    calls: list[httpx.Request] = []
+    provider = sf.taygedo.TaygedoProvider(
+        transport=httpx.MockTransport(
+            lambda request: (calls.append(request), httpx.Response(504, text="<html>gateway</html>"))[1]
+        ),
+        sleep=lambda _seconds: None,
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(provider.send_login_sms("13800138000", "device-1"))
+    assert len(calls) == 1
+
+
+def test_taygedo_ua_fallback_refreshes_ds_and_signature(sf):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(403, text="<html>blocked by waf</html>")
+        return httpx.Response(200, json={"code": 0, "data": {}})
+
+    provider = sf.taygedo.TaygedoProvider(sleep=lambda _seconds: None)
+    tg = sf.taygedo
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._send(
+                client,
+                "POST",
+                "https://bbs-api.tajiduo.com/test",
+                headers={"ds": "stale-ds", "user-agent": tg.APP_USER_AGENT},
+                data={"t": "1", "sign": "old-sign", "foo": "bar"},
+                resign=tg._resign_laohu_sms,
+                timeout=5.0,
+            )
+
+    response = asyncio.run(run())
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert calls[0].headers["ds"] == "stale-ds"
+    assert calls[1].headers["user-agent"] == tg.APP_FALLBACK_USER_AGENT
+    assert calls[1].headers["ds"] != "stale-ds"
+    form = parse_qs(calls[1].content.decode("utf-8"))
+    assert form["t"][0] != "1"
+    payload = {key: value[0] for key, value in form.items() if key != "sign"}
+    assert form["sign"][0] == tg._laohu_sms_sign(payload)
+    cloud = tg._resign_cloud_params({"t": "1", "sign": "old", "appId": "10597"})
+    cloud_payload = {key: value for key, value in cloud.items() if key != "sign"}
+    assert cloud["t"] != "1"
+    assert cloud["sign"] == tg._md5_join(cloud_payload, tg.CLOUD_APP_KEY)
+
+
+def test_skland_sign_reissues_cred_after_refresh_then_10002(sf, monkeypatch):
+    events: list[str] = []
+    binding_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_calls
+        path = request.url.path
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"})
+        if path == "/api/v1/auth/refresh":
+            events.append("refresh")
+            return httpx.Response(
+                200, json={"code": 0, "message": "OK", "data": {"token": "refreshed-token"}}
+            )
+        if path == "/user/oauth2/v2/grant":
+            events.append("grant")
+            return httpx.Response(200, json={"status": 0, "data": {"code": "grant-1"}})
+        if path == "/web/v1/user/auth/generate_cred_by_code":
+            events.append("cred_by_code")
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"token": "fresh-token", "cred": "fresh-cred", "userId": "uid-1"},
+                },
+            )
+        if path == "/api/v1/game/player/binding":
+            binding_calls += 1
+            if binding_calls == 1:
+                return httpx.Response(
+                    200, json={"code": 10000, "message": "请求异常", "data": None}
+                )
+            if binding_calls == 2:
+                # 续期成功后上游改口报 10002：仍应继续用 OAuth Token 重签 cred 一次
+                return httpx.Response(
+                    200, json={"code": 10002, "message": "请重新登录", "data": None}
+                )
+            assert request.headers.get("cred") == "fresh-cred"
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "arknights",
+                                "bindingList": [
+                                    {"uid": "123", "gameId": "1", "nickName": "博士"}
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if path == "/api/v1/game/attendance":
+            assert request.headers.get("cred") == "fresh-cred"
+            return httpx.Response(200, json={"code": 0, "data": {"awards": []}})
+        return httpx.Response(404)
+
+    provider, ctx, updates = _skland_sign_harness(sf, monkeypatch, handler)
+    outcome = asyncio.run(provider.sign(ctx))
+    assert outcome.results[0].status == sf.state.RESULT_SUCCESS
+    assert events == ["refresh", "grant", "cred_by_code"]
+    assert binding_calls == 3
+    assert updates and json.loads(updates[0][1])["cred"] == "fresh-cred"
+
+
+def test_skland_device_fingerprint_rate_limit_does_not_switch_browser_ua(
+    sf, monkeypatch
+):
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        # 冷却时间大于上限，_send_with_rate_limit 不实际等待直接返回最后一次 429
+        return httpx.Response(429, headers={"Retry-After": "60"})
+
+    monkeypatch.setattr(sf.skland, "_device_cache", None)
+    monkeypatch.setattr(sf.skland, "_device_lock", None)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await sf.skland._device_id(client, force=True)
+
+    with pytest.raises(sf.skland._RateLimitError) as excinfo:
+        asyncio.run(run())
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    # 429 是限流而非设备指纹解析失败，不能切换下一个浏览器 UA 重试
+    assert len(calls) == 1
+
+
+def test_skland_sms_send_does_not_retry_with_fallback_ua_on_5xx(sf, monkeypatch):
+    calls: list[httpx.Request] = []
+
+    async def fake_device(_client):
+        return "Bdevice-skland"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(504, text="<html>gateway timeout</html>")
+
+    monkeypatch.setattr(sf.skland, "_device_id", fake_device)
+    provider = sf.skland.SklandProvider(transport=httpx.MockTransport(handler))
+    with pytest.raises(ValueError):
+        asyncio.run(provider.send_login_sms("13800138000", "device-1"))
+    assert len(calls) == 1

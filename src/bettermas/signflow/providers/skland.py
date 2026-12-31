@@ -378,6 +378,10 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
                     payload = _decode_json_object(response)
                     if payload.get("code") != 1901:
                         break
+            except _RateLimitError:
+                # HTTP 429 已在 _send_with_rate_limit 退避重试过，仍限流时直接上抛，
+                # 不能当成“响应无法解析”去切换浏览器 UA 重试。
+                raise
             except ValueError:
                 if ua_index + 1 >= len(BROWSER_USER_AGENTS):
                     raise
@@ -411,7 +415,7 @@ def _decode_json_object(response: httpx.Response) -> dict[str, Any]:
     """只解码 JSON 对象，不校验业务状态码（设备验证 / 扫码状态接口状态码非 0）。"""
 
     if response.status_code == 429:
-        raise ValueError("森空岛接口触发限流（HTTP 429），请稍后再试")
+        raise _RateLimitError("森空岛接口触发限流（HTTP 429），请稍后再试")
     try:
         payload = response.json()
     except (ValueError, UnicodeError) as exc:
@@ -451,6 +455,10 @@ class _AuthExpired(ValueError):
     def __init__(self, message: str, *, relogin: bool = False) -> None:
         super().__init__(message)
         self.relogin = relogin
+
+
+class _RateLimitError(ValueError):
+    """HTTP 429 限流耗尽：不是响应解析失败，也不是 UA 风控信号。"""
 
 
 def is_already_signed(payload: dict[str, Any]) -> bool:
@@ -661,9 +669,16 @@ async def _post_with_ua_fallback(
     json_body: dict[str, Any],
     header_variants: list[dict[str, str]],
     sleep: Callable[[float], Any] | None = None,
+    allow_ua_fallback: bool = True,
 ) -> httpx.Response:
-    """POST 到鹰角通行证接口；HTTP 429 先退避重试，疑似被 UA / 风控拦截时换下一套请求头重试。"""
+    """POST 到鹰角通行证接口；HTTP 429 先退避重试，疑似被 UA / 风控拦截时换下一套请求头重试。
 
+    短信发送等非幂等接口传入 ``allow_ua_fallback=False``：5xx/空响应可能代表上游已处理
+    请求，自动切换 UA 再 POST 会导致重复发短信。
+    """
+
+    if not allow_ua_fallback:
+        header_variants = header_variants[:1]
     response: httpx.Response | None = None
     for index, headers in enumerate(header_variants):
         response = await _send_with_rate_limit(
@@ -775,7 +790,7 @@ async def _signed_request(
             sleep=sleep,
         )
         if response.status_code == 429:
-            raise ValueError("森空岛接口触发限流（HTTP 429），请稍后再试")
+            raise _RateLimitError("森空岛接口触发限流（HTTP 429），请稍后再试")
         try:
             payload = response.json()
         except (ValueError, UnicodeError):
@@ -1035,21 +1050,24 @@ class SklandProvider:
         """
 
         ua = _UaState()
+        reissued = False
         try:
             try:
                 return await self._run(client, device, credential, enabled, ua), credential
             except _AuthExpired as exc:
-                credential = await self._recover_credential(
+                credential, reissued = await self._recover_credential(
                     client, device, credential, relogin=exc.relogin
                 )
                 ua.index = 0
             try:
                 return await self._run(client, device, credential, enabled, ua), credential
             except _AuthExpired as exc:
-                if exc.relogin or not credential["oauthToken"]:
+                if reissued or not credential["oauthToken"]:
                     raise
-                # signToken 续期后仍被拒，说明 cred 本身也失效了：用 OAuth Token 重签一次
+                # signToken 续期后仍被拒（例如续期成功后变成 10002），说明 cred 本身
+                # 也失效了：用 OAuth Token 重签一次，而不是直接放弃恢复流程。
                 credential = await self._issue_credential(client, device, credential["oauthToken"])
+                reissued = True
                 ua.index = 0
                 return await self._run(client, device, credential, enabled, ua), credential
         except _AuthExpired as exc:
@@ -1076,14 +1094,19 @@ class SklandProvider:
         credential: dict[str, str],
         *,
         relogin: bool,
-    ) -> dict[str, str]:
+    ) -> tuple[dict[str, str], bool]:
+        """恢复凭据，返回 (新凭据, 是否已重新换取 cred)。"""
+
         if not relogin and credential["cred"] and credential["token"]:
             try:
-                return await self._refresh(client, credential)
+                return await self._refresh(client, credential), False
             except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
                 logger.info("bettermas.signflow: 森空岛 signToken 续期失败，尝试重新换取 cred")
         if credential["oauthToken"]:
-            return await self._issue_credential(client, device, credential["oauthToken"])
+            return (
+                await self._issue_credential(client, device, credential["oauthToken"]),
+                True,
+            )
         raise SignError("森空岛登录凭据已失效，请重新登录", code=ERR_AUTH, retryable=False)
 
     async def _refresh(
@@ -1376,6 +1399,7 @@ class SklandProvider:
                 json_body=body,
                 header_variants=_hypergryph_header_variants(str(device or "")),
                 sleep=self._sleep,
+                allow_ua_fallback=False,
             )
         payload = _decode_json_object(response)
         data = payload.get("data")
@@ -1408,6 +1432,7 @@ class SklandProvider:
                 json_body={"phone": phone_value, "code": code_value},
                 header_variants=_hypergryph_header_variants(str(device or "")),
                 sleep=self._sleep,
+                allow_ua_fallback=False,
             )
             payload = _decode_json_object(response)
             data = payload.get("data")

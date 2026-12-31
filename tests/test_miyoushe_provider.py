@@ -887,7 +887,7 @@ def test_miyoushe_rate_limit_retries_with_retry_after_and_backoff(sfmys):
     assert sleeps and all(seconds >= 0.4 for seconds in sleeps)
 
 
-def test_miyoushe_rate_limit_exhausted_marks_role_risk(sfmys):
+def test_miyoushe_rate_limit_exhausted_marks_role_failed(sfmys):
     mys = sfmys.miyoushe
     info_calls = {"count": 0}
 
@@ -914,9 +914,39 @@ def test_miyoushe_rate_limit_exhausted_marks_role_risk(sfmys):
     outcome = __import__("asyncio").run(provider.sign(ctx))
     rows = outcome.results
     assert [row.name for row in rows] == ["原神"]
-    assert rows[0].status == sfmys.state.RESULT_RISK
+    # 限流重试耗尽是普通可重试失败，不能标成风控（否则引擎会等次日验证码周期）
+    assert rows[0].status == sfmys.state.RESULT_FAILED
     assert "限流" in rows[0].reason and "429" in rows[0].reason
     assert info_calls["count"] == 3  # 首次 + 最多 2 次重试
+
+
+def test_miyoushe_role_discovery_rate_limit_exhausted_is_retryable_platform(sfmys):
+    mys = sfmys.miyoushe
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            calls["count"] += 1
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "1"},
+                json={"retcode": -1, "message": "too many requests"},
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    with pytest.raises(sfmys.state.SignError) as excinfo:
+        __import__("asyncio").run(provider.sign(ctx))
+    assert excinfo.value.code == sfmys.state.ERR_PLATFORM
+    assert excinfo.value.retryable is True
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert calls["count"] == 3
 
 
 def test_miyoushe_sign_not_confirmed_is_failure(sfmys):

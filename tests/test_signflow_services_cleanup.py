@@ -430,6 +430,90 @@ def test_skland_arknights_service_falls_back_to_alt_ua_after_10000(sf, tmp_path,
     assert binding_uas[-1] == fallback["user_agent"]
 
 
+def test_arknights_service_reissues_cred_after_refresh_then_10002(sf, tmp_path, monkeypatch):
+    events: list[str] = []
+    binding_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_calls
+        path = request.url.path
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"})
+        if path == "/api/v1/auth/refresh":
+            events.append("refresh")
+            return httpx.Response(
+                200, json={"code": 0, "message": "OK", "data": {"token": "refreshed-token"}}
+            )
+        if path == "/user/oauth2/v2/grant":
+            events.append("grant")
+            return httpx.Response(200, json={"status": 0, "data": {"code": "grant-1"}})
+        if path == "/web/v1/user/auth/generate_cred_by_code":
+            events.append("cred_by_code")
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"token": "fresh-token", "cred": "fresh-cred", "userId": "uid-1"},
+                },
+            )
+        if path.endswith("/binding"):
+            binding_calls += 1
+            if binding_calls == 1:
+                return httpx.Response(
+                    200, json={"code": 10000, "message": "请求异常", "data": None}
+                )
+            if binding_calls == 2:
+                return httpx.Response(
+                    200, json={"code": 10002, "message": "请重新登录", "data": None}
+                )
+            assert request.headers.get("cred") == "fresh-cred"
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "arknights",
+                                "bindingList": [{"uid": "12345", "nickName": "博士"}],
+                            }
+                        ]
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async def fake_device(client):
+        return "B-test-device"
+
+    async def fake_sync(client):
+        return None
+
+    monkeypatch.setattr(sf.arknights, "_device_id", fake_device)
+    monkeypatch.setattr(sf.arknights, "_sync_server_time", fake_sync)
+    monkeypatch.setattr(sf.skland, "_server_clock", None)
+
+    service = sf.service.SignFlowService(tmp_path, codec=_FakeCodec())
+    service.accounts.upsert(
+        sf.accounts.AccountRecord(
+            uid="u1",
+            name="账号一",
+            SklandToken=json.dumps(
+                {"oauthToken": "oauth-1", "cred": "cred1", "token": "tok1", "userId": "uid-1"}
+            ),
+        ),
+        persist=False,
+    )
+    arknights = sf.arknights.ArknightsService(service, transport=httpx.MockTransport(handler))
+
+    roles = asyncio.run(arknights.roles())
+    assert roles == [{"account_uid": "u1", "game_uid": "12345", "name": "博士"}]
+    assert events == ["refresh", "grant", "cred_by_code"]
+    assert binding_calls == 3
+    updated = service.accounts.get("u1").SklandToken
+    assert json.loads(updated)["cred"] == "fresh-cred"
+
+
 def test_arknights_service_signed_get_rate_limit_retries(sf):
     calls: list[httpx.Request] = []
     waits: list[float] = []

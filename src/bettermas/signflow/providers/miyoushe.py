@@ -283,6 +283,10 @@ class _RateLimited(_RiskResponse):
         self.retry_after = retry_after
 
 
+class _RateLimitExhausted(Exception):
+    """限流重试耗尽：属于可重试的平台失败，不等同于风控或人机验证。"""
+
+
 class _AuthExpired(Exception):
     """登录态失效，可尝试用 stoken / cookie_token_v2 刷新。"""
 
@@ -739,6 +743,15 @@ class MiyousheProvider:
                         results.append(
                             await self._game_with_refresh(client, ctx, state, game, role, pacer=pacer)
                         )
+                    except (_RateLimited, _RateLimitExhausted) as exc:
+                        results.append(
+                            GameResult(
+                                key=_role_key(game.id, str(role.get("game_uid") or "")),
+                                name=game.name,
+                                status=RESULT_FAILED,
+                                reason=str(exc) or "接口限流，请稍后重试",
+                            )
+                        )
                     except _RiskResponse as exc:
                         results.append(
                             GameResult(
@@ -755,6 +768,12 @@ class MiyousheProvider:
                 return Outcome(results=results)
         except SignError:
             raise
+        except (_RateLimited, _RateLimitExhausted) as exc:
+            raise SignError(
+                str(exc),
+                code=ERR_PLATFORM,
+                retryable=True,
+            ) from exc
         except _RiskResponse as exc:
             raise SignError(
                 str(exc) or "接口返回异常，疑似触发风控",
@@ -883,7 +902,7 @@ class MiyousheProvider:
         retries = 0
         while True:
             if pacer is not None and not await pacer.wait():
-                raise _RiskResponse("米游社请求过于频繁，冷却等待超过 30 秒")
+                raise _RateLimitExhausted("米游社请求过于频繁，冷却等待超过 30 秒")
             request_headers = headers() if callable(headers) else dict(headers)
             try:
                 payload, response = await self._request_json(
@@ -899,7 +918,7 @@ class MiyousheProvider:
                 if wait is None:
                     wait = float(2 << retries) + random.uniform(0, 0.5)
                 if retries >= MAX_RATE_LIMIT_RETRIES or pacer is None or not pacer.defer(wait):
-                    raise _RiskResponse(
+                    raise _RateLimitExhausted(
                         f"米游社接口限流（HTTP 429），重试 {retries} 次后仍未恢复"
                     ) from exc
                 retries += 1
@@ -907,7 +926,7 @@ class MiyousheProvider:
             if _retcode(payload) == RATE_LIMIT_RETCODE:
                 wait = float(2 << retries) + random.uniform(0, 0.5)
                 if retries >= MAX_RATE_LIMIT_RETRIES or pacer is None or not pacer.defer(wait):
-                    raise _RiskResponse("米游社接口限流（retcode=-500004），重试后仍未恢复")
+                    raise _RateLimitExhausted("米游社接口限流（retcode=-500004），重试后仍未恢复")
                 retries += 1
                 continue
             return payload, response

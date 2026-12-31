@@ -313,7 +313,7 @@ def test_taygedo_role_fallback_risk_not_swallowed(sf):
         if path == "/apihub/api/getGameRecordCard":
             return _json({"code": 0, "data": []})
         if path == "/usercenter/api/v2/getGameRoles":
-            return _json({"code": 429, "msg": "请求过于频繁，请稍后再试"})
+            return _json({"code": 1, "msg": "触发风控，请稍后再试"})
         raise AssertionError(f"unexpected request {request.method} {request.url}")
 
     provider = tg.TaygedoProvider(
@@ -328,3 +328,29 @@ def test_taygedo_role_fallback_risk_not_swallowed(sf):
         asyncio.run(provider.sign(_ctx(sf, account)))
     assert exc_info.value.code == sf.state.ERR_CAPTCHA
     assert exc_info.value.retryable is True
+
+
+def test_taygedo_role_fallback_rate_limit_is_retryable_platform(sf):
+    tg = sf.taygedo
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/apihub/api/getGameRecordCard":
+            return _json({"code": 0, "data": []})
+        if path == "/usercenter/api/v2/getGameRoles":
+            return _json({"code": 429, "msg": "请求过于频繁，请稍后再试"})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = tg.TaygedoProvider(
+        transport=httpx.MockTransport(handler), sleep=_noop_sleep
+    )
+    account = sf.accounts.AccountRecord(
+        uid="acc-tg-role-rate-limit",
+        name="塔吉多账号",
+        TaygedoToken=_token(),
+    )
+    with pytest.raises(sf.state.SignError) as exc_info:
+        asyncio.run(provider.sign(_ctx(sf, account)))
+    assert exc_info.value.code == sf.state.ERR_PLATFORM
+    assert exc_info.value.retryable is True
+    assert "限流" in str(exc_info.value)
