@@ -1,13 +1,3 @@
-"""signflow 账号库：账号记录、凭据加解密适配与 ``accounts.json`` 存取。
-
-账号字段与 SignFlow 的 ``data/signflow/accounts.json`` 保持一致，迁移时可直接
-沿用；Token 在磁盘上由宿主凭据加密（DPAPI / macOS 钥匙串）保护，内存中为明文，
-对外公开视图只暴露「是否有值」，不返回任何密文或明文。
-
-模块顶层不导入 ``auto_mas_core``，只在真正构造 :class:`HostSecretCodec` 时
-延迟导入宿主工具，便于脱离宿主做单元测试。
-"""
-
 from __future__ import annotations
 
 import copy
@@ -25,11 +15,9 @@ logger = logging.getLogger("bettermas.signflow.accounts")
 
 ACCOUNTS_FILE = "accounts.json"
 ACCOUNTS_VERSION = 1
-DEVICE_FIELDS: tuple[str, ...] = ("miyoushe_device_id", "miyoushe_device_fp")
-
 
 class CredentialError(RuntimeError):
-    """凭据加解密不可用或解密失败；必须失败关闭，不能继续当作明文使用。"""
+    pass
 
 TOKEN_FIELDS: tuple[str, ...] = (
     "SklandToken",
@@ -51,9 +39,7 @@ _TOKEN_ALIASES: dict[str, str] = {
 _UID_MAX = 128
 _NAME_MAX = 80
 
-
 def _normalize_last_signed(value: Any) -> str:
-    """归一化旧签到时间；过滤旧版本 ``1999/2000`` 占位日期。"""
 
     if not value:
         return ""
@@ -62,24 +48,20 @@ def _normalize_last_signed(value: Any) -> str:
             if int(getattr(value, "year")) <= 2000:
                 return ""
             return value.isoformat()[:32]
-        except Exception:  # noqa: BLE001 - 非标准时间对象按空处理
+        except Exception:  # noqa: BLE001
             return ""
     text = str(value).strip()
     if text.startswith(("1999-", "2000-", "2000/")):
         return ""
     return text[:32]
 
-
 class SecretCodec(Protocol):
-    """凭据加解密适配：把明文字符串转成可落盘的密文字符串并还原。"""
 
     def protect(self, value: str) -> str: ...
 
     def reveal(self, value: str) -> str: ...
 
-
 class HostSecretCodec:
-    """复用宿主的 DPAPI / 钥匙串加密（与 ``encrypted()`` 字段同一套实现）。"""
 
     def __init__(self) -> None:
         try:
@@ -112,11 +94,10 @@ class HostSecretCodec:
             self._looks_like and self._looks_like(text)
         )
         if not encrypted:
-            # 旧来源的明文凭据直接返回；macOS 上宿主 decrypt 对无前缀明文会抛错。
             return text
         try:
             result = self._decrypt(text)
-        except Exception as error:  # noqa: BLE001 - 失败关闭，绝不把密文当凭据
+        except Exception as error:  # noqa: BLE001
             raise CredentialError("凭据解密失败，请重新填写该凭据") from error
         if result == text and encrypted:
             raise CredentialError("凭据解密失败，请重新填写该凭据")
@@ -124,12 +105,7 @@ class HostSecretCodec:
             raise CredentialError("凭据解密失败，请重新填写该凭据")
         return str(result or "")
 
-
 class PlainCodec:
-    """显式注入的测试 / 工具脚本编解码器：不做加密，原样存取。
-
-    运行时不再自动回退到该类；宿主加密不可用时 :func:`default_codec` 会抛错。
-    """
 
     def protect(self, value: str) -> str:
         return str(value or "")
@@ -137,20 +113,16 @@ class PlainCodec:
     def reveal(self, value: str) -> str:
         return str(value or "")
 
-
 def default_codec() -> SecretCodec:
-    """使用宿主加密；宿主不可用时失败关闭，绝不静默降级为明文落盘。"""
 
     try:
         return HostSecretCodec()
-    except Exception as error:  # noqa: BLE001 - 宿主 SDK 缺失 / 版本不兼容
+    except Exception as error:  # noqa: BLE001
         raise CredentialError(
             f"宿主凭据加密不可用（{type(error).__name__}: {error}），已拒绝读写签到凭据"
         ) from error
 
-
 def is_protected(value: str) -> bool:
-    """判断一个存储值是否已是密文（DPAPI、macOS 钥匙串或测试用 enc:）。"""
 
     text = str(value or "")
     return (
@@ -158,7 +130,6 @@ def is_protected(value: str) -> bool:
         or text.startswith("MACOS-KEYCHAIN-V1:")
         or text.startswith("enc:")
     )
-
 
 @dataclass(slots=True)
 class AccountRecord:
@@ -175,15 +146,10 @@ class AccountRecord:
     CloudGenshinToken: str = ""
     KuroToken: str = ""
     TaygedoToken: str = ""
-    # 解密失败的字段名（仅内存态，不落盘）：值为空，UI 据此提示重新填写。
     credential_errors: set[str] = field(default_factory=set)
-    # 解密失败字段的原始密文（仅内存态）：未重新填写前原样写回，避免保存其他字段时擦除可恢复密文。
     _stored_raw: dict[str, str] = field(default_factory=dict, repr=False)
 
-    # ── 凭据访问 ──
-
     def token(self, field_name: str) -> str:
-        """读取某个 Token 明文；字段名非法时抛 ValueError。"""
 
         canonical = normalize_token_field(field_name)
         if canonical is None:
@@ -203,21 +169,11 @@ class AccountRecord:
     def token_available(self) -> dict[str, bool]:
         return {name: bool(getattr(self, name)) for name in TOKEN_FIELDS}
 
-    # ── 开关 ──
-
     def switch(self, key: str, default: bool = True) -> bool:
-        """查询某个游戏开关；未配置的开关按开启处理。"""
 
         return bool(self.game_switches.get(str(key), default))
 
-    # ── 序列化 ──
-
     def to_storage(self, codec: SecretCodec) -> dict[str, Any]:
-        """落盘格式：Token 与米游社设备字段均经 codec 加密。
-
-        解密失败且用户尚未重新填写的字段，写回原始密文而不是空串，
-        避免切换开关 / 改名 / 其他平台刷新 Token 时永久擦除可恢复密文。
-        """
 
         def _serialize(name: str, value: str) -> str:
             text = str(value or "")
@@ -250,7 +206,6 @@ class AccountRecord:
 
     @classmethod
     def from_storage(cls, raw: Any, codec: SecretCodec) -> "AccountRecord | None":
-        """从落盘结构还原；缺 uid 的记录直接丢弃。"""
 
         if not isinstance(raw, dict):
             return None
@@ -289,7 +244,6 @@ class AccountRecord:
         return record
 
     def to_public(self) -> dict[str, Any]:
-        """对外视图：绝不包含 Token 明文或密文，只给是否已配置。"""
 
         return {
             "uid": self.uid,
@@ -306,20 +260,18 @@ class AccountRecord:
             "credentialErrors": sorted(self.credential_errors),
         }
 
-
 def _reveal_stored(
     codec: SecretCodec,
     stored: str,
     record: AccountRecord,
     field_name: str,
 ) -> str:
-    """解密单个落盘字段；失败时返回空串并标记，绝不返回密文。"""
 
     if not stored:
         return ""
     try:
         value = codec.reveal(stored)
-    except Exception:  # noqa: BLE001 - 单条凭据异常不影响其他字段
+    except Exception:  # noqa: BLE001
         record.credential_errors.add(field_name)
         record._stored_raw[field_name] = stored
         logger.warning("bettermas.signflow: 账号 %s 的 %s 解密失败", record.uid, field_name)
@@ -338,7 +290,6 @@ def _reveal_stored(
         record._stored_raw.pop(field_name, None)
     return str(value or "")
 
-
 def _snake(name: str) -> str:
     out: list[str] = []
     for index, char in enumerate(name):
@@ -347,18 +298,14 @@ def _snake(name: str) -> str:
         out.append(char.lower())
     return "".join(out)
 
-
 def normalize_token_field(name: str) -> str | None:
-    """把 Token 字段名（含常见别名 / 大小写）规整成规范名。"""
 
     text = str(name or "").strip()
     if text in TOKEN_FIELDS:
         return text
     return _TOKEN_ALIASES.get(text.lower())
 
-
 def record_from_mapping(raw: Any) -> AccountRecord | None:
-    """从外部来源（宿主配置 / YAML 快照）映射构造记录；Token 视为明文。"""
 
     if not isinstance(raw, dict):
         return None
@@ -422,16 +369,13 @@ def record_from_mapping(raw: Any) -> AccountRecord | None:
         setattr(record, name, str(value or ""))
     return record
 
-
 def _first(raw: dict[str, Any], keys: tuple[str, ...], default: Any) -> Any:
     for key in keys:
         if key in raw and raw[key] not in (None, ""):
             return raw[key]
     return default
 
-
 class AccountsStore:
-    """``accounts.json`` 的读写与增删改；线程安全（路由 / 后台任务共享）。"""
 
     def __init__(
         self,
@@ -451,8 +395,6 @@ class AccountsStore:
     @property
     def codec(self) -> SecretCodec:
         return self._codec
-
-    # ── 读写 ──
 
     def load(self) -> None:
         with self._lock:
@@ -483,7 +425,6 @@ class AccountsStore:
                     self._accounts[record.uid] = record
 
     def _backup_corrupt(self) -> None:
-        """损坏的 accounts.json 先改名备份为 ``.corrupt``，避免下次保存直接覆盖。"""
 
         if not self.file_path.exists():
             return
@@ -525,8 +466,6 @@ class AccountsStore:
                     pass
                 raise
 
-    # ── 查询 ──
-
     def all(self) -> list[AccountRecord]:
         with self._lock:
             return list(self._accounts.values())
@@ -547,8 +486,6 @@ class AccountsStore:
         with self._lock:
             return [record.to_public() for record in self._accounts.values()]
 
-    # ── 修改 ──
-
     def upsert(self, record: AccountRecord, *, persist: bool = True) -> AccountRecord:
         with self._lock:
             if not record.uid:
@@ -566,12 +503,6 @@ class AccountsStore:
         create: AccountRecord | None = None,
         persist: bool = True,
     ) -> AccountRecord | None:
-        """在账号库锁内原子完成「读取当前记录 → 副本修改 → 写回」。
-
-        ``mutator(record, is_new)`` 持有账号库锁执行；修改位于深拷贝上，抛异常
-        或校验失败时原账号不变、不落盘。这样不会用锁外取得的旧副本覆盖后台刚
-        刷新写入的 Token。
-        """
 
         key = str(uid)
         with self._lock:
@@ -615,8 +546,6 @@ class AccountsStore:
             self.save()
             return record
 
-    # 后台签到回调专用：只更新仍存在的账号，账号被删除后绝不重新插入。
-
     def update_token_if_exists(self, uid: str, field_name: str, value: str) -> bool:
         with self._lock:
             record = self._accounts.get(str(uid))
@@ -630,11 +559,6 @@ class AccountsStore:
     def update_token_if_unchanged(
         self, uid: str, field_name: str, expected: str, value: str
     ) -> str:
-        """仅当凭据仍等于 ``expected`` 时写回轮换后的值。
-
-        返回 ``missing`` / ``conflict`` / ``unchanged`` / ``saved``；比较与落盘都在
-        账号库锁内完成，避免森空岛养成查询刷新 Token 时覆盖用户刚改过的凭据。
-        """
 
         canonical = normalize_token_field(field_name)
         if canonical is None:
@@ -685,11 +609,6 @@ class AccountsStore:
         persist: bool = True,
         preserve_existing: bool = False,
     ) -> int:
-        """把外部来源的账号合并进来（按 uid 去重）；返回新增或更新的条数。
-
-        ``preserve_existing=True`` 用于旧版本社区功能关闭后的自动接管：只补齐账号库
-        缺失的账号、Token 与缓存字段，不覆盖用户已修改的名称 / 启用状态。
-        """
 
         changed = 0
         with self._lock:
@@ -715,7 +634,6 @@ class AccountsStore:
                 elif current.last_signed_on and str(current.last_signed_on).startswith(
                     ("1999-", "2000-", "2000/")
                 ):
-                    # 清理旧版本迁移留下的占位日期
                     current.last_signed_on = ""
                     merged = True
                 for attr in ("miyoushe_device_id", "miyoushe_device_fp", "coin_blocked_on"):
@@ -734,8 +652,6 @@ class AccountsStore:
                     if value and (replace_tokens or not getattr(current, name)):
                         current.set_token(name, value)
                         merged = True
-                # 来源中解密失败的字段：当前账号同字段为空时保留其原密文与错误标记，
-                # 避免合并后无法恢复来源里的密文。
                 failed_fields = set(incoming._stored_raw) | set(
                     incoming.credential_errors
                 )

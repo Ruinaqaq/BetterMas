@@ -1,9 +1,3 @@
-"""森空岛签到 Provider：明日方舟 / 明日方舟：终末地 角色签到 + 扫码登录。
-
-协议参考森空岛公开接口独立实现（MIT）。设备 ID 依赖鹰角网页端数美设备接口，
-使用 ``pycryptodome`` 完成 DES / AES / RSA 加密；缺少该依赖时会在运行时给出明确提示。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +13,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib import parse as urlparse
@@ -34,7 +28,6 @@ from ..state import (
     ERR_PLATFORM,
     RESULT_ALREADY,
     RESULT_FAILED,
-    RESULT_RISK,
     RESULT_SKIPPED,
     RESULT_SUCCESS,
     GameResult,
@@ -72,7 +65,6 @@ SCAN_TOKEN_URL = "https://as.hypergryph.com/user/auth/v1/token_by_scan_code"
 PHONE_CODE_URL = "https://as.hypergryph.com/general/v1/send_phone_code"
 PHONE_TOKEN_URL = "https://as.hypergryph.com/user/auth/v2/token_by_phone_code"
 
-# 数美设备指纹公开配置（协议事实常量）
 SM_CONFIG = {
     "organization": "UWXspnCCJN4sfYlNfqps",
     "appId": "default",
@@ -124,9 +116,6 @@ DES_RULE = {
     "vpw": (1, "r9924ab5", "ca"),
 }
 
-# 森空岛签名接口的客户端档案：User-Agent 与 platform / vName(vCode) 必须成套一致。
-# 主档为 iOS 客户端；备用档为旧版 Android 客户端头部（旧版参数校验宽松），
-# 当响应疑似被 UA / 风控拦截时自动切换，避免把 UA 问题误判成凭据失效。
 SIGNED_PROFILES: tuple[dict[str, str], ...] = (
     {
         "name": "ios-skland-1.21.0",
@@ -142,14 +131,11 @@ SIGNED_PROFILES: tuple[dict[str, str], ...] = (
         "vcode": "100001014",
     },
 )
-# 网页端（换取 cred）的浏览器 UA 档案：Chrome 为主，BROWSER_ENV 的 Edge UA 兜底。
 WEB_USER_AGENTS: tuple[str, ...] = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
     BROWSER_ENV["ua"],
 )
-# 数美设备指纹请求使用的浏览器 UA 档案；主 UA 必须与 BROWSER_ENV["ua"] 保持一致。
 BROWSER_USER_AGENTS: tuple[str, ...] = (BROWSER_ENV["ua"], WEB_USER_AGENTS[0])
-# 鹰角通行证接口 UA 档案：App WebView 为主，桌面浏览器 UA 兜底。
 HYPERGRYPH_USER_AGENTS: tuple[str, ...] = (
     "Mozilla/5.0 (Linux; Android 12; SM-A5560 Build/V417IR; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/101.0.4951.61 Safari/537.36; SKLand/1.52.1",
     BROWSER_ENV["ua"],
@@ -164,13 +150,11 @@ _session_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lo
 )
 _fallback_session_lock: asyncio.Lock | None = None
 
-
 def session_lock() -> asyncio.Lock:
-    """森空岛签到与练度查询共用会话锁，避免并发刷新互相作废签名 Token。"""
 
     try:
         loop = asyncio.get_running_loop()
-    except RuntimeError:  # pragma: no cover - 只会在无事件循环的异常调用路径触发
+    except RuntimeError:  # pragma: no cover
         loop = None
     if loop is None:
         global _fallback_session_lock
@@ -183,7 +167,6 @@ def session_lock() -> asyncio.Lock:
         _session_locks[loop] = lock
     return lock
 
-
 def _server_now() -> float:
     if _server_clock is not None:
         server_time, sampled = _server_clock
@@ -191,7 +174,6 @@ def _server_now() -> float:
         if 0 <= elapsed < _SERVER_TTL:
             return server_time + elapsed
     return time.time()
-
 
 def _update_server_clock(response: httpx.Response, payload: dict[str, Any] | None = None) -> None:
     global _server_clock
@@ -215,7 +197,6 @@ def _update_server_clock(response: httpx.Response, payload: dict[str, Any] | Non
     if value is not None:
         _server_clock = (value, time.monotonic())
 
-
 async def _sync_server_time(client: httpx.AsyncClient) -> None:
     if _server_clock is not None and 0 <= time.monotonic() - _server_clock[1] < _SERVER_TTL:
         return
@@ -232,10 +213,8 @@ async def _sync_server_time(client: httpx.AsyncClient) -> None:
     except httpx.HTTPError:
         pass
 
-
 def _md5(text: str) -> str:
     return hashlib.md5(text.encode("utf-8")).hexdigest()
-
 
 def _get_tn(obj: dict[str, Any]) -> str:
     parts: list[str] = []
@@ -250,16 +229,14 @@ def _get_tn(obj: dict[str, Any]) -> str:
         parts.append(value)
     return "".join(parts)
 
-
 def _cipher_modules():
     try:
         from Crypto.Cipher import AES, DES, PKCS1_v1_5
         from Crypto.PublicKey import RSA
         from Crypto.Util.Padding import pad
-    except Exception as exc:  # pragma: no cover - 依赖缺失时给出明确错误
+    except Exception as exc:  # pragma: no cover
         raise ValueError("森空岛签到需要 pycryptodome 依赖（Crypto 模块不可用）") from exc
     return AES, DES, PKCS1_v1_5, RSA, pad
-
 
 def _rsa_encrypt(message: str, public_key: str) -> str:
     _, _, PKCS1_v1_5, RSA, _ = _cipher_modules()
@@ -267,7 +244,6 @@ def _rsa_encrypt(message: str, public_key: str) -> str:
     key = RSA.import_key(f"-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----")
     encrypted = PKCS1_v1_5.new(key).encrypt(message.encode("utf-8"))
     return base64.b64encode(encrypted).decode()
-
 
 def _des_encrypt(message: str, key: str) -> str:
     _, DES, _, _, _ = _cipher_modules()
@@ -277,13 +253,11 @@ def _des_encrypt(message: str, key: str) -> str:
         data += b"\0"
     return base64.b64encode(DES.new(key_bytes, DES.MODE_ECB).encrypt(data)).decode()
 
-
 def _aes_encrypt(message: str, key: str) -> str:
     AES, _, _, _, pad = _cipher_modules()
     key_bytes = key.encode("utf-8")[:16].ljust(16, b"\0")
     cipher = AES.new(key_bytes, AES.MODE_CBC, b"0102030405060708")
     return cipher.encrypt(pad(message.encode("utf-8"), AES.block_size)).hex()
-
 
 def _gzip_object(obj: dict[str, Any]) -> str:
     raw = json.dumps(obj, separators=(", ", ": "))
@@ -292,9 +266,7 @@ def _gzip_object(obj: dict[str, Any]) -> str:
         compressed[9] = 19
     return base64.b64encode(bytes(compressed)).decode()
 
-
 def _device_profile_body(browser_ua: str) -> dict[str, Any]:
-    """按数美 web 协议构造设备指纹请求体；browser_ua 需与 HTTP 请求头 UA 保持一致。"""
 
     uid = str(uuid.uuid4())
     pri_id = _md5(uid)[:16]
@@ -347,7 +319,6 @@ def _device_profile_body(browser_ua: str) -> dict[str, Any]:
         "os": "web",
     }
 
-
 async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
     global _device_cache, _device_lock
     if _device_lock is None:
@@ -361,7 +332,6 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
         payload: dict[str, Any] = {}
         for ua_index, browser_ua in enumerate(BROWSER_USER_AGENTS):
             body = _device_profile_body(browser_ua)
-            # 设备指纹里的 ua 字段必须与 HTTP 头保持一致；裸 httpx 默认 UA 容易被数美判成机器流量
             headers = {
                 "Content-Type": "application/json",
                 "User-Agent": browser_ua,
@@ -379,8 +349,6 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
                     if payload.get("code") != 1901:
                         break
             except _RateLimitError:
-                # HTTP 429 已在 _send_with_rate_limit 退避重试过，仍限流时直接上抛，
-                # 不能当成“响应无法解析”去切换浏览器 UA 重试。
                 raise
             except ValueError:
                 if ua_index + 1 >= len(BROWSER_USER_AGENTS):
@@ -391,7 +359,6 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
             if payload.get("code") == 1100:
                 break
             if ua_index + 1 < len(BROWSER_USER_AGENTS):
-                # 非 1100 可能是浏览器 UA 与设备指纹不匹配被风控：换备用浏览器 UA 再试
                 logger.info(
                     "bettermas.signflow: 森空岛设备验证未通过（错误码 %s），切换浏览器 UA 重试",
                     payload.get("code", "未知"),
@@ -410,9 +377,7 @@ async def _device_id(client: httpx.AsyncClient, *, force: bool = False) -> str:
         _device_cache = (value, time.time())
         return value
 
-
 def _decode_json_object(response: httpx.Response) -> dict[str, Any]:
-    """只解码 JSON 对象，不校验业务状态码（设备验证 / 扫码状态接口状态码非 0）。"""
 
     if response.status_code == 429:
         raise _RateLimitError("森空岛接口触发限流（HTTP 429），请稍后再试")
@@ -424,7 +389,6 @@ def _decode_json_object(response: httpx.Response) -> dict[str, Any]:
         raise ValueError("森空岛接口响应格式异常")
     return payload
 
-
 def _json_object(response: httpx.Response, *, allow_already: bool = False) -> dict[str, Any]:
     payload = _decode_json_object(response)
     code = payload.get("code", payload.get("status"))
@@ -434,8 +398,6 @@ def _json_object(response: httpx.Response, *, allow_already: bool = False) -> di
         return payload
     if not response.is_success or str(code) not in ("0", "200"):
         message = str(payload.get("message") or payload.get("msg") or "").strip()
-        # 森空岛用 code 10000（message 为泛化的“请求异常”）表示 signToken 已失效，
-        # 10002 表示 cred 本身失效；两者都应走续期/重签流程，而不是当成普通失败。
         if str(code) in _AUTH_EXPIRED_CODES:
             raise _AuthExpired(
                 message or "森空岛登录凭据已失效",
@@ -446,20 +408,15 @@ def _json_object(response: httpx.Response, *, allow_already: bool = False) -> di
         raise ValueError(f"森空岛接口请求失败：{message or f'HTTP {response.status_code}'}")
     return payload
 
-
-# code -> 是否需要重新换取 cred（True 表示续期 token 无法恢复，需用 OAuth Token 重签）
 _AUTH_EXPIRED_CODES: dict[str, bool] = {"10000": False, "10002": True}
-
 
 class _AuthExpired(ValueError):
     def __init__(self, message: str, *, relogin: bool = False) -> None:
         super().__init__(message)
         self.relogin = relogin
 
-
 class _RateLimitError(ValueError):
-    """HTTP 429 限流耗尽：不是响应解析失败，也不是 UA 风控信号。"""
-
+    pass
 
 def is_already_signed(payload: dict[str, Any]) -> bool:
     message = str(payload.get("message") or "")
@@ -467,17 +424,9 @@ def is_already_signed(payload: dict[str, Any]) -> bool:
         marker in message for marker in ("请勿重复签到", "Please do not sign in again!")
     )
 
-
 def _ua_suspicion(
     response: httpx.Response, payload: Any, *, include_business: bool = False
 ) -> str:
-    """响应是否疑似由 User-Agent / 风控拦截触发（值得换一套 UA 档案重试）。
-
-    非 JSON（HTML 拦截页 / 空响应）与 403 / 5xx 一律视为疑似拦截；
-    HTTP 429 是频率限制而非 UA 风控，由 ``_send_with_rate_limit`` 先退避重试，
-    不参与 UA 档案切换。``include_business=True`` 时额外把业务层的“请求异常”
-    (code 10000) 视作疑似拦截，用于鹰角通行证 / 网页端这类没有签名凭据语义的接口。
-    """
 
     if response.status_code == 429:
         return ""
@@ -493,25 +442,18 @@ def _ua_suspicion(
         return message or "请求异常"
     return ""
 
-
 class _UaState:
-    """本次会话当前生效的森空岛签名请求 UA 档案下标；切换后沿用到后续请求。"""
 
     __slots__ = ("index",)
 
     def __init__(self, index: int = 0) -> None:
         self.index = max(0, min(int(index), len(SIGNED_PROFILES) - 1))
 
-
 async def _send_with_rate_limit(
     send: Callable[[], Awaitable[httpx.Response]],
     *,
     sleep: Callable[[float], Any] | None = None,
 ) -> httpx.Response:
-    """发送一次请求；HTTP 429 是频率限制而非 UA 风控，先按 Retry-After / 指数退避重试。
-
-    重试次数用尽或单次等待超过上限时返回最后一次 429 响应，由调用方转成明确错误。
-    """
 
     waiter = sleep or asyncio.sleep
     response: httpx.Response | None = None
@@ -530,7 +472,6 @@ async def _send_with_rate_limit(
             await result
     assert response is not None
     return response
-
 
 def parse_credential(raw: str | dict[str, Any]) -> dict[str, str]:
     if isinstance(raw, dict):
@@ -569,7 +510,6 @@ def parse_credential(raw: str | dict[str, Any]) -> dict[str, str]:
     user_id = str(payload.get("userId") or payload.get("uid") or "").strip()
     return {"oauthToken": oauth, "token": token, "cred": cred, "userId": user_id}
 
-
 def serialize_credential(cred: dict[str, Any]) -> str:
     normalized = parse_credential(cred)
     if not normalized["cred"] and not normalized["token"]:
@@ -586,7 +526,6 @@ def serialize_credential(cred: dict[str, Any]) -> str:
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
-
 def _hypergryph_headers(device_id: str = "", user_agent: str | None = None) -> dict[str, str]:
     headers = {
         "Content-Type": "application/json",
@@ -597,9 +536,7 @@ def _hypergryph_headers(device_id: str = "", user_agent: str | None = None) -> d
         headers["dId"] = device_id
     return headers
 
-
 def _hypergryph_header_variants(device_id: str = "") -> list[dict[str, str]]:
-    """鹰角通行证接口的多套请求头：App WebView UA 为主，桌面浏览器 UA 兜底。"""
 
     variants = [_hypergryph_headers(device_id)]
     fallback = {
@@ -612,7 +549,6 @@ def _hypergryph_header_variants(device_id: str = "") -> list[dict[str, str]]:
         fallback["dId"] = device_id
     variants.append(fallback)
     return variants
-
 
 def _credential_headers(
     cred: str, token: str = "", profile: dict[str, str] | None = None
@@ -630,7 +566,6 @@ def _credential_headers(
     if token:
         headers["token"] = token
     return headers
-
 
 def signed_headers(
     sign_token: str,
@@ -661,7 +596,6 @@ def signed_headers(
     result.pop("token", None)
     return result
 
-
 async def _post_with_ua_fallback(
     client: httpx.AsyncClient,
     url: str,
@@ -671,11 +605,6 @@ async def _post_with_ua_fallback(
     sleep: Callable[[float], Any] | None = None,
     allow_ua_fallback: bool = True,
 ) -> httpx.Response:
-    """POST 到鹰角通行证接口；HTTP 429 先退避重试，疑似被 UA / 风控拦截时换下一套请求头重试。
-
-    短信发送等非幂等接口传入 ``allow_ua_fallback=False``：5xx/空响应可能代表上游已处理
-    请求，自动切换 UA 再 POST 会导致重复发短信。
-    """
 
     if not allow_ua_fallback:
         header_variants = header_variants[:1]
@@ -700,7 +629,6 @@ async def _post_with_ua_fallback(
     assert response is not None
     return response
 
-
 async def _get_with_ua_fallback(
     client: httpx.AsyncClient,
     url: str,
@@ -708,7 +636,6 @@ async def _get_with_ua_fallback(
     params: dict[str, str],
     sleep: Callable[[float], Any] | None = None,
 ) -> httpx.Response:
-    """GET 到鹰角通行证接口；HTTP 429 先退避重试，疑似被 UA / 风控拦截时换下一套请求头重试。"""
 
     variants = _hypergryph_header_variants()
     response: httpx.Response | None = None
@@ -732,7 +659,6 @@ async def _get_with_ua_fallback(
     assert response is not None
     return response
 
-
 async def _signed_request(
     client: httpx.AsyncClient,
     method: str,
@@ -747,11 +673,6 @@ async def _signed_request(
     ua_state: _UaState | None = None,
     sleep: Callable[[float], Any] | None = None,
 ) -> dict[str, Any]:
-    """发起森空岛签名请求。
-
-    HTTP 429 是频率限制而非 UA 风控：先按 Retry-After / 指数退避重试，不切换 UA 档案；
-    响应疑似被 UA / 风控拦截（非 JSON、403、5xx）时再切换备用档案重试。
-    """
 
     await _sync_server_time(client)
     parsed = urlparse.urlparse(url)
@@ -763,7 +684,6 @@ async def _signed_request(
         profile = SIGNED_PROFILES[index]
 
         def build_headers(profile: dict[str, str] = profile) -> dict[str, str]:
-            # 每次发送（含 429 退避重试）都重新生成带时间戳的签名头，避免等待后签名过期
             headers = signed_headers(
                 credential["token"],
                 path=parsed.path,
@@ -812,7 +732,6 @@ async def _signed_request(
         )
     raise AssertionError("森空岛签名请求未发出")
 
-
 async def _grant_code(
     client: httpx.AsyncClient,
     oauth_token: str,
@@ -833,7 +752,6 @@ async def _grant_code(
         raise ValueError(f"获得森空岛认证代码失败：{data.get('msg') or data.get('message') or '上游拒绝请求'}")
     return str(payload["code"])
 
-
 async def _cred_by_code(
     client: httpx.AsyncClient,
     code: str,
@@ -844,7 +762,6 @@ async def _cred_by_code(
     response: httpx.Response | None = None
     for index, user_agent in enumerate(WEB_USER_AGENTS):
         def build_headers(user_agent: str = user_agent) -> dict[str, str]:
-            # timestamp 参与签名校验，每次发送（含 429 重试）都重新取服务器时间
             return {
                 "content-type": "application/json",
                 "user-agent": user_agent,
@@ -881,7 +798,6 @@ async def _cred_by_code(
     _update_server_clock(response, payload)
     return data
 
-
 async def _refresh_sign_token(
     client: httpx.AsyncClient,
     cred: str,
@@ -889,10 +805,6 @@ async def _refresh_sign_token(
     *,
     sleep: Callable[[float], Any] | None = None,
 ) -> tuple[httpx.Response, dict[str, Any]]:
-    """用 cred 刷新 signToken（不需要签名或 dId）。
-
-    HTTP 429 先退避重试（不切换 UA 档案）；疑似被 UA / 风控拦截时再切换档案重试。
-    """
 
     response: httpx.Response | None = None
     for index, profile in enumerate(SIGNED_PROFILES):
@@ -922,7 +834,6 @@ async def _refresh_sign_token(
     if not isinstance(payload, dict) or not payload.get("token"):
         raise ValueError("森空岛凭据刷新响应无效")
     return response, data
-
 
 class SklandProvider:
     name = PLATFORM
@@ -1023,7 +934,6 @@ class SklandProvider:
     async def _issue_credential(
         self, client: httpx.AsyncClient, device: str, oauth_token: str
     ) -> dict[str, str]:
-        """用 OAuth Token 重新走 grant + generate_cred_by_code，换取新的 cred/token。"""
 
         grant = await _grant_code(client, oauth_token, device, sleep=self._sleep)
         cred_data = await _cred_by_code(client, grant, device, sleep=self._sleep)
@@ -1043,11 +953,6 @@ class SklandProvider:
         credential: dict[str, str],
         enabled: list[str],
     ) -> tuple[list[GameResult], dict[str, str]]:
-        """执行签到；森空岛返回鉴权失效（10000/10002）时自动恢复凭据并重试。
-
-        若凭据续期/重签后仍报鉴权失效，最后再切换备用 UA 档案兜底重试，
-        覆盖 User-Agent / 风控特征被拦截却被上游报成「请求异常」的情况。
-        """
 
         ua = _UaState()
         reissued = False
@@ -1061,11 +966,9 @@ class SklandProvider:
                 ua.index = 0
             try:
                 return await self._run(client, device, credential, enabled, ua), credential
-            except _AuthExpired as exc:
+            except _AuthExpired:
                 if reissued or not credential["oauthToken"]:
                     raise
-                # signToken 续期后仍被拒（例如续期成功后变成 10002），说明 cred 本身
-                # 也失效了：用 OAuth Token 重签一次，而不是直接放弃恢复流程。
                 credential = await self._issue_credential(client, device, credential["oauthToken"])
                 reissued = True
                 ua.index = 0
@@ -1095,15 +998,13 @@ class SklandProvider:
         *,
         relogin: bool,
     ) -> tuple[dict[str, str], bool]:
-        """恢复凭据，返回 (新凭据, 是否已重新换取 cred)。"""
 
         if not relogin and credential["cred"] and credential["token"]:
             try:
                 return await self._refresh(client, credential), False
             except _RateLimitError:
-                # 续期限流是临时平台故障，不是凭据失效；继续上抛为可重试失败。
                 raise
-            except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
+            except Exception:  # noqa: BLE001
                 logger.info("bettermas.signflow: 森空岛 signToken 续期失败，尝试重新换取 cred")
         if credential["oauthToken"]:
             return (
@@ -1115,7 +1016,6 @@ class SklandProvider:
     async def _refresh(
         self, client: httpx.AsyncClient, credential: dict[str, str]
     ) -> dict[str, str]:
-        # 刷新 signToken 只需要 cred，不需要签名或 dId
         response, data = await _refresh_sign_token(
             client, credential["cred"], self._timeout, sleep=self._sleep
         )
@@ -1376,8 +1276,6 @@ class SklandProvider:
                 await self._sleep(0.5)
         return results
 
-    # ── 短信验证码登录（与扫码登录共用森空岛 OAuth 凭据结构） ──
-
     async def send_login_sms(
         self, phone: str, device: str, verification: dict[str, Any] | None = None
     ) -> str:
@@ -1458,13 +1356,10 @@ class SklandProvider:
             }
         )
 
-    # ── 扫码登录（供 /signflow/login/qr/* 使用） ──
-
     async def create_qr_login(self) -> dict[str, Any]:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            # 申请二维码不依赖数美设备验证；dId 只在最终换取凭据时使用。
             device = uuid.uuid4().hex
             response = await _post_with_ua_fallback(
                 client,
@@ -1544,7 +1439,6 @@ class SklandProvider:
                 }
             )
 
-
 def _format_arknights_awards(payload: Any) -> str:
     if not isinstance(payload, dict):
         return ""
@@ -1566,7 +1460,6 @@ def _format_arknights_awards(payload: Any) -> str:
         count = award.get("count")
         parts.append(f"{name}×{count if count not in (None, '') else 1}")
     return "、".join(parts)
-
 
 def _format_endfield_awards(payload: Any) -> str:
     if not isinstance(payload, dict):

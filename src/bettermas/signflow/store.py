@@ -1,10 +1,3 @@
-"""signflow 账本落盘：``state.json`` 的读取、归一化、换日滚动与原子写入。
-
-文件位置：``<宿主 data>/bettermas/signflow/state.json``。
-读取容错（不存在 / 损坏 / 脏字段一律归一化或丢弃），写入先写临时文件再
-``os.replace``，避免中途异常留下半截 JSON。
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +27,6 @@ logger = logging.getLogger("bettermas.signflow.store")
 STORE_FILE = "state.json"
 STORE_VERSION = 2
 
-
 def new_store() -> dict[str, Any]:
     return {
         "version": STORE_VERSION,
@@ -42,7 +34,6 @@ def new_store() -> dict[str, Any]:
         "migrations": {},
         "targets": {},
     }
-
 
 def new_record(period: str, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> dict[str, Any]:
     return {
@@ -63,7 +54,6 @@ def new_record(period: str, max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> dict[st
         "history": [],
     }
 
-
 def _normalize_results(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
@@ -73,7 +63,6 @@ def _normalize_results(raw: Any) -> list[dict[str, Any]]:
         if result is not None:
             out.append(result.to_dict())
     return out
-
 
 def _normalize_history(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
@@ -103,11 +92,9 @@ def _normalize_history(raw: Any) -> list[dict[str, Any]]:
         )
     return out
 
-
 def normalize_record(
     raw: Any, *, max_attempts: int = DEFAULT_MAX_ATTEMPTS
 ) -> dict[str, Any] | None:
-    """把账本里的一条记录归一化；缺周期或格式错误的记录返回 None。"""
 
     if not isinstance(raw, dict):
         return None
@@ -148,7 +135,6 @@ def normalize_record(
         "history": _normalize_history(raw.get("history")),
     }
 
-
 def normalize_store(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return new_store()
@@ -172,9 +158,7 @@ def normalize_store(raw: Any) -> dict[str, Any]:
         "targets": targets,
     }
 
-
 def load_store(directory: str | os.PathLike[str]) -> dict[str, Any]:
-    """读取账本；文件不存在或损坏时回退为空账本，不阻断插件。"""
 
     path = Path(directory) / STORE_FILE
     try:
@@ -186,9 +170,7 @@ def load_store(directory: str | os.PathLike[str]) -> dict[str, Any]:
         return new_store()
     return normalize_store(raw)
 
-
 def save_store(directory: str | os.PathLike[str], store: dict[str, Any]) -> None:
-    """原子写入账本（临时文件 + os.replace）。"""
 
     folder = Path(directory)
     folder.mkdir(parents=True, exist_ok=True)
@@ -208,9 +190,7 @@ def save_store(directory: str | os.PathLike[str], store: dict[str, Any]) -> None
             pass
         raise
 
-
 def history_entry(record: dict[str, Any], at: datetime | None = None) -> dict[str, Any]:
-    """把一条周期记录压成历史摘要。"""
 
     results = record.get("results") if isinstance(record.get("results"), list) else []
     ok, total = count_results(results)
@@ -223,14 +203,12 @@ def history_entry(record: dict[str, Any], at: datetime | None = None) -> dict[st
         "total": total,
     }
 
-
 def roll_record(
     record: dict[str, Any] | None,
     period: str,
     max_attempts: int,
     now: datetime,
 ) -> dict[str, Any]:
-    """返回属于 ``period`` 的记录：换日时旧周期压入 history 并新建 pending 记录。"""
 
     if record is None:
         return new_record(period, max_attempts)

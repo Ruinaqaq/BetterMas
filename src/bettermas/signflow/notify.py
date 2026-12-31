@@ -1,5 +1,3 @@
-"""BetterMas 签到结果通知：随 AUTO-MAS 通知渠道附送签到摘要。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +24,6 @@ _DEFAULT_PROVIDER_LABELS = {
     "cloud_genshin": "云原神",
     "cloud_starrail": "云·星穹铁道",
 }
-
 
 def _collect_rows(
     targets: Iterable[Mapping[str, Any]],
@@ -107,11 +104,9 @@ def _collect_rows(
             )
     return rows
 
-
 def build_signflow_notification(
     snapshot: Mapping[str, Any], target_ids: Iterable[str] | None = None
 ) -> dict[str, Any]:
-    """根据 engine snapshot 构造通知标题、纯文本与简易 HTML。"""
 
     id_filter = {str(item) for item in target_ids} if target_ids is not None else None
     targets = snapshot.get("targets") or []
@@ -156,14 +151,12 @@ def build_signflow_notification(
         "failed": failed,
     }
 
-
 async def send_signflow_notification(
     snapshot: Mapping[str, Any],
     target_ids: Iterable[str] | None = None,
     *,
     attempts: int = 1,
 ) -> dict[str, Any]:
-    """通过宿主全局通知渠道发送签到结果；失败返回原因而不抛异常。"""
 
     summary = build_signflow_notification(snapshot, target_ids)
     if summary.get("empty"):
@@ -186,7 +179,7 @@ async def send_signflow_notification(
             attempts=max(1, int(attempts)),
             retry_delay=1.0,
         )
-    except Exception as exc:  # noqa: BLE001 - 通知异常不影响签到主流程
+    except Exception as exc:  # noqa: BLE001
         logger.warning("bettermas.signflow: 发送签到通知失败：%s", exc)
         return {
             "ok": False,
@@ -214,9 +207,7 @@ async def send_signflow_notification(
         "rows": len(summary["rows"]),
     }
 
-
 async def send_signflow_test_notification() -> dict[str, Any]:
-    """发送一条带虚假签到结果图片的测试通知，用于验证通知效果；不触发真实签到。"""
 
     from .notify_preview import build_signflow_test_snapshot, render_signflow_test_image
 

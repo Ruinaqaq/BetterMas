@@ -1,5 +1,3 @@
-"""日志汇总长图：按游戏生成材料汇总图片，并借用 AUTO-MAS 通知发送给已配置的渠道。"""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +16,6 @@ _IMAGE_BACKGROUND = "#f2f5f9"
 _HEADER_BACKGROUND = "#203a5c"
 _CELL_BACKGROUND = "#ffffff"
 _CELL_BORDER = "#e2e8f0"
-
 
 def _load_font(size: int, *, bold: bool = False):
     from PIL import ImageFont  # type: ignore
@@ -44,7 +41,6 @@ def _load_font(size: int, *, bold: bool = False):
             continue
     return ImageFont.load_default()
 
-
 def _truncate_text(draw, text: str, font, max_width: float) -> str:
     if draw.textlength(text, font=font) <= max_width:
         return text
@@ -53,7 +49,6 @@ def _truncate_text(draw, text: str, font, max_width: float) -> str:
     while result and draw.textlength(result + ellipsis, font=font) > max_width:
         result = result[:-1]
     return (result + ellipsis) if result else ellipsis
-
 
 def _paste_icon(
     canvas,
@@ -76,7 +71,6 @@ def _paste_icon(
             return
         except Exception:
             pass
-    # 没有图标时画一个带首字的圆角占位块
     radius = 10
     draw.rounded_rectangle(
         (x, y, x + size, y + size),
@@ -97,7 +91,6 @@ def _paste_icon(
         fill="#8a95a5",
     )
 
-
 def render_summary_image(
     game: str,
     materials: list[dict[str, Any]],
@@ -107,7 +100,6 @@ def render_summary_image(
     window_end: str,
     data_dir: str | os.PathLike[str],
 ) -> bytes:
-    """把某个游戏的材料按数量排序绘制成一张完整的 PNG 长图。"""
     from PIL import Image, ImageDraw  # type: ignore
 
     tiles = list(materials)
@@ -126,7 +118,6 @@ def render_summary_image(
     canvas = Image.new("RGBA", (IMAGE_WIDTH, height), _IMAGE_BACKGROUND)
     draw = ImageDraw.Draw(canvas)
 
-    # 顶部标题栏
     draw.rounded_rectangle(
         (margin, margin, IMAGE_WIDTH - margin, margin + header_h),
         radius=18,
@@ -207,19 +198,16 @@ def render_summary_image(
     canvas.convert("RGB").save(output, format="PNG", optimize=True)
     return output.getvalue()
 
-
 def _build_caption(
     materials: list[dict[str, Any]],
     days: int,
     window_start: str,
     window_end: str,
 ) -> str:
-    """通知只保留一句文字提示，完整材料明细全部放在图片里。"""
     return (
         f"最近 {days} 天（{window_start} ~ {window_end}）共收集 "
         f"{len(materials)} 种材料，完整汇总见图片。"
     )
-
 
 def _build_html(
     game: str,
@@ -234,16 +222,13 @@ def _build_html(
         alt=alt,
     )
 
-
 def _safe_software_slug(software: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9_.-]", "-", str(software or "other")).strip("-") or "other"
     return slug[:32]
 
-
 def build_summary_specs(
     data_dir: str | os.PathLike[str], days: int
 ) -> list[dict[str, Any]]:
-    """按游戏生成汇总图与通知内容（不发送）。"""
     days = log_summary._clamp_days(days)
     store = log_summary.load_store(data_dir)
     window_start = log_summary._window_start_date(days)
@@ -258,7 +243,6 @@ def build_summary_specs(
     )
     specs: list[dict[str, Any]] = []
     image_dir = Path(data_dir) / "summary_images"
-    # 先把所有待绘制材料的图标并发补齐（缓存命中时几乎无开销）
     try:
         all_names: list[tuple[str, str]] = []
         for group in ordered:
@@ -317,7 +301,6 @@ def build_summary_specs(
         )
     return specs
 
-
 async def send_summary_notifications(
     data_dir: str | os.PathLike[str],
     days: int,
@@ -325,13 +308,12 @@ async def send_summary_notifications(
     attempts: int = 2,
     retry_delay: float = 2.0,
 ) -> dict[str, Any]:
-    """为每个游戏生成一张材料汇总图，并通过 AUTO-MAS 全局通知渠道发送。"""
     specs = await asyncio.to_thread(build_summary_specs, data_dir, days)
     if not specs:
         return {"sent": 0, "attempted": 0, "games": [], "empty": True}
     try:
         from auto_mas_core.notify import NotificationImage, Notify, NotifyPayload
-    except Exception as exc:  # pragma: no cover - 宿主外独立运行
+    except Exception as exc:  # pragma: no cover
         return {
             "sent": 0,
             "attempted": 0,

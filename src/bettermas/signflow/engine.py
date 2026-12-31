@@ -1,18 +1,3 @@
-"""signflow 引擎：调度、状态迁移、重试退避、崩溃恢复与并发控制。
-
-状态机（每个 target 每个周期一条记录）：
-
-    pending ──▶ running ──▶ done
-                   │
-                   ├─ 可重试失败 ──▶ failed（nextRetryAt 到点自动重试；次数耗尽后为 null）
-                   ├─ 登录态失效 ──▶ waiting(waitKind=login)
-                   ├─ 人机验证 ────▶ waiting(waitKind=captcha, waitUntil=周期结束)
-                   └─ 不可恢复 ────▶ blocked
-
-调度采用「算下次到期 + 事件唤醒」：不轮询秒表，读取账本按需计算 due/retry 时间，
-最长 60 秒重新校一次表，防止系统休眠或改时间导致错过触发。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +22,6 @@ from .state import (
     ERR_PLATFORM,
     MAX_CONCURRENT,
     MAX_ERROR_LENGTH,
-    OK_STATUSES,
     RESULT_RISK,
     STATE_BLOCKED,
     STATE_DONE,
@@ -69,19 +53,11 @@ from .state import (
 
 logger = logging.getLogger("bettermas.signflow.engine")
 
-
 class SignFlowBusyError(ValueError):
-    """目标正在执行中，拒绝重复触发。"""
-
+    pass
 
 @dataclass(slots=True)
 class SignFlowSettings:
-    """从插件配置投影出来的 signflow 运行期设置。
-
-    每日签到时间 / 重置小时已从设置页移除：签到改由启动 AUTO-MAS、脚本开始运行
-    或手动点击触发；``daily_time`` 仅保留给显式配置了 ``target.time`` 的旧自定义
-    目标，内置 Provider 的 target 不带时间，因此不会按时刻自动签到。
-    """
 
     enabled: bool = False
     daily_time: str = DEFAULT_DAILY_TIME
@@ -110,9 +86,7 @@ class SignFlowSettings:
             taygedo_coin=bool(self.taygedo_coin),
         )
 
-
 class SignFlowEngine:
-    """签到账本状态机与调度核心。不依赖宿主 SDK，测试可直接注入 runner / 时钟。"""
 
     def __init__(
         self,
@@ -132,12 +106,9 @@ class SignFlowEngine:
         self._lock = asyncio.Lock()
         self._sem = asyncio.Semaphore(MAX_CONCURRENT)
         self._inflight: dict[str, asyncio.Task[None]] = {}
-        # 凭据更新时仍在执行的目标：等旧任务收尾后若因登录失效停下，再重置为新 Token 的 pending。
         self._reset_after_inflight: set[str] = set()
         self._wake = asyncio.Event()
         self._closed = False
-
-    # ── 基础访问 ────────────────────────────────────────────────────────────
 
     @property
     def data_dir(self) -> Path:
@@ -151,7 +122,6 @@ class SignFlowEngine:
             return SignFlowSettings()
 
     def targets(self) -> list[Target]:
-        """读取当前可调度的 target 列表（去重、保持来源顺序）。"""
 
         try:
             raw = list(self._targets_provider() or ())
@@ -173,10 +143,7 @@ class SignFlowEngine:
     def runner_names(self) -> list[str]:
         return sorted(self._runners)
 
-    # ── 唤醒 ────────────────────────────────────────────────────────────────
-
     def wake(self) -> None:
-        """配置变更 / 手动触发 / 登录完成后唤醒调度循环。"""
 
         self._wake.set()
 
@@ -184,7 +151,6 @@ class SignFlowEngine:
         self._wake.clear()
 
     async def wait_wake(self, timeout: float) -> bool:
-        """等待唤醒事件或超时；返回是否被唤醒。"""
 
         try:
             await asyncio.wait_for(self._wake.wait(), timeout=max(0.0, float(timeout)))
@@ -192,10 +158,7 @@ class SignFlowEngine:
         except asyncio.TimeoutError:
             return False
 
-    # ── 生命周期 ────────────────────────────────────────────────────────────
-
     def recover(self, now: datetime | None = None) -> int:
-        """启动 / 停用后恢复：把遗留的 running 记成 interrupted，等待立即补跑。"""
 
         now = now or self._clock()
         changed = 0
@@ -223,7 +186,6 @@ class SignFlowEngine:
             record["nextRetryAt"] = None
 
     async def stop(self) -> None:
-        """停用插件：取消在途执行，并把中断记成 interrupted。"""
 
         self._closed = True
         tasks = list(self._inflight.values())
@@ -235,22 +197,13 @@ class SignFlowEngine:
                 await task
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001 - 停用不能被残留异常挡住
+            except Exception:  # noqa: BLE001
                 logger.debug("bettermas.signflow: 停止在途任务时异常", exc_info=True)
         self._inflight.clear()
         try:
             self.recover()
-        except Exception:  # noqa: BLE001 - 停用收尾失败不阻塞插件停用
+        except Exception:  # noqa: BLE001
             logger.exception("bettermas.signflow: 停用后恢复 running 记录失败")
-
-    async def wait_idle(self) -> None:
-        """等待所有在途执行结束（测试 / 收尾用）。"""
-
-        tasks = [task for task in self._inflight.values() if not task.done()]
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-    # ── 记录与周期 ──────────────────────────────────────────────────────────
 
     def _ensure_record_locked(
         self, target: Target, now: datetime, settings: SignFlowSettings
@@ -263,7 +216,6 @@ class SignFlowEngine:
         if updated.get("state") == STATE_WAITING and updated.get("waitUntil"):
             until = parse_iso(updated.get("waitUntil"))
             if until is not None and now >= until:
-                # waiting 超时：本周期不再自动重试，等手动重试或下个周期
                 updated["state"] = STATE_FAILED
                 updated["nextRetryAt"] = None
                 updated["finishedAt"] = iso(now)
@@ -271,7 +223,6 @@ class SignFlowEngine:
                 changed = True
 
         if updated.get("state") == STATE_RUNNING and target.id not in self._inflight:
-            # 进程外遗留的 running（未经过 recover）：按中断处理
             self._recover_running_locked(updated, now)
             changed = True
 
@@ -289,7 +240,6 @@ class SignFlowEngine:
         state = record.get("state")
         if state == STATE_PENDING:
             if not str(target.time or "").strip():
-                # 未显式指定时刻的目标不再按每日时间自动执行，只由触发入口启动。
                 return False
             try:
                 due = due_at(
@@ -342,14 +292,11 @@ class SignFlowEngine:
             return None
         return record
 
-    # ── 调度触发 ────────────────────────────────────────────────────────────
-
     def _triggerable(
         self,
         record: Mapping[str, Any],
         settings: SignFlowSettings,
     ) -> bool:
-        """触发式签到的可执行判断：未签到 / 还有重试次数 / 等待重新登录（有次数上限）。"""
 
         state = record.get("state")
         if state == STATE_PENDING:
@@ -373,13 +320,6 @@ class SignFlowEngine:
         settings: SignFlowSettings,
         now: datetime,
     ) -> bool:
-        """普通手动执行（force=False）的可执行判断。
-
-        - pending 目标可直接手动执行（内置 Provider 不带每日时刻）；
-        - failed 仍遵守退避与最大尝试次数；
-        - waiting(login) 仍受最大尝试次数限制；
-        - done / blocked 与风控等待不执行，需强制重跑或等待周期结束/重置。
-        """
 
         state = record.get("state")
         if state == STATE_PENDING:
@@ -391,11 +331,6 @@ class SignFlowEngine:
         return False
 
     async def trigger_all(self, now: datetime | None = None) -> list[str]:
-        """触发一次签到：启动本周期尚未完成的目标（已签到、风控等待与执行中的跳过）。
-
-        供「启动 AUTO-MAS 自动签到一次」「脚本运行时自动签到一次」和手动触发共用；
-        同一周期内目标进入 done 后不会再次执行，保证每天最多签到一次。
-        """
 
         settings = self.settings()
         if not settings.enabled:
@@ -422,12 +357,6 @@ class SignFlowEngine:
         return [target.id for target, _ in started]
 
     async def trigger_cleanup(self, now: datetime | None = None) -> list[str]:
-        """运行结束时收尾补签：只重跑仍可签到的目标，不碰验证/凭证过期目标。
-
-        可重跑：本周期未到时刻的 pending（仅内置无时间目标）与可重试的 failed；
-        跳过且留给通知说明：waiting(login/captcha)、blocked、已 done。
-        即使 failed 已用尽自动尝试次数，只要不是登录/风控问题，收尾仍补跑一次。
-        """
 
         settings = self.settings()
         if not settings.enabled:
@@ -472,7 +401,6 @@ class SignFlowEngine:
         return [target.id for target, _ in started]
 
     async def wait_idle(self) -> None:
-        """等待当前所有执行中的签到任务结束（供通知附送使用）。"""
 
         while True:
             tasks = [task for task in self._inflight.values() if not task.done()]
@@ -481,7 +409,6 @@ class SignFlowEngine:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def run_due(self, now: datetime | None = None) -> int:
-        """巡检一轮：换日滚动、到点执行、失败重试到点执行；返回启动的任务数。"""
 
         settings = self.settings()
         if not settings.enabled:
@@ -525,7 +452,6 @@ class SignFlowEngine:
     async def _arm_target(
         self, target: Target, *, force: bool, now: datetime
     ) -> tuple[dict[str, Any], asyncio.Task[None] | None]:
-        """准备一次执行：总开关/等待状态检查 + 到期检查 + 写 running 记录 + 启动任务。"""
 
         settings = self._require_enabled()
         async with self._lock:
@@ -533,7 +459,6 @@ class SignFlowEngine:
                 raise SignFlowBusyError("签到正在执行中，请稍后重试")
             record, changed = self._ensure_record_locked(target, now, settings)
             if record.get("state") == STATE_WAITING and record.get("waitKind") == WAIT_CAPTCHA:
-                # 风控等待绝不允许通过 force 绕过；需等待周期结束或手动重置。
                 if changed:
                     await self._persist_locked(now)
                 raise SignFlowBusyError(
@@ -550,7 +475,6 @@ class SignFlowEngine:
         return dict(record), self._launch(target, run_id)
 
     def _require_enabled(self) -> SignFlowSettings:
-        """手动执行入口的统一总开关校验；关闭时直接拒绝并抛出 ValueError。"""
 
         settings = self.settings()
         if not settings.enabled:
@@ -560,7 +484,6 @@ class SignFlowEngine:
     async def run_target(
         self, target_id: str, *, force: bool = False, now: datetime | None = None
     ) -> dict[str, Any]:
-        """手动执行单个目标并等待完成；force=True 时忽略到期 / 完成状态直接重跑。"""
 
         self._require_enabled()
         now = now or self._clock()
@@ -575,7 +498,6 @@ class SignFlowEngine:
     async def start_target(
         self, target_id: str, *, force: bool = False, now: datetime | None = None
     ) -> dict[str, Any]:
-        """手动触发单个目标后立即返回当前记录（不等待执行完成，供接口 / 面板使用）。"""
 
         self._require_enabled()
         now = now or self._clock()
@@ -590,7 +512,6 @@ class SignFlowEngine:
     async def run_all(
         self, *, force: bool = False, now: datetime | None = None
     ) -> list[str]:
-        """手动执行全部目标（跳过正在执行的）；返回已触发的目标 id 列表。"""
 
         self._require_enabled()
         triggered: list[str] = []
@@ -607,7 +528,6 @@ class SignFlowEngine:
     async def start_all(
         self, *, force: bool = False, now: datetime | None = None
     ) -> list[str]:
-        """手动触发全部目标后立即返回（不等待各目标执行完成）。"""
 
         self._require_enabled()
         triggered: list[str] = []
@@ -620,8 +540,6 @@ class SignFlowEngine:
                 continue
             triggered.append(target.id)
         return triggered
-
-    # ── 状态迁移 ────────────────────────────────────────────────────────────
 
     async def _execute(self, target: Target, run_id: str) -> None:
         try:
@@ -638,7 +556,7 @@ class SignFlowEngine:
             raise
         except SignError as error:
             await self._settle_error(target.id, run_id, error)
-        except Exception as error:  # noqa: BLE001 - runner 未归类的异常按可重试处理
+        except Exception as error:  # noqa: BLE001
             logger.exception("bettermas.signflow: %s 执行异常", target.id)
             await self._settle_error(
                 target.id,
@@ -656,7 +574,6 @@ class SignFlowEngine:
             if target.id in self._reset_after_inflight:
                 self._reset_after_inflight.discard(target.id)
                 await self._apply_deferred_reset(target.id)
-            # 结束后唤醒调度循环，让下次重试 / 等待过期能被及时重新计算
             self._wake.set()
 
     async def _run_runner(self, target: Target) -> Outcome:
@@ -761,7 +678,6 @@ class SignFlowEngine:
                 attempt = int(record.get("attempt") or 0)
                 max_attempts = int(record.get("maxAttempts") or 1)
                 if attempt >= max_attempts:
-                    # 登录失效重试达到上限：转 blocked，等待用户更新 Token 或手动重置。
                     self._fail_locked(
                         record,
                         now,
@@ -840,8 +756,6 @@ class SignFlowEngine:
             delay = backoff_seconds(attempt)
             record["nextRetryAt"] = iso(now + timedelta(seconds=delay))
 
-    # ── 手动重置与面板投影 ──────────────────────────────────────────────────
-
     @staticmethod
     def _is_login_failure_record(record: dict[str, Any]) -> bool:
         state = record.get("state")
@@ -872,7 +786,6 @@ class SignFlowEngine:
         )
 
     async def _apply_deferred_reset(self, target_id: str) -> None:
-        """在途旧任务结束后补做凭据更新触发的重置（仅当它以登录失效收尾）。"""
 
         async with self._lock:
             record = self._store["targets"].get(target_id)
@@ -891,13 +804,6 @@ class SignFlowEngine:
         providers: set[str] | None = None,
         now: datetime | None = None,
     ) -> list[str]:
-        """凭据更新后重置该账号因登录失效而 waiting/blocked 的目标回 pending。
-
-        ``providers`` 为 None 时重置该账号全部登录失效目标；传入 Provider 名称集合时
-        只重置对应平台，避免只更新森空岛 Token 却把米游社目标也用旧 Token 重试。
-        仍在执行的目标会登记延迟重置：旧任务若以登录失效收尾，结束后自动转为 pending，
-        不会被旧凭据的失败结果覆盖成 waiting/blocked。
-        """
 
         clean_uid = str(uid or "").strip()
         if not clean_uid:
@@ -930,7 +836,6 @@ class SignFlowEngine:
         return reset_ids
 
     async def cancel_account_targets(self, uid: str) -> list[str]:
-        """取消并等待某个账号所有在途签到任务结束（删除账号前调用）。"""
 
         clean_uid = str(uid or "").strip()
         if not clean_uid:
@@ -950,7 +855,7 @@ class SignFlowEngine:
                 await task
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001 - 取消收尾异常不阻塞删除
+            except Exception:  # noqa: BLE001
                 logger.debug(
                     "bettermas.signflow: 取消账号 %s 在途任务时异常",
                     clean_uid,
@@ -961,7 +866,6 @@ class SignFlowEngine:
     async def reset_target(
         self, target_id: str, *, now: datetime | None = None
     ) -> dict[str, Any]:
-        """手动重置：本周期回到 pending，清空尝试次数、错误与结果。"""
 
         now = now or self._clock()
         async with self._lock:
@@ -989,7 +893,6 @@ class SignFlowEngine:
             return dict(record)
 
     def seconds_to_next_due(self, now: datetime | None = None) -> float | None:
-        """距离下一次需要巡检的最短秒数；没有待触发项时返回 None。"""
 
         settings = self.settings()
         if not settings.enabled:
@@ -1071,7 +974,6 @@ class SignFlowEngine:
         }
 
     async def snapshot(self, now: datetime | None = None) -> dict[str, Any]:
-        """返回面板 / 接口用的状态投影（顺带完成换日滚动与等待超时）。"""
 
         settings = self.settings()
         now = now or self._clock()

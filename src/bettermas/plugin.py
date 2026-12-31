@@ -1,12 +1,3 @@
-"""自动登录插件的后端：状态读取、设置页应用与独立设置工具。
-
-设计取舍：
-- 密码不写入插件配置、日志或前端状态；设置页提交后只写入本机 LSA。
-- 应用设置需要管理员权限：由内置 helper 通过 UAC 提权执行，密码放在临时 JSON
-  文件中而不是命令行；helper 完成后立即删除临时目录。
-- 保留随包 BetterMas.exe 作为独立设置工具，便于排障和离线使用。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -63,9 +54,7 @@ from .signflow.cleanup import assess_cleanup
 
 logger = logging.getLogger("bettermas")
 
-
 def _plugin_registry_collection() -> Any:
-    """返回主进程插件注册表集合；worker 子执行器或旧宿主无注册表时返回 None。"""
 
     try:
         from auto_mas_core import Config
@@ -74,9 +63,7 @@ def _plugin_registry_collection() -> Any:
     except Exception:
         return None
 
-
 def _plugin_registry_records() -> tuple[Any, ...]:
-    """读取主进程插件注册表；worker 子执行器没有该表时返回空元组。"""
 
     try:
         from auto_mas_core import Config
@@ -90,7 +77,6 @@ def _plugin_registry_records() -> tuple[Any, ...]:
         )
         return ()
 
-
 WINLOGON_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 POLICY_GET_PRIVATE_INFORMATION = 0x00000004
 POLICY_CREATE_SECRET = 0x00000020
@@ -101,14 +87,12 @@ SEE_MASK_NOCLOSEPROCESS = 0x00000040
 WAIT_TIMEOUT = 0x00000102
 SW_HIDE = 0
 
-
 class _LsaUnicodeString(ctypes.Structure):
     _fields_ = [
         ("Length", ctypes.c_ushort),
         ("MaximumLength", ctypes.c_ushort),
         ("Buffer", ctypes.c_void_p),
     ]
-
 
 class _LsaObjectAttributes(ctypes.Structure):
     _fields_ = [
@@ -119,7 +103,6 @@ class _LsaObjectAttributes(ctypes.Structure):
         ("SecurityDescriptor", ctypes.c_void_p),
         ("SecurityQualityOfService", ctypes.c_void_p),
     ]
-
 
 class _ShellExecuteInfo(ctypes.Structure):
     _fields_ = [
@@ -139,7 +122,6 @@ class _ShellExecuteInfo(ctypes.Structure):
         ("hIcon", wintypes.HANDLE),
         ("hProcess", wintypes.HANDLE),
     ]
-
 
 _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 _advapi32.LsaOpenPolicy.argtypes = [
@@ -184,9 +166,7 @@ _kernel32.GetExitCodeProcess.restype = wintypes.BOOL
 _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 _kernel32.CloseHandle.restype = wintypes.BOOL
 
-
 def _lsa_key(name: str) -> tuple[_LsaUnicodeString, ctypes.Array]:
-    """构造 LSA 密钥名，并返回保持生命周期的缓冲区。"""
     buffer = ctypes.create_unicode_buffer(name)
     key = _LsaUnicodeString()
     key.Length = len(name) * ctypes.sizeof(ctypes.c_wchar)
@@ -194,14 +174,10 @@ def _lsa_key(name: str) -> tuple[_LsaUnicodeString, ctypes.Array]:
     key.Buffer = ctypes.cast(buffer, ctypes.c_void_p)
     return key, buffer
 
-
 def _ntstatus(value: int) -> int:
-    """把 c_long 的 NTSTATUS 转成无符号 32 位，便于和 0xC00000xx 比较。"""
     return int(value) & 0xFFFFFFFF
 
-
 def _read_lsa_secret(name: str = "DefaultPassword") -> bool | None:
-    """读取 LSA 机密是否存在；True/False 为确定结果，None 表示无权限或读取失败。"""
     key, _buffer = _lsa_key(name)
     attrs = _LsaObjectAttributes()
     attrs.Length = ctypes.sizeof(attrs)
@@ -230,9 +206,7 @@ def _read_lsa_secret(name: str = "DefaultPassword") -> bool | None:
     finally:
         _advapi32.LsaClose(handle)
 
-
 def _read_winlogon() -> tuple[dict[str, Any], str | None]:
-    """读取 Winlogon 中与自动登录相关的值；不返回明文 DefaultPassword。"""
     import winreg
 
     values: dict[str, Any] = {
@@ -252,9 +226,7 @@ def _read_winlogon() -> tuple[dict[str, Any], str | None]:
         return values, f"读取 Winlogon 失败：{error}"
     return values, None
 
-
 def _exe_path() -> Path | None:
-    """优先使用包内附带的 BetterMas.exe，便于随插件一起分发。"""
     try:
         from importlib.resources import files
 
@@ -266,21 +238,11 @@ def _exe_path() -> Path | None:
     candidate = Path(__file__).resolve().parent / "bin" / "BetterMas.exe"
     return candidate if candidate.is_file() else None
 
-
 def _helper_path() -> Path | None:
-    """定位随包附带的提权助手脚本。"""
     candidate = Path(__file__).resolve().parent / "apply_helper.py"
     return candidate if candidate.is_file() else None
 
-
 def _grant_temp_dir_access(temp_dir: Path) -> None:
-    """确保当前用户能读取提权助手写入的文件。
-
-    Python 3.12 的 mkdtemp 在部分受限环境会生成仅含 SYSTEM / Administrators /
-    OWNER RIGHTS 的目录 ACL；提权助手创建的结果文件所有者是 Administrators，
-    非提权的后端进程无法通过 OWNER RIGHTS 读取。显式授予当前用户继承权限，
-    让结果文件继承该 ACE，避免 ``PermissionError``。
-    """
     user = os.environ.get("USERNAME", "").strip()
     if not user:
         return
@@ -296,9 +258,7 @@ def _grant_temp_dir_access(temp_dir: Path) -> None:
     except OSError:
         pass
 
-
 def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
-    """把设置写入临时 JSON，经 UAC 提权运行 helper，并读取结果。"""
     helper = _helper_path()
     if helper is None:
         return {"ok": False, "message": "插件缺少 apply_helper.py，请重新安装插件"}
@@ -360,7 +320,6 @@ def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
-
 _secur32 = ctypes.WinDLL("secur32", use_last_error=True)
 _secur32.GetUserNameExW.argtypes = [
     ctypes.c_int,
@@ -371,13 +330,7 @@ _secur32.GetUserNameExW.restype = wintypes.BOOLEAN
 
 _NAME_SAM_COMPATIBLE = 2
 
-
 def _current_account() -> tuple[str, str]:
-    """读取当前 Windows 登录账户，返回 (用户名, 域)。
-
-    NameSamCompatible 会给出 ``DOMAIN\\user``；本地账户的域就是计算机名。
-    微软账户通常返回 ``MicrosoftAccount\\邮箱``。取不到时回退到环境变量。
-    """
     size = wintypes.ULONG(0)
     _secur32.GetUserNameExW(_NAME_SAM_COMPATIBLE, None, ctypes.byref(size))
     if size.value:
@@ -397,9 +350,7 @@ def _current_account() -> tuple[str, str]:
         os.environ.get("USERDOMAIN", "").strip(),
     )
 
-
 def _plugin_version() -> str:
-    """读取插件版本：优先包元数据，插件目录加载时回退读取 pyproject.toml。"""
     try:
         from importlib.metadata import version
 
@@ -421,9 +372,7 @@ def _plugin_version() -> str:
         pass
     return ""
 
-
 def _status_payload() -> dict[str, Any]:
-    """组装状态接口的 data 字段；密码明文永不离开 LSA。"""
     values, error = _read_winlogon()
     enabled = str(values.get("AutoAdminLogon", "")).strip() == "1"
     secret = _read_lsa_secret()
@@ -443,18 +392,14 @@ def _status_payload() -> dict[str, Any]:
         "error": error,
     }
 
-
 async def _read_json_object(request: Any) -> dict[str, Any] | None:
-    """读取请求体 JSON 对象；格式不对时返回 None。"""
     try:
         body = await request.json()
     except Exception:
         return None
     return body if isinstance(body, dict) else None
 
-
 def _verify_settings_request(request: Any, plugin: "BetterMasPlugin") -> bool:
-    """校验写请求来自当前插件的 settings 页面，避免任意本地进程改系统自动登录。"""
     from auto_mas_core import Plugin as HostPlugin
 
     frontend = HostPlugin.mounted_frontend(plugin.record)
@@ -466,22 +411,14 @@ def _verify_settings_request(request: Any, plugin: "BetterMasPlugin") -> bool:
         and request.headers.get("x-plugin-ui-page") == "settings"
     )
 
-
 class SettingHintFields(ConfigGroup):
-    """设置入口的占位分组。
-
-    真正的账户、域和密码在本插件的自定义设置页中填写，不进入插件配置。
-    这里保留一个只读提示，让宿主的声明式设置入口也能识别到本插件有设置页。
-    """
 
     Hint: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
         default="Windows 自动登录的账户与密码请在插件设置页的自定义面板中填写。",
         description="设置说明",
     )
 
-
 class ResolutionFields(ConfigGroup):
-    """任务期固定游戏分辨率：用 Unity 启动参数 / 游戏窗口校正，不改系统缩放。"""
 
     FixedLaunch: bool = Field(
         default=False,
@@ -496,9 +433,7 @@ class ResolutionFields(ConfigGroup):
         description="任务结束后恢复运行前的游戏窗口尺寸与 Unity 分辨率记录",
     )
 
-
 class InputMethodFields(ConfigGroup):
-    """任务期输入法：锁定英语（美国），结束后还原。"""
 
     Enabled: bool = Field(
         default=False,
@@ -516,14 +451,11 @@ class InputMethodFields(ConfigGroup):
     @model_validator(mode="before")
     @classmethod
     def _migrate_enabled(cls, data: Any) -> Any:
-        """旧配置没有 Enabled：沿用 LockEnglish 作为总开关，避免升级后功能悄悄失效。"""
         if isinstance(data, dict) and "Enabled" not in data:
             return {**data, "Enabled": bool(data.get("LockEnglish", False))}
         return data
 
-
 class LogSummaryFields(ConfigGroup):
-    """日志汇总：读取各软件日志并按材料累计收集。"""
 
     Enabled: bool = Field(
         default=True,
@@ -544,9 +476,7 @@ class LogSummaryFields(ConfigGroup):
         description="随通知附送：按游戏生成材料汇总图并通过 AUTO-MAS 通知发送",
     )
 
-
 class ActivityCalendarFields(ConfigGroup):
-    """活动日历：同步所选游戏的活动起止时间、展示时效台账与时间线。"""
 
     Enabled: bool = Field(
         default=False,
@@ -571,9 +501,7 @@ class ActivityCalendarFields(ConfigGroup):
         description="旧版活动同步间隔（兼容保留，已改为启动后自动同步）",
     )
 
-
 class SignFlowFields(ConfigGroup):
-    """内置签到（signflow）：账号库、平台协议与触发式签到。"""
 
     Enabled: bool = Field(
         default=False,
@@ -593,11 +521,9 @@ class SignFlowFields(ConfigGroup):
     def _exclusive_auto_triggers(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        # 使用最终生效值判断，避免缺省 AutoOnStartup 时与显式开启的运行时自动签到同时为真。
         startup = bool(data.get("AutoOnStartup", True))
         script = bool(data.get("AutoOnScriptRun", False))
         if startup and script:
-            # 旧配置两项同时开启时保留启动时自动签到，避免首次加载即产生两次触发。
             return {**data, "AutoOnScriptRun": False}
         return data
 
@@ -624,9 +550,7 @@ class SignFlowFields(ConfigGroup):
         description="随通知附送：签到结束后通过 AUTO-MAS 通知渠道通告签到结果",
     )
 
-
 class RecorderFields(ConfigGroup):
-    """内置失败录屏：后台分段缓冲，失败时通过 obs.save_replay 保存回放。"""
 
     Enabled: bool = Field(
         default=False,
@@ -648,7 +572,6 @@ class RecorderFields(ConfigGroup):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_options(cls, data: Any) -> Any:
-        """旧配置的 15/24 帧与旧缓冲秒档位迁移到当前可选档位（1/3/5/10 分钟）。"""
         if not isinstance(data, dict):
             return data
         migrated = dict(data)
@@ -713,16 +636,7 @@ class RecorderFields(ConfigGroup):
         description="视频缓存容量上限（GB）；超过后自动删除最老的录像文件",
     )
 
-
 class QQBotFields(ConfigGroup):
-    """QQ 机器人控制：复用通知渠道已绑定的 QQ 官方机器人，仅绑定管理员私聊响应。
-
-    Enabled 为总开关，默认关闭以保持宿主原生 QQ 私聊指令不被接管；开启后会接管
-    本插件支持的同名私聊指令（如 /重试、/启动队列、/帮助），关闭后解除挂接、
-    移除 QQ 指令面板并恢复宿主原生命令。
-    开启后只读查询作为基础功能始终可用；任务启停 / 插件管理 / 高危操作默认关闭，
-    需由用户在设置页明确开启对应权限开关（高危操作开启前有警示确认弹窗）。
-    """
 
     Enabled: bool = Field(
         default=False,
@@ -745,9 +659,7 @@ class QQBotFields(ConfigGroup):
         "停止全部任务、卸载插件；界面开启前会弹出警示确认",
     )
 
-
 class BetterMasConfig(PluginConfig):
-    """插件自有配置：自动登录提示 + 任务期护航设置 + 活动日历 + 内置签到 + 失败录屏。"""
 
     Status: SettingHintFields = Field(
         default_factory=SettingHintFields,
@@ -782,16 +694,12 @@ class BetterMasConfig(PluginConfig):
         description="QQ 机器人控制",
     )
 
-
 BetterMasConfig.model_rebuild()
 
-
 class BetterMasTool(ToolEntry):
-    """工具页只读信息面板的配置载体：不声明可编辑字段，仅用于挂载 overview 页面。"""
-
+    pass
 
 class BetterMasPlugin(ToolPlugin):
-    """AUTO-MAS 工具页 + 设置页插件：状态面板、账户设置、密码校验与独立设置工具。"""
 
     config_class = BetterMasConfig
     tool_type_key = "bettermas"
@@ -830,14 +738,7 @@ class BetterMasPlugin(ToolPlugin):
         self._signflow_cleanup_task: asyncio.Task[Any] | None = None
         self._qq_control: QQControl | None = None
 
-    # ── 生命周期：任务期护航 + 活动日历自动同步 ───────────────────────────
-
     async def on_enable(self) -> None:
-        """启用时挂接任务入口，并恢复上次异常中断留下的分辨率 / 输入法改动。"""
-        # 新版官方 signflow 插件是 signflow.skland.* 的标准提供者。注册表里
-        # 存在官方插件时由它独占（与启用顺序无关），避免同名服务注册冲突。
-        # worker 子执行器没有 plugin_registry，且构造实例时不会传 record，
-        # 因此这里同时依赖官方包检测，并安全读取插件名（无 record 时回退）。
         records = _plugin_registry_records()
         declared = initial_provided_services(_DECLARED_SERVICES, records)
         resolved = resolve_provided_services(
@@ -847,14 +748,10 @@ class BetterMasPlugin(ToolPlugin):
             plugin_name=plugin_name_or_default(self),
         )
         self.provides_services = resolved
-        # 宿主 collect_service_plugins() 读的是类属性，同步写回确保它按
-        # 当前环境选择官方 SignFlow，而不是继续把 BetterMas 当作服务提供者。
         type(self).provides_services = dict(resolved)
         self._replay_service_registry = resolve_service_registry(
             getattr(self, "services", None)
         )
-        # 官方 OBS 失败回放插件启用/切换中，或旧版 light_recorder 占用时让出
-        # obs.save_replay；此时控制器不能启动本地录屏，避免服务注册冲突与双录屏。
         self._owns_replay_service = OBS_REPLAY_SERVICE in resolved
         if self._owns_replay_service:
             self._replay_service_standby_key = ""
@@ -889,7 +786,6 @@ class BetterMasPlugin(ToolPlugin):
         self._start_qq_control()
 
     async def on_disable(self) -> None:
-        """停用时卸载任务入口，并把仍处于锁定中的输入法还原。"""
         self._disconnect_replay_watchers()
         tasks = list(self._signflow_bg_tasks)
         self._signflow_bg_tasks.clear()
@@ -937,10 +833,7 @@ class BetterMasPlugin(ToolPlugin):
                 logger.exception("bettermas: 生命周期失败清理录屏异常")
         self._detach_log_snapshot_watcher()
 
-    # ── obs.save_replay 服务归属动态切换 ────────────────────────────────────
-
     def _disconnect_replay_watchers(self) -> None:
-        """断开官方 OBS 插件状态、插件注册表与服务表监听。"""
         signal_cls = self._obs_state_signal_cls
         receiver = self._obs_state_receiver
         if signal_cls is not None and receiver is not None:
@@ -948,7 +841,7 @@ class BetterMasPlugin(ToolPlugin):
                 signal_cls.disconnect(
                     receiver, phase="runtime", kind="set", field="state"
                 )
-            except Exception:  # noqa: BLE001 - 宿主正在卸载或旧版无信号
+            except Exception:  # noqa: BLE001
                 logger.debug("bettermas: 断开 OBS 插件状态监听失败", exc_info=True)
         self._obs_state_signal_cls = None
         self._obs_state_receiver = None
@@ -975,11 +868,8 @@ class BetterMasPlugin(ToolPlugin):
         self._service_changed_receiver = None
 
     def _connect_replay_watchers(self) -> None:
-        """监听官方 OBS 插件启停（含后续安装记录）、注册表和服务表变化。"""
         self._disconnect_replay_watchers()
         records = _plugin_registry_records()
-        # 在注册表类级别订阅状态字段：既覆盖现有记录，也能自动收到之后安装/重装
-        # 的新 obs_replay 记录，无需在插件新增时重新 attach 监听。
         record_cls = type(records[0]) if records else None
         connect = getattr(record_cls, "connect", None) if record_cls else None
         if callable(connect):
@@ -1000,7 +890,7 @@ class BetterMasPlugin(ToolPlugin):
                 connect(receiver, phase="runtime", kind="set", field="state")
                 self._obs_state_signal_cls = record_cls
                 self._obs_state_receiver = receiver
-            except Exception:  # noqa: BLE001 - 旧宿主或测试桩没有配置信号
+            except Exception:  # noqa: BLE001
                 self._obs_state_signal_cls = None
                 self._obs_state_receiver = None
                 logger.debug("bettermas: 订阅 OBS 插件状态失败", exc_info=True)
@@ -1022,7 +912,7 @@ class BetterMasPlugin(ToolPlugin):
                 )
                 self._registry_collection = collection
                 self._registry_receiver = registry_receiver_fn
-            except Exception:  # noqa: BLE001 - 旧宿主或测试桩无注册表信号
+            except Exception:  # noqa: BLE001
                 for kind in ("add", "remove"):
                     try:
                         collection.disconnect(
@@ -1041,13 +931,12 @@ class BetterMasPlugin(ToolPlugin):
             self._service_changed_signal = service_changed
             self._service_changed_receiver = receiver
             service_changed.connect(receiver, weak=False)
-        except Exception:  # noqa: BLE001 - 旧版宿主没有该信号
+        except Exception:  # noqa: BLE001
             self._service_changed_signal = None
             self._service_changed_receiver = None
             logger.debug("bettermas: 订阅宿主服务变更失败", exc_info=True)
 
     def _on_plugin_registry_changed(self, event: Any = None) -> None:
-        """插件注册表新增/移除记录后重新计算服务归属。"""
         kind = str(getattr(event, "kind", "") or "")
         if kind in {"add", "remove"}:
             self._refresh_replay_service_ownership()
@@ -1055,7 +944,6 @@ class BetterMasPlugin(ToolPlugin):
     def _on_obs_record_changed(
         self, sender: Any, event: Any = None, *args: Any, **kwargs: Any
     ) -> None:
-        """官方 OBS 插件状态字段变化时立即调整服务归属。"""
         field = str(getattr(event, "field", "") or "")
         if field not in {"state", "enabled"}:
             return
@@ -1073,7 +961,6 @@ class BetterMasPlugin(ToolPlugin):
         *args: Any,
         **kwargs: Any,
     ) -> None:
-        """宿主服务表变化时校正归属（例如官方插件停用或异常释放）。"""
         if str(name or "") != OBS_REPLAY_SERVICE:
             return
         self._refresh_replay_service_ownership()
@@ -1081,7 +968,6 @@ class BetterMasPlugin(ToolPlugin):
     def _refresh_replay_service_ownership(
         self, *, obs_state_override: Any = None
     ) -> None:
-        """根据官方 OBS 插件当前状态注册或释放 obs.save_replay。"""
         if self._refreshing_replay_ownership:
             return
         self._refreshing_replay_ownership = True
@@ -1158,7 +1044,6 @@ class BetterMasPlugin(ToolPlugin):
             self._refreshing_replay_ownership = False
 
     def _recorder_dir(self) -> Path:
-        """录屏目录：执行器子进程也尽量复用主数据目录，便于共用编译缓存与默认保存位置。"""
         try:
             from auto_mas_core.execution_session import is_worker
 
@@ -1220,7 +1105,6 @@ class BetterMasPlugin(ToolPlugin):
             }
 
     def _install_log_snapshot_watcher(self) -> None:
-        """监听宿主 LogMonitor 的脚本日志，报错行到达时转给录屏控制器决定是否自动快照。"""
         try:
             log_snapshot.install_log_watcher()
             log_snapshot.set_log_error_sink(self._on_script_log_error_line)
@@ -1228,7 +1112,6 @@ class BetterMasPlugin(ToolPlugin):
             logger.debug("bettermas: 安装日志报错自动快照监听失败", exc_info=True)
 
     def _detach_log_snapshot_watcher(self) -> None:
-        """插件停用 / 卸载时注销日志报错接收函数（已安装的类包装保持惰性，不重复安装）。"""
         try:
             log_snapshot.clear_log_error_sink(self._on_script_log_error_line)
         except Exception:
@@ -1252,7 +1135,6 @@ class BetterMasPlugin(ToolPlugin):
         return self._runtime
 
     def _on_runtime_task_started(self) -> None:
-        """脚本开始运行时触发一次签到（仅开启运行时自动签到才记录收尾）。"""
 
         try:
             settings = self._signflow_settings()
@@ -1267,7 +1149,6 @@ class BetterMasPlugin(ToolPlugin):
         self._schedule_signflow_trigger("script")
 
     def _schedule_runtime_signflow_cleanup(self) -> asyncio.Task[Any] | None:
-        """按需启动运行结束收尾；任务结束回调与电源动作前可重入一次。"""
 
         if not self._runtime_signflow_pending:
             return self._signflow_cleanup_task
@@ -1289,17 +1170,10 @@ class BetterMasPlugin(ToolPlugin):
         return self._signflow_cleanup_task
 
     def _on_runtime_task_ended(self) -> None:
-        """任务结束时安排隐藏的签到收尾；保持同步回调，后台执行。"""
 
         self._schedule_runtime_signflow_cleanup()
 
     async def _wait_for_signflow_cleanup(self) -> None:
-        """脚本完成后执行电源操作前，启动并等待收尾补签与通知完成。
-
-        宿主 ``TaskBase.run`` 外层会话在 ``final_task`` 之后才结束，因此
-        ``Power.set_signal`` 调用时任务结束回调尚未触发；这里先启动同一收尾任务，
-        避免 0 秒关机 / 重启抢在补签之前执行。
-        """
 
         self._schedule_runtime_signflow_cleanup()
         task = self._signflow_cleanup_task
@@ -1310,7 +1184,6 @@ class BetterMasPlugin(ToolPlugin):
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if task.cancelled() and (current is None or current.cancelling() == 0):
-                # 插件停用/重载会取消后台收尾；这不是宿主电源流程的取消，不阻断开机等动作。
                 logger.warning("bettermas: signflow 收尾任务已取消，继续执行电源操作")
                 return
             raise
@@ -1318,7 +1191,6 @@ class BetterMasPlugin(ToolPlugin):
             logger.exception("bettermas: 等待 signflow 运行结束收尾失败")
 
     async def _run_signflow_runtime_cleanup(self) -> None:
-        """隐藏常开：判断运行时签到是否正常，异常时只补签仍可签到的目标。"""
 
         if self._signflow_trigger_lock is None:
             self._signflow_trigger_lock = asyncio.Lock()
@@ -1341,7 +1213,6 @@ class BetterMasPlugin(ToolPlugin):
                         len(triggered),
                     )
                     service.engine.wake()
-                # 即使本次没抢到目标，也等可能由后台巡检启动的重试结束，避免通知拿到 running 空结果。
                 await service.engine.wait_idle()
                 snapshot = await service.snapshot()
             report_ids = sorted(set(retryable) | set(problems) | set(triggered))
@@ -1349,7 +1220,6 @@ class BetterMasPlugin(ToolPlugin):
                 await self._notify_signflow_round(report_ids)
 
     def _runtime_settings(self) -> RuntimeSettings:
-        """把宿主 PluginConfig 投影成运行期护航使用的纯数据设置。"""
         cfg = getattr(self, "config", None)
         resolution = getattr(cfg, "Resolution", None)
         input_method = getattr(cfg, "InputMethod", None)
@@ -1388,7 +1258,6 @@ class BetterMasPlugin(ToolPlugin):
         )
 
     def _log_summary_settings(self) -> tuple[bool, bool, int, bool]:
-        """当前日志汇总配置：启用、任务结束后自动读取、读取天数、随通知附送。"""
         settings = self._runtime_settings()
         return (
             bool(settings.log_summary_enabled),
@@ -1409,7 +1278,6 @@ class BetterMasPlugin(ToolPlugin):
             data_dir=self._data_dir(),
         )
         if not payload["sources"]:
-            # 还没有扫描过：给出当前可发现的日志来源，让用户知道会读取哪些软件
             try:
                 sources = []
                 for source in log_summary.discover_sources(days):
@@ -1429,17 +1297,15 @@ class BetterMasPlugin(ToolPlugin):
 
     @staticmethod
     def _data_dir() -> Path:
-        """运行期 journal 目录：<宿主 data>/bettermas（取不到时退回系统临时目录）。"""
         try:
             from auto_mas_core import Config
 
             return Path(str(Config.data_path)) / "bettermas"
-        except Exception:  # pragma: no cover - 宿主外独立运行时的兜底
+        except Exception:  # pragma: no cover
             logger.warning("bettermas: 读取宿主 Config.data_path 失败，改用临时目录")
             return Path(tempfile.gettempdir()) / "auto-mas-bettermas"
 
     def _qq_control_enabled(self) -> bool:
-        """读取 QQ 机器人控制总开关；默认关闭，避免默认接管宿主原生私聊指令。"""
         group = getattr(getattr(self, "config", None), "QQBot", None)
         return bool(getattr(group, "Enabled", False))
 
@@ -1461,13 +1327,12 @@ class BetterMasPlugin(ToolPlugin):
         return self._qq_control
 
     def _start_qq_control(self) -> None:
-        """启用时挂接 QQ 机器人只读查询（worker 子执行器不参与）。"""
         try:
             from auto_mas_core.execution_session import is_worker
 
             if bool(is_worker()):
                 return
-        except Exception:  # noqa: BLE001 - 旧宿主无执行会话标记
+        except Exception:  # noqa: BLE001
             pass
         try:
             self._get_qq_control().start()
@@ -1484,7 +1349,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/qqbot")
     async def qqbot_state(self) -> dict[str, Any]:
-        """读取 QQ 机器人只读查询接入状态；不返回 Secret 或完整 OpenID。"""
         return {
             "code": 200,
             "status": "success",
@@ -1493,7 +1357,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/qqbot/refresh", methods=["POST"])
     async def qqbot_refresh(self, request: Any) -> dict[str, Any]:
-        """立即重新检查并挂接宿主 QQ 机器人网关，返回最新状态。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权刷新 QQ 机器人状态"}
         control = self._get_qq_control()
@@ -1519,18 +1382,15 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/status")
     async def status(self) -> dict[str, Any]:
-        """返回当前自动登录状态；密码明文永不离开 LSA。"""
         data = _status_payload()
         data["runtime"] = self._runtime_status()
         return {"code": 200, "status": "success", "data": data}
 
     async def save_replay(self) -> ReplayResult | None:
-        """宿主失败回放服务 obs.save_replay：保存最近一段录屏并交给宿主归档。"""
         return await self._recorder_controller().save_replay()
 
     @plugin_route("/recorder")
     async def recorder_state(self) -> dict[str, Any]:
-        """读取内置失败录屏状态、当前配置与最近保存结果。"""
         return {
             "code": 200,
             "status": "success",
@@ -1539,7 +1399,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/recorder/test", methods=["POST"])
     async def recorder_test(self, request: Any) -> dict[str, Any]:
-        """按当前配置录制一段短测试视频。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权测试录屏"}
         controller = self._recorder_controller()
@@ -1571,7 +1430,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/recorder/open_location", methods=["POST"])
     async def recorder_open_location(self, request: Any) -> dict[str, Any]:
-        """在资源管理器中定位最近一次录屏文件；尚无录制时打开保存目录。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权打开录屏位置"}
         controller = self._recorder_controller()
@@ -1600,7 +1458,6 @@ class BetterMasPlugin(ToolPlugin):
         }
 
     def _settings_record_uid(self) -> str:
-        """当前插件在宿主注册表中的记录 uid，供工具页跳转到插件设置页。"""
         try:
             record = getattr(self, "record", None)
             uid = getattr(record, "uid", None) if record is not None else None
@@ -1609,7 +1466,6 @@ class BetterMasPlugin(ToolPlugin):
             return ""
 
     async def _overview_payload(self) -> dict[str, Any]:
-        """汇总工具页只读信息：单个子系统失败只标记该分区，不影响其它展示。"""
         errors: list[str] = []
 
         def mark_failed(section: str) -> None:
@@ -1815,7 +1671,6 @@ class BetterMasPlugin(ToolPlugin):
                         for key in game_keys
                     )
                 else:
-                    # 服务未提供游戏清单时，任何未显式关闭的开关都视为启用。
                     game_enabled = any(
                         bool(value)
                         for key, value in switches.items()
@@ -1964,7 +1819,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/overview")
     async def overview(self) -> dict[str, Any]:
-        """工具页只读信息展示：汇总各功能状态，不提供任何写操作。"""
         try:
             data = await self._overview_payload()
         except Exception as exc:
@@ -1974,7 +1828,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/catalog")
     async def catalog(self) -> dict[str, Any]:
-        """设置页自动填充：已配置托管、常见脚本预设与运行中的游戏进程。"""
         try:
             data = await asyncio.to_thread(build_catalog)
         except Exception as exc:
@@ -1984,7 +1837,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/log_summary")
     async def log_summary_state(self) -> dict[str, Any]:
-        """读取已收集的日志汇总（材料累计、来源与最近记录）。"""
         try:
             data = await asyncio.to_thread(self._log_summary_payload)
         except Exception as exc:
@@ -1994,7 +1846,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/log_summary/scan", methods=["POST"])
     async def log_summary_scan(self, request: Any) -> dict[str, Any]:
-        """读取各软件最近几天的日志并汇总材料。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权读取日志汇总"}
 
@@ -2025,7 +1876,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/log_summary/notify", methods=["POST"])
     async def log_summary_notify(self, request: Any) -> dict[str, Any]:
-        """按游戏生成材料汇总图并通过 AUTO-MAS 已配置的通知渠道发送。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权发送日志汇总"}
 
@@ -2047,7 +1897,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/log_summary/clear", methods=["POST"])
     async def log_summary_clear(self, request: Any) -> dict[str, Any]:
-        """清空已收集的日志汇总记录。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权清空日志汇总"}
 
@@ -2059,10 +1908,7 @@ class BetterMasPlugin(ToolPlugin):
             return {"code": 500, "status": "error", "message": str(exc)}
         return {"code": 200, "status": "success", "data": data}
 
-    # ── 活动日历：SRA 活动源同步 + 时效台账 + 未来 7 天时间线 ────────────────
-
     def _activity_settings(self) -> tuple[bool, bool, list[str], bool]:
-        """当前活动日历配置：总开关、启动后自动同步开关、同步游戏、随通知附送。"""
         cfg = getattr(self, "config", None)
         group = getattr(cfg, "ActivityCalendar", None)
         enabled = bool(getattr(group, "Enabled", False))
@@ -2088,11 +1934,6 @@ class BetterMasPlugin(ToolPlugin):
     async def _run_activity_sync(
         self, games: list[str], *, manual: bool = True
     ) -> dict[str, Any]:
-        """同步所选游戏的活动并写入 data/bettermas/activity_calendar.json。
-
-        ``manual=False`` 时若上次同步成功、没有失败游戏且已覆盖当前所选游戏，
-        且距上次同步不足 30 分钟，直接返回缓存结果，不发起网络更新。
-        """
         async with self._activity_lock:
             store = activity_calendar.load_store(self._data_dir())
             now = datetime.now(activity_calendar.UTC8)
@@ -2143,7 +1984,7 @@ class BetterMasPlugin(ToolPlugin):
             return
         try:
             self._activity_task = asyncio.create_task(self._activity_loop())
-        except RuntimeError:  # pragma: no cover - 没有运行中的事件循环
+        except RuntimeError:  # pragma: no cover
             self._activity_task = None
             logger.exception("bettermas: 启动活动日历自动同步失败")
 
@@ -2154,10 +1995,6 @@ class BetterMasPlugin(ToolPlugin):
             task.cancel()
 
     async def _activity_auto_tick(self) -> None:
-        """AUTO-MAS / 插件启动后自动同步一次；首轮巡检即完成本次启动判定。
-
-        启动时未开启自动同步或未选游戏也会标记判定完成，运行期再修改配置不会触发同步。
-        """
         if self._activity_startup_sync_done:
             return
         _enabled, auto_sync, games, _attach = self._activity_settings()
@@ -2184,7 +2021,6 @@ class BetterMasPlugin(ToolPlugin):
         logger.info("bettermas: 活动日历启动自动同步：%s", outcome.get("message") or "")
 
     async def _activity_loop(self) -> None:
-        """只等待首次启动判定完成；之后运行期修改配置或手动操作不靠轮询触发同步。"""
         try:
             while not self._activity_startup_sync_done:
                 try:
@@ -2201,7 +2037,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/activity_calendar")
     async def activity_calendar_state(self) -> dict[str, Any]:
-        """读取活动日历：同步设置、同步状态、时效台账与未来 7 天时间线。"""
         try:
             data = await asyncio.to_thread(self._activity_view)
         except Exception as exc:
@@ -2211,7 +2046,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/activity_calendar/cover")
     async def activity_calendar_cover(self, request: Any) -> Response:
-        """返回同步时缓存的本地活动头图，避免第三方图床防盗链导致图片裂开。"""
         name = request.query_params.get("file", "")
         path = activity_calendar.cover_file_path(self._data_dir(), name)
         if path is None or not path.is_file():
@@ -2228,7 +2062,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/activity_calendar/sync", methods=["POST"])
     async def activity_calendar_sync(self, request: Any) -> dict[str, Any]:
-        """立即同步所选游戏的活动并返回最新的活动日历视图。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权同步活动日历"}
 
@@ -2254,7 +2087,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/activity_calendar/notify", methods=["POST"])
     async def activity_calendar_notify(self, request: Any) -> dict[str, Any]:
-        """按当前所选游戏生成未来 7 天活动提醒，并通过 AUTO-MAS 通知渠道发送。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权发送活动通知"}
         try:
@@ -2281,10 +2113,7 @@ class BetterMasPlugin(ToolPlugin):
             "data": data,
         }
 
-    # ── 内置签到（signflow）───────────────────────────────────────────────
-
     def _signflow_settings(self) -> SignFlowSettings:
-        """把插件配置投影成 signflow 运行期设置。"""
 
         cfg = getattr(getattr(self, "config", None), "SignFlow", None)
         auto_startup = bool(getattr(cfg, "AutoOnStartup", True))
@@ -2294,7 +2123,6 @@ class BetterMasPlugin(ToolPlugin):
         return SignFlowSettings(
             enabled=bool(getattr(cfg, "Enabled", False)),
             reset_hour=4,
-            # 固定 3 次，不读取旧配置里的数值
             max_attempts=3,
             notify=bool(getattr(cfg, "Notify", True)),
             auto_on_startup=auto_startup,
@@ -2305,7 +2133,6 @@ class BetterMasPlugin(ToolPlugin):
         )
 
     def _get_signflow(self) -> SignFlowService:
-        """延迟创建 signflow 服务：数据目录 ``<data>/bettermas/signflow``。"""
 
         if self._signflow is None:
             base_dir = self._data_dir()
@@ -2336,7 +2163,6 @@ class BetterMasPlugin(ToolPlugin):
         return self._signflow
 
     def _get_arknights(self) -> Any:
-        """MAA 专项调用森空岛养成接口时使用的服务（复用签到账号库与锁）。"""
 
         service = self._get_signflow()
         if self._arknights_service is None:
@@ -2346,7 +2172,6 @@ class BetterMasPlugin(ToolPlugin):
         return self._arknights_service
 
     async def skland_roles(self) -> list[dict[str, str]]:
-        """供 MAA 专项列出已绑定明日方舟角色：账号组标识、游戏 UID 与昵称。"""
 
         return await self._get_arknights().roles()
 
@@ -2358,7 +2183,6 @@ class BetterMasPlugin(ToolPlugin):
         force: bool = False,
         fallback_to_cached: bool = False,
     ) -> tuple[dict[str, object], int] | None:
-        """供 MAA 专项查询指定角色干员练度及采集时间。"""
 
         return await self._get_arknights().progression(
             account_uid,
@@ -2419,7 +2243,6 @@ class BetterMasPlugin(ToolPlugin):
         return task
 
     def _schedule_signflow_trigger(self, reason: str) -> None:
-        """按配置在启动 / 脚本开始时触发一次签到；不阻塞调用方。"""
 
         try:
             settings = self._signflow_settings()
@@ -2521,7 +2344,6 @@ class BetterMasPlugin(ToolPlugin):
         return self._signflow_sms
 
     async def _signflow_loop(self) -> None:
-        """signflow 调度循环：处理失败重试 / 等待超时与周期滚动，最长 60 秒校准一次。"""
 
         try:
             engine = self._get_signflow().engine
@@ -2543,7 +2365,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow")
     async def signflow_state(self) -> dict[str, Any]:
-        """读取内置签到（signflow）账本快照：目标状态、账号库与迁移信息。"""
         try:
             data = await self._get_signflow().snapshot()
         except Exception as exc:
@@ -2553,7 +2374,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/run", methods=["POST"])
     async def signflow_run(self, request: Any) -> dict[str, Any]:
-        """手动执行签到：传 targetId 执行单个目标，不传执行全部；force 需显式开启。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权执行签到"}
         body = await _read_json_object(request)
@@ -2595,7 +2415,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/reset", methods=["POST"])
     async def signflow_reset(self, request: Any) -> dict[str, Any]:
-        """手动重置单个目标的本周期状态为待执行。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权重置签到状态"}
         body = await _read_json_object(request)
@@ -2624,7 +2443,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/migrate", methods=["POST"])
     async def signflow_migrate(self, request: Any) -> dict[str, Any]:
-        """从旧 SignFlow / 宿主旧签到配置迁移账号；默认幂等，force=true 重新合并。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权迁移签到账号"}
         body = await _read_json_object(request)
@@ -2658,7 +2476,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/notify/test", methods=["POST"])
     async def signflow_notify_test(self, request: Any) -> dict[str, Any]:
-        """发送带虚假签到图片的测试通知，不触发真实签到。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权发送签到测试通知"}
         from .signflow.notify import send_signflow_test_notification
@@ -2683,7 +2500,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/wake", methods=["POST"])
     async def signflow_wake(self, request: Any) -> dict[str, Any]:
-        """配置保存后唤醒调度循环并返回最新快照。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权刷新签到调度"}
         service = self._get_signflow()
@@ -2697,7 +2513,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/accounts/save", methods=["POST"])
     async def signflow_account_save(self, request: Any) -> dict[str, Any]:
-        """新增或更新账号；tokens 中留空的字段保持原有凭据不变。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权修改签到账号"}
         body = await _read_json_object(request)
@@ -2729,7 +2544,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/accounts/detail", methods=["POST"])
     async def signflow_account_detail(self, request: Any) -> dict[str, Any]:
-        """读取账号编辑页所需的详情（只返回凭据是否已配置，不返回 Token）。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权查看签到账号"}
         body = await _read_json_object(request)
@@ -2753,7 +2567,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/accounts/delete", methods=["POST"])
     async def signflow_account_delete(self, request: Any) -> dict[str, Any]:
-        """删除账号库中的一个账号。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权删除签到账号"}
         body = await _read_json_object(request)
@@ -2780,7 +2593,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/login/start", methods=["POST"])
     async def signflow_login_start(self, request: Any) -> dict[str, Any]:
-        """发起扫码登录二维码（platform 支持 miyoushe / skland）。"""
 
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权发起签到登录"}
@@ -2847,7 +2659,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/login/sms/start", methods=["POST"])
     async def signflow_login_sms_start(self, request: Any) -> dict[str, Any]:
-        """创建短信验证码登录会话（platform 支持 kuro / taygedo）。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权发起签到登录"}
         body = await _read_json_object(request)
@@ -2872,7 +2683,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/login/sms/send", methods=["POST"])
     async def signflow_login_sms_send(self, request: Any) -> dict[str, Any]:
-        """请求发送短信验证码；库街区需同时提交极验验证结果。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权发送短信验证码"}
         body = await _read_json_object(request)
@@ -2899,7 +2709,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/signflow/login/sms/login", methods=["POST"])
     async def signflow_login_sms_login(self, request: Any) -> dict[str, Any]:
-        """提交短信验证码完成登录并返回可填入的凭据。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权完成签到登录"}
         body = await _read_json_object(request)
@@ -2941,7 +2750,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/apply", methods=["POST"])
     async def apply(self, request: Any) -> dict[str, Any]:
-        """应用设置页提交的账户信息；需要管理员权限时经 UAC 提权。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权修改自动登录设置"}
 
@@ -2987,7 +2795,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/verify", methods=["POST"])
     async def verify(self, request: Any) -> dict[str, Any]:
-        """密码校验：校验表单里输入的密码，或校验当前已保存的密码；只读不改设置。"""
         if not _verify_settings_request(request, self):
             return {"code": 403, "status": "error", "message": "无权执行密码校验"}
 
@@ -3038,7 +2845,6 @@ class BetterMasPlugin(ToolPlugin):
 
     @plugin_route("/open", methods=["POST"])
     async def open_tool(self) -> dict[str, Any]:
-        """以管理员权限打开随包附带的 BetterMas.exe。"""
         exe = _exe_path()
         if exe is None:
             return {
@@ -3063,12 +2869,6 @@ class BetterMasPlugin(ToolPlugin):
             "data": {"exePath": str(exe)},
         }
 
-
-# 类级声明在导入时按环境裁剪：官方 SignFlow / OBS 失败回放插件已存在时，
-# 宿主收集 worker 服务提供者只能看到官方插件；旧宿主仍保留 BetterMas 的
-# 兼容声明。
-# 注意：若在 BetterMas 已加载期间热装/热启/停用/卸载官方插件，
-# 需重载 BetterMas 或重启宿主才会重新计算类级声明。
 _DECLARED_SERVICES = dict(BetterMasPlugin.provides_services)
 BetterMasPlugin.provides_services = initial_provided_services(
     _DECLARED_SERVICES, _plugin_registry_records()

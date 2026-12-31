@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.25", "pycryptodome>=3.20", "pillow>=10", "opencv-python==4.10.0.84; sys_platform == 'win32'"]
+dev = ["pytest>=8", "hypothesis>=6", "httpx>=0.25", "pycryptodome>=3.20", "pillow>=10", "opencv-python==4.10.0.84; sys_platform == 'win32'"]
 
 [project.urls]
 Homepage = "https://github.com/Ruinaqaq/BetterMas"

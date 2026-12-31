@@ -1,5 +1,3 @@
-"""把 QQ 查询回复渲染成图片，避免信息较多的文字消息在聊天窗口里难以阅读。"""
-
 from __future__ import annotations
 
 import base64
@@ -9,7 +7,6 @@ from datetime import datetime
 from typing import Any
 
 IMAGE_WIDTH = 960
-
 
 def _load_font(size: int, *, bold: bool = False):
     from PIL import ImageFont  # type: ignore
@@ -35,7 +32,6 @@ def _load_font(size: int, *, bold: bool = False):
             continue
     return ImageFont.load_default()
 
-
 def _normalize_text(text: str) -> str:
     return (
         str(text or "")
@@ -46,7 +42,6 @@ def _normalize_text(text: str) -> str:
         .replace("⚠️", "!")
         .replace("⚠", "!")
     )
-
 
 def _wrap_line(draw, line: str, font, max_width: float) -> list[str]:
     if not line:
@@ -64,14 +59,12 @@ def _wrap_line(draw, line: str, font, max_width: float) -> list[str]:
         parts.append(current)
     return parts
 
-
 def render_qq_text_image(
     title: str,
     text: str,
     *,
     subtitle: str = "",
 ) -> bytes:
-    """把标题与多行文本绘制成白底卡片风格的 PNG 图片。"""
 
     from PIL import Image, ImageDraw  # type: ignore
 
@@ -99,7 +92,6 @@ def render_qq_text_image(
     canvas = Image.new("RGB", (IMAGE_WIDTH, total_height), "#f2f5f9")
     draw = ImageDraw.Draw(canvas)
 
-    # 顶部标题栏
     draw.rounded_rectangle(
         (margin, margin, IMAGE_WIDTH - margin, margin + header_h),
         radius=18,
@@ -111,7 +103,6 @@ def render_qq_text_image(
     sub_text = subtitle or datetime.now().strftime("%Y-%m-%d %H:%M")
     draw.text((margin + 28, margin + 60), sub_text, font=subtitle_font, fill="#c9dbf2")
 
-    # 内容卡片
     draw.rounded_rectangle(
         (margin, card_top, IMAGE_WIDTH - margin, card_top + card_h),
         radius=16,
@@ -128,7 +119,6 @@ def render_qq_text_image(
     canvas.save(buffer, format="PNG", optimize=True)
     return buffer.getvalue()
 
-
 def _truncate_to_width(draw, text: str, font, max_width: float) -> str:
     text = str(text or "")
     if max_width <= 0:
@@ -140,7 +130,6 @@ def _truncate_to_width(draw, text: str, font, max_width: float) -> str:
     while result and draw.textlength(result + ellipsis, font=font) > max_width:
         result = result[:-1]
     return (result + ellipsis) if result else ellipsis
-
 
 def _draw_pill(
     draw,
@@ -171,7 +160,6 @@ def _draw_pill(
     )
     return width
 
-
 def _decode_png_base64(value: Any):
     from PIL import Image  # type: ignore
 
@@ -186,7 +174,6 @@ def _decode_png_base64(value: Any):
         return Image.open(io.BytesIO(base64.b64decode(raw))).convert("RGBA")
     except Exception:  # noqa: BLE001
         return None
-
 
 def _paste_plugin_icon(canvas, draw, icon_data: Any, name: str, x: int, y: int, size: int) -> None:
     from PIL import Image, ImageDraw  # type: ignore
@@ -204,7 +191,6 @@ def _paste_plugin_icon(canvas, draw, icon_data: Any, name: str, x: int, y: int, 
         except Exception:  # noqa: BLE001
             pass
 
-    # 无头像时使用首字占位块
     draw.rounded_rectangle(
         (x, y, x + size, y + size),
         radius=11,
@@ -220,13 +206,11 @@ def _paste_plugin_icon(canvas, draw, icon_data: Any, name: str, x: int, y: int, 
         fill="#1677ff",
     )
 
-
 def render_plugin_cards_image(
     cards: list[dict[str, Any]],
     *,
     subtitle: str = "",
 ) -> bytes:
-    """把插件列表渲染成两列卡片图（头像、名称、版本、描述与启用开关）。"""
 
     from PIL import Image, ImageDraw  # type: ignore
 
@@ -284,7 +268,6 @@ def render_plugin_cards_image(
 
         _paste_plugin_icon(canvas, draw, card.get("icon_png"), card.get("name", ""), x0 + 16, y0 + 26, 52)
 
-        # 右侧状态标签与开关
         toggle_w = 44
         toggle_h = 24
         toggle_x = x0 + card_w - 16 - toggle_w
@@ -338,7 +321,6 @@ def render_plugin_cards_image(
         description = _truncate_to_width(draw, description, desc_font, text_width)
         draw.text((text_x, desc_y), description, font=desc_font, fill="#8a94a6")
 
-        # 状态标签
         _draw_pill(
             draw,
             status_x,
@@ -352,7 +334,6 @@ def render_plugin_cards_image(
             radius=14,
         )
 
-        # 开关
         toggle_y = y0 + card_h // 2 - toggle_h // 2
         track_color = "#1677ff" if enabled else "#d7dce3"
         draw.rounded_rectangle(

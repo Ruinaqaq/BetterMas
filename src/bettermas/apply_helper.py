@@ -1,9 +1,3 @@
-"""UAC 提权助手：读取 JSON 设置并写入 Winlogon / LSA。
-
-由插件后端以 ``pythonw.exe apply_helper.py <payload> <result>`` 启动，必须独立运行，
-不导入 AUTO-MAS 宿主模块。密码只存在于临时 JSON 和本进程内存中，结果文件不包含密码。
-"""
-
 from __future__ import annotations
 
 import ctypes
@@ -20,14 +14,12 @@ POLICY_CREATE_SECRET = 0x00000020
 STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
 STATUS_ACCESS_DENIED = 0xC0000022
 
-
 class _LsaUnicodeString(ctypes.Structure):
     _fields_ = [
         ("Length", ctypes.c_ushort),
         ("MaximumLength", ctypes.c_ushort),
         ("Buffer", ctypes.c_void_p),
     ]
-
 
 class _LsaObjectAttributes(ctypes.Structure):
     _fields_ = [
@@ -38,7 +30,6 @@ class _LsaObjectAttributes(ctypes.Structure):
         ("SecurityDescriptor", ctypes.c_void_p),
         ("SecurityQualityOfService", ctypes.c_void_p),
     ]
-
 
 _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 _advapi32.LsaOpenPolicy.argtypes = [
@@ -81,7 +72,6 @@ _kernel32.CloseHandle.restype = wintypes.BOOL
 LOGON32_LOGON_INTERACTIVE = 2
 LOGON32_PROVIDER_DEFAULT = 0
 
-# LogonUser 失败时 Win32 错误码到结构化状态的映射
 _CREDENTIAL_ERROR_STATUS = {
     1326: "invalidPassword",
     1327: "restricted",
@@ -94,9 +84,7 @@ _CREDENTIAL_ERROR_STATUS = {
     2202: "invalidUser",
 }
 
-
 def _lsa_key(name: str) -> tuple[_LsaUnicodeString, ctypes.Array]:
-    """构造 LSA 密钥名，并返回保持生命周期的缓冲区。"""
     buffer = ctypes.create_unicode_buffer(name)
     key = _LsaUnicodeString()
     key.Length = len(name) * ctypes.sizeof(ctypes.c_wchar)
@@ -104,14 +92,10 @@ def _lsa_key(name: str) -> tuple[_LsaUnicodeString, ctypes.Array]:
     key.Buffer = ctypes.cast(buffer, ctypes.c_void_p)
     return key, buffer
 
-
 def _ntstatus(value: int) -> int:
-    """把 c_long 的 NTSTATUS 转成无符号 32 位，便于和 0xC00000xx 比较。"""
     return int(value) & 0xFFFFFFFF
 
-
 def _open_policy(access: int) -> ctypes.c_void_p:
-    """打开本机 LSA 策略句柄；调用方负责 LsaClose。"""
     attrs = _LsaObjectAttributes()
     attrs.Length = ctypes.sizeof(attrs)
     handle = ctypes.c_void_p()
@@ -122,9 +106,7 @@ def _open_policy(access: int) -> ctypes.c_void_p:
         raise OSError(f"LsaOpenPolicy 失败：0x{_ntstatus(status):08X}")
     return handle
 
-
 def _read_secret(name: str = "DefaultPassword") -> str | None:
-    """读取 LSA 机密；不存在返回 None，权限不足抛 OSError。"""
     key, _buffer = _lsa_key(name)
     handle = _open_policy(POLICY_GET_PRIVATE_INFORMATION)
     try:
@@ -149,9 +131,7 @@ def _read_secret(name: str = "DefaultPassword") -> str | None:
     finally:
         _advapi32.LsaClose(handle)
 
-
 def _store_secret(password: str, name: str = "DefaultPassword") -> None:
-    """把密码写入 LSA 私有数据；注册表不保存明文。"""
     key, _key_buffer = _lsa_key(name)
     data_buffer = ctypes.create_unicode_buffer(password)
     data = _LsaUnicodeString()
@@ -168,9 +148,7 @@ def _store_secret(password: str, name: str = "DefaultPassword") -> None:
     finally:
         _advapi32.LsaClose(handle)
 
-
 def _delete_secret(name: str = "DefaultPassword") -> None:
-    """删除 LSA 私有数据；不存在时保持静默。"""
     key, _key_buffer = _lsa_key(name)
     handle = _open_policy(POLICY_CREATE_SECRET)
     try:
@@ -180,9 +158,7 @@ def _delete_secret(name: str = "DefaultPassword") -> None:
     finally:
         _advapi32.LsaClose(handle)
 
-
 def _read_winlogon() -> dict[str, str]:
-    """读取与自动登录相关的注册表值。"""
     values = {
         "AutoAdminLogon": "",
         "DefaultUserName": "",
@@ -198,7 +174,6 @@ def _read_winlogon() -> dict[str, str]:
                 values[name] = ""
     return values
 
-
 _secur32 = ctypes.WinDLL("secur32", use_last_error=True)
 _secur32.GetUserNameExW.argtypes = [
     ctypes.c_int,
@@ -209,9 +184,7 @@ _secur32.GetUserNameExW.restype = wintypes.BOOLEAN
 
 _NAME_SAM_COMPATIBLE = 2
 
-
 def _current_account() -> tuple[str, str]:
-    """读取当前 Windows 登录账户，返回 (用户名, 域)。"""
     size = wintypes.ULONG(0)
     _secur32.GetUserNameExW(_NAME_SAM_COMPATIBLE, None, ctypes.byref(size))
     if size.value:
@@ -231,9 +204,7 @@ def _current_account() -> tuple[str, str]:
         os.environ.get("USERDOMAIN", "").strip(),
     )
 
-
 def _read_status() -> dict[str, Any]:
-    """组装返回给插件的状态；不包含密码明文。"""
     values = _read_winlogon()
     secret: bool | None
     try:
@@ -251,9 +222,7 @@ def _read_status() -> dict[str, Any]:
         "legacyPassword": bool(values["DefaultPassword"]),
     }
 
-
 def _normalize_account(user_name: str, domain: str) -> tuple[str, str]:
-    """拆分 DOMAIN\\user，并在域为空时使用本机计算机名。"""
     user_name = user_name.strip()
     domain = domain.strip()
     slash = user_name.find("\\")
@@ -267,9 +236,7 @@ def _normalize_account(user_name: str, domain: str) -> tuple[str, str]:
         domain = os.environ.get("COMPUTERNAME", "").strip()
     return user_name, domain
 
-
 def _write_winlogon(user_name: str, domain: str, enabled: bool) -> None:
-    """写入 Winlogon；启用时最后打开开关，失败时由调用方清理 LSA。"""
     with winreg.OpenKey(
         winreg.HKEY_LOCAL_MACHINE,
         WINLOGON_KEY,
@@ -288,17 +255,13 @@ def _write_winlogon(user_name: str, domain: str, enabled: bool) -> None:
             key, "AutoAdminLogon", 0, winreg.REG_SZ, "1" if enabled else "0"
         )
 
-
 class _InputError(ValueError):
-    """带分类码的输入校验错误，供前端本地化提示。"""
 
     def __init__(self, message: str, code: str = "invalidInput") -> None:
         super().__init__(message)
         self.code = code
 
-
 def _verify_credentials(user_name: str, domain: str, password: str) -> dict[str, Any]:
-    """调用 LogonUser 校验账户密码；只返回状态，不返回或记录密码。"""
     token = wintypes.HANDLE()
     ok = _advapi32.LogonUserW(
         user_name,
@@ -314,9 +277,7 @@ def _verify_credentials(user_name: str, domain: str, password: str) -> dict[str,
     code = ctypes.get_last_error()
     return {"status": _CREDENTIAL_ERROR_STATUS.get(code, "unknown"), "win32Error": code}
 
-
 def verify(payload: dict[str, Any]) -> dict[str, Any]:
-    """只读密码校验：输入了密码就校验它，否则校验 Winlogon 账户已保存的密码。"""
     typed = str(payload.get("password", "") or "")
     data: dict[str, Any] = {"source": "input" if typed else "saved"}
     if typed:
@@ -353,9 +314,7 @@ def verify(payload: dict[str, Any]) -> dict[str, Any]:
             data["credential"] = _verify_credentials(user_name, domain, secret)
     return {"ok": True, "data": data}
 
-
 def apply(payload: dict[str, Any]) -> dict[str, Any]:
-    """应用设置；返回包含状态的结果字典。"""
     enabled = bool(payload.get("enabled", True))
     user_name = str(payload.get("userName", "") or "")
     domain = str(payload.get("domain", "") or "")
@@ -375,7 +334,6 @@ def apply(payload: dict[str, Any]) -> dict[str, Any]:
 
     user_name, domain = _normalize_account(user_name, domain)
     if not password:
-        # 只有保持同一账户时才允许沿用已保存的密码密钥。
         previous = _read_winlogon()
         previous_user = previous["DefaultUserName"].strip()
         previous_domain = previous["DefaultDomainName"].strip()
@@ -411,9 +369,7 @@ def apply(payload: dict[str, Any]) -> dict[str, Any]:
         "data": _read_status(),
     }
 
-
 def main() -> int:
-    """命令行入口：argv[1] 为设置 JSON，argv[2] 为结果 JSON。"""
     if len(sys.argv) != 3:
         return 2
     payload_path, result_path = sys.argv[1], sys.argv[2]
@@ -430,7 +386,6 @@ def main() -> int:
     except _InputError as error:
         result = {"ok": False, "code": error.code, "message": str(error)}
     except ValueError as error:
-        # 其余值校验失败（例如用户名格式不正确）归为一般输入错误。
         result = {"ok": False, "code": "invalidInput", "message": str(error)}
     except Exception as error:
         result = {"ok": False, "message": f"{type(error).__name__}: {error}"}
@@ -440,7 +395,6 @@ def main() -> int:
     except Exception:
         pass
     return 0 if result.get("ok") else 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,15 +1,3 @@
-"""米游社社区签到 Provider：真实协议实现（游戏签到 + 可选米游币讨论区签到）。
-
-本模块是 BetterMas（MIT）的独立实现，只参考公开可见的协议事实（接口地址、
-act_id、签名盐、请求头与错误码语义），不复制旧 SignFlow（AGPL）源码。
-
-设计要点：
-- 只做协议、签名与风控语义解析，不直接改账本；凭据刷新 / 验证标记通过
-  :class:`ProviderContext` 上的回调交给服务层持久化；
-- 游戏开关键为 ``miyoushe:<game_biz>``，未配置的开关按开启处理；
-- 风控 / 人机验证归类为 ``risk`` 结果或 ``captcha`` 错误，由状态机暂停到下一周期。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -113,7 +101,6 @@ PASSPORT_WEB_QUERY_QR_URL = (
 )
 PASSPORT_QR_SALT = "dDIQHbKOdaPaLuvQKVzUzqdeCaxjtaPV"
 
-# 米游社游戏社区请求签名盐（公开协议常量）。
 SALT_WEB = "DlOUwIupfU6YespEUWDJmXtutuXV6owG"
 SALT_DATA = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"
 
@@ -134,12 +121,10 @@ APP_FALLBACK_USER_AGENT = (
     "Version/4.0 Chrome/116.0.5845.163 Mobile Safari/537.36 "
     "miHoYoBBS/2.99.1"
 )
-# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
 UA_FALLBACKS: dict[str, str] = {
     APP_USER_AGENT: APP_FALLBACK_USER_AGENT,
     BBS_UA: BBS_FALLBACK_UA,
 }
-
 
 def _fallback_user_agent(headers: Mapping[str, str]) -> str:
     for key, value in headers.items():
@@ -149,13 +134,11 @@ def _fallback_user_agent(headers: Mapping[str, str]) -> str:
 SIGN_GIDS = ("2", "5", "6", "8")
 MAX_TASK_COUNT = 20
 
-# 限流语义：与蛋挞启动器（FufuLauncher）米游社签到保持一致，限流不等于风控。
 RATE_LIMIT_RETCODE = -500004
 MAX_RATE_LIMIT_RETRIES = 2
 RATE_LIMIT_MAX_WAIT = 30.0
 
 _COIN_TASK_KEY = "continuous_sign"
-
 
 @dataclass(frozen=True, slots=True)
 class GameSpec:
@@ -167,17 +150,13 @@ class GameSpec:
     home_url: str = HOME_URL
     extra_headers: Mapping[str, str] = field(default_factory=dict)
 
-
 def _act_headers(origin: str = "https://act.mihoyo.com") -> dict[str, str]:
     return {"Origin": origin, "Referer": f"{origin}/"}
 
-
 def _webstatic_signin_headers(path: str) -> dict[str, str]:
-    """崩坏3 / 崩坏学园2 / 未定事件簿的签到活动挂在 webstatic 域下，需匹配对应 Referer/Origin。"""
 
     origin = "https://webstatic.mihoyo.com"
     return {"Origin": origin, "Referer": f"{origin}{path}"}
-
 
 GAMES: dict[str, GameSpec] = {
     "hk4e_cn": GameSpec(
@@ -267,44 +246,29 @@ _AUTH_ALIASES = {
     "account_mid_v2": "mid",
 }
 
-
-# ── 异常 ────────────────────────────────────────────────────────────────────
-
-
 class _RiskResponse(Exception):
-    """接口返回空响应 / 非 JSON / 403 等疑似风控信号。"""
-
+    pass
 
 class _RateLimited(_RiskResponse):
-    """接口限流（HTTP 429）：等待 Retry-After / 退避后可以重试，不等同于风控。"""
 
     def __init__(self, message: str, retry_after: float | None = None) -> None:
         super().__init__(message)
         self.retry_after = retry_after
 
-
 class _RateLimitExhausted(Exception):
-    """限流重试耗尽：属于可重试的平台失败，不等同于风控或人机验证。"""
-
+    pass
 
 class _AuthExpired(Exception):
-    """登录态失效，可尝试用 stoken / cookie_token_v2 刷新。"""
-
+    pass
 
 class _RefreshFailed(Exception):
-    """刷新凭据的业务性失败（不是网络故障）。"""
-
+    pass
 
 class _CoinVerification(Exception):
-    """米游币讨论区签到触发人机验证。"""
-
+    pass
 
 class _CoinFailed(Exception):
-    """米游币任务业务性失败。"""
-
-
-# ── 请求头 / 签名 / Cookie 工具 ─────────────────────────────────────────────
-
+    pass
 
 def base_headers() -> dict[str, str]:
     return {
@@ -322,7 +286,6 @@ def base_headers() -> dict[str, str]:
         "Content-Type": "application/json;charset=utf-8",
     }
 
-
 def generate_ds(
     body: str = "",
     query: str = "",
@@ -330,7 +293,6 @@ def generate_ds(
     timestamp: int | str | None = None,
     nonce: str | None = None,
 ) -> str:
-    """生成米游社 DS 签名：有 body/query 用数据盐，否则用 web 盐。"""
 
     stamp = str(int(time.time()) if timestamp is None else timestamp)
     rand = (
@@ -344,7 +306,6 @@ def generate_ds(
         raw = f"salt={SALT_WEB}&t={stamp}&r={rand}"
     return f"{stamp},{rand},{hashlib.md5(raw.encode('utf-8')).hexdigest()}"
 
-
 def _passport_ds(body: str, timestamp: int | str | None = None, nonce: str | None = None) -> str:
     stamp = str(int(time.time()) if timestamp is None else timestamp)
     rand = nonce if nonce is not None else str(random.randint(100000, 200000))
@@ -352,7 +313,6 @@ def _passport_ds(body: str, timestamp: int | str | None = None, nonce: str | Non
         f"salt={PASSPORT_QR_SALT}&t={stamp}&r={rand}&b={body}&q=".encode("utf-8")
     ).hexdigest()
     return f"{stamp},{rand},{digest}"
-
 
 def parse_cookie(cookie: str) -> dict[str, str]:
     cookies: dict[str, str] = {}
@@ -366,10 +326,8 @@ def parse_cookie(cookie: str) -> dict[str, str]:
             cookies[key] = value.strip()
     return cookies
 
-
 def build_cookie(cookies: Mapping[str, str]) -> str:
     return "; ".join(f"{key}={value}" for key, value in cookies.items())
-
 
 def get_stuid(cookies: Mapping[str, str]) -> str:
     for key in _UID_KEYS:
@@ -377,7 +335,6 @@ def get_stuid(cookies: Mapping[str, str]) -> str:
         if value:
             return value
     return ""
-
 
 def _ensure_aliases(cookies: dict[str, str]) -> None:
     for source, target in _AUTH_ALIASES.items():
@@ -389,19 +346,15 @@ def _ensure_aliases(cookies: dict[str, str]) -> None:
             if not cookies.get(key):
                 cookies[key] = uid
 
-
 def default_device_id(cookie: str) -> str:
-    """按 Cookie 中的 UID 派生稳定设备 ID，减少 token 轮换带来的风控。"""
 
     try:
         seed = get_stuid(parse_cookie(cookie)) or str(cookie or "")
-    except Exception:  # noqa: BLE001 - 兜底不因解析失败中断
+    except Exception:  # noqa: BLE001
         seed = str(cookie or "")
     return str(uuid.uuid3(uuid.NAMESPACE_URL, seed))
 
-
 def merge_cookie_update(original: str, refreshed: str) -> str:
-    """把刷新得到的新字段合并回原 Cookie，保留原有认证字段。"""
 
     current = parse_cookie(original)
     incoming = parse_cookie(refreshed)
@@ -415,14 +368,7 @@ def merge_cookie_update(original: str, refreshed: str) -> str:
             merged[key] = value
     return build_cookie(merged)
 
-
 class _RequestPacer:
-    """单次签到运行内的请求节流器（对齐蛋挞启动器 MiyousheRequestPacer 的策略）。
-
-    - 每个请求之间至少间隔 0.5–1.0 秒随机抖动，所有游戏请求共用同一个节流窗口；
-    - 命中限流时通过 :meth:`defer` 设置全局冷却（Retry-After 或指数退避）；
-    - 需要等待超过 30 秒时直接放弃本次请求，避免长时间阻塞签到。
-    """
 
     def __init__(self, sleep: Callable[[float], Awaitable[Any]]) -> None:
         self._sleep = sleep
@@ -451,9 +397,7 @@ class _RequestPacer:
             self._cooldown_until = until
         return True
 
-
 def _parse_retry_after(value: str | None) -> float | None:
-    """解析 Retry-After（秒数或 HTTP 日期），解析失败返回 None。"""
 
     text = str(value or "").strip()
     if not text:
@@ -471,7 +415,6 @@ def _parse_retry_after(value: str | None) -> float | None:
             when = when.replace(tzinfo=timezone.utc)
         return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
 
-
 def _coerce_int(value: Any) -> int | None:
     if value is None or value == "":
         return None
@@ -482,7 +425,6 @@ def _coerce_int(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
 
-
 @dataclass(slots=True)
 class MiyousheSession:
     cookies: dict[str, str]
@@ -490,7 +432,6 @@ class MiyousheSession:
     uid: str
     device_id: str
     device_fp: str = ""
-    # 同一次签到运行内只允许刷新一次凭据（单飞），避免多角色连续触发刷新接口。
     refresh_attempted: bool = False
 
     @property
@@ -509,7 +450,6 @@ class MiyousheSession:
     def has_stoken_v2(self) -> bool:
         return bool(self.cookies.get("stoken_v2") or self.stoken.startswith("v2_"))
 
-
 def build_session(
     token: str,
     *,
@@ -526,20 +466,14 @@ def build_session(
         device_fp=str(device_fp or "").strip(),
     )
 
-
-# ── 响应解析工具 ────────────────────────────────────────────────────────────
-
-
 def _retcode(payload: Mapping[str, Any]) -> int:
     try:
         return int(payload.get("retcode") or 0)
     except (TypeError, ValueError):
         return -1
 
-
 def _message(payload: Mapping[str, Any], default: str = "未知错误") -> str:
     return str(payload.get("message") or payload.get("msg") or default)
-
 
 def _looks_auth_error(retcode: int, message: str) -> bool:
     if retcode in (-100, 10001, 10002):
@@ -550,7 +484,6 @@ def _looks_auth_error(retcode: int, message: str) -> bool:
         for marker in ("登录", "cookie", "stoken", "未登录", "失效", "重新登")
     )
 
-
 def _parse_sign_day(value: Any) -> int:
     try:
         day = int(value or 0)
@@ -558,13 +491,10 @@ def _parse_sign_day(value: Any) -> int:
         return 0
     return day if day > 0 else 0
 
-
 def _role_key(game_id: str, uid: str) -> str:
     return f"{game_id}:{uid}" if uid else game_id
 
-
 def passport_rsa_encrypt(text: str) -> str:
-    """米游社通行证登录参数使用的 RSA PKCS#1 v1.5 加密。"""
 
     data = str(text).encode("utf-8")
     if len(data) > PASSPORT_SMS_RSA_KEY_BYTES - 11:
@@ -582,9 +512,7 @@ def passport_rsa_encrypt(text: str) -> str:
         encrypted.to_bytes(PASSPORT_SMS_RSA_KEY_BYTES, "big")
     ).decode("ascii")
 
-
 def extract_aigis_challenge(response: httpx.Response) -> dict[str, Any] | None:
-    """从 x-rpc-aigis 响应头解析极验挑战；没有挑战时返回 None。"""
 
     raw = str(response.headers.get("x-rpc-aigis") or "").strip()
     if not raw:
@@ -613,12 +541,7 @@ def extract_aigis_challenge(response: httpx.Response) -> dict[str, Any] | None:
         "newCaptcha": bool(data.get("new_captcha", True)),
     }
 
-
-# ── Provider ────────────────────────────────────────────────────────────────
-
-
 class MiyousheProvider:
-    """米游社平台 Provider：真实协议签到。"""
 
     name = PLATFORM
     label = LABEL
@@ -637,8 +560,6 @@ class MiyousheProvider:
         self._sleep = sleep
         self._delay_range = (float(delay_range[0]), float(delay_range[1]))
         self._proxy = proxy
-
-    # ── Provider 协议 ──
 
     @property
     def game_options(self) -> list[dict[str, str]]:
@@ -698,7 +619,6 @@ class MiyousheProvider:
 
                 roles = await self._roles_with_refresh(client, ctx, state, pacer=pacer)
                 if not roles:
-                    # 没有绑定角色时仍应执行米游币签到（若已开启），不要提前返回。
                     results: list[GameResult] = [
                         GameResult(
                             key=PLATFORM,
@@ -720,7 +640,6 @@ class MiyousheProvider:
                 enabled_set = set(enabled)
                 selected = [role for role in roles if role["game_biz"] in enabled_set]
                 if not selected:
-                    # 关闭全部绑定游戏的签到后，米游币签到仍独立执行。
                     results = [
                         GameResult(
                             key=PLATFORM,
@@ -786,15 +705,13 @@ class MiyousheProvider:
                 code=ERR_NETWORK,
                 retryable=True,
             ) from exc
-        except Exception as exc:  # noqa: BLE001 - 协议未知异常按可重试处理
+        except Exception as exc:  # noqa: BLE001
             logger.exception("bettermas.signflow: 米游社签到内部异常")
             raise SignError(
                 f"米游社签到内部异常：{exc.__class__.__name__}",
                 code=ERR_PLATFORM,
                 retryable=True,
             ) from exc
-
-    # ── HTTP 客户端 ──
 
     def _resolve_proxy(self) -> str | httpx.Proxy | None:
         return resolve_proxy(self._proxy)
@@ -892,12 +809,6 @@ class MiyousheProvider:
         content: str | None = None,
         pacer: _RequestPacer | None,
     ) -> tuple[dict[str, Any], httpx.Response]:
-        """带请求节流与限流退避重试的游戏接口请求。
-
-        - HTTP 429 优先等待 Retry-After，其次使用 2/4 秒指数退避 + 0–0.5 秒抖动；
-        - retcode=-500004 同样视为限流，指数退避后重试；
-        - 最多重试 2 次，等待超过 30 秒则直接放弃（与蛋挞启动器策略一致）。
-        """
 
         retries = 0
         while True:
@@ -931,8 +842,6 @@ class MiyousheProvider:
                 continue
             return payload, response
 
-    # ── 凭据刷新与持久化 ──
-
     def _persist_token(self, ctx: ProviderContext, new_token: str) -> str:
         merged = merge_cookie_update(str(ctx.account.MiyousheToken or ""), new_token)
         if merged != ctx.account.MiyousheToken:
@@ -940,7 +849,7 @@ class MiyousheProvider:
                 ctx.account.set_token("MiyousheToken", merged)
                 if ctx.update_token is not None:
                     ctx.update_token("MiyousheToken", merged)
-            except Exception:  # noqa: BLE001 - 回写失败不影响本轮已刷新的内存凭据
+            except Exception:  # noqa: BLE001
                 logger.exception("bettermas.signflow: 米游社 Token 回写失败")
         return merged
 
@@ -955,10 +864,6 @@ class MiyousheProvider:
         ctx: ProviderContext,
         state: MiyousheSession,
     ) -> bool:
-        """尝试用 stoken / cookie_token_v2 / ltoken 刷新 cookie_token。
-
-        同一次签到运行内只尝试一次（单飞），后续角色再遇到登录失效直接按凭据失效处理。
-        """
 
         if state.refresh_attempted:
             return False
@@ -987,8 +892,6 @@ class MiyousheProvider:
                     refreshed_cookies = None
 
             if refreshed_cookies:
-                # 网页扫码链路返回的是 cookie_token_v2 / ltoken_v2 等 web 凭据，
-                # 必须覆盖旧的 cookie_token，不能因为旧字段还在就优先取旧值。
                 fresh_token = (
                     refreshed_cookies.get("cookie_token")
                     or refreshed_cookies.get("cookie_token_v2")
@@ -1078,8 +981,6 @@ class MiyousheProvider:
             if key and value:
                 result[key] = value
         return result
-
-    # ── 短信验证码登录（Passport App 短信链，共用 x-rpc-aigis 极验 v4） ──
 
     @staticmethod
     def _sms_headers(device_id: str, aigis: str = "") -> dict[str, str]:
@@ -1218,8 +1119,6 @@ class MiyousheProvider:
             _ensure_aliases(cookie)
             return build_cookie(cookie)
 
-    # ── 扫码登录（Passport App QR） ──
-
     @staticmethod
     def _passport_qr_headers(device: str, body: str) -> dict[str, str]:
         timestamp = str(int(time.time()))
@@ -1321,7 +1220,6 @@ class MiyousheProvider:
                 "account_id_v2": uid,
                 "mid_v2": mid,
             }
-            # 尽量补取网页 cookie_token，后续签到刷新链路也会自动补齐。
             try:
                 web = await self._exchange_web_cookies(client, stoken_v2, mid, uid, device)
                 for key, value in web.items():
@@ -1345,7 +1243,6 @@ class MiyousheProvider:
         stuid: str,
         device_id: str,
     ) -> dict[str, str]:
-        """用 stoken 模拟一次网页扫码确认，换取 web 侧 cookie_token。"""
 
         device = device_id or default_device_id(stoken + mid)
         auth_cookie = f"stoken={stoken}; mid={mid}; stuid={stuid}"
@@ -1392,8 +1289,6 @@ class MiyousheProvider:
                 return cookies
             await self._sleep(1.0)
         raise _RefreshFailed("网页扫码确认超时")
-
-    # ── 角色列表 ──
 
     async def _fetch_roles(
         self,
@@ -1479,8 +1374,6 @@ class MiyousheProvider:
                 retryable=False,
             )
 
-    # ── 游戏签到 ──
-
     async def _game_with_refresh(
         self,
         client: httpx.AsyncClient,
@@ -1520,7 +1413,6 @@ class MiyousheProvider:
 
         info = await self._fetch_sign_info(client, state, game, region, game_uid, pacer=pacer)
         if info is not None:
-            # 首次绑定角色无法通过活动接口签到，需要用户先去米游社 App 手动绑定。
             if bool(info.get("first_bind")):
                 return GameResult(
                     key=key,
@@ -1567,7 +1459,6 @@ class MiyousheProvider:
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
 
         if code == 0:
-            # 接口 retcode=0 但业务 success 非 0：通常要求完成游戏内验证码/安全验证。
             success_flag = _coerce_int(data.get("success"))
             if success_flag not in (None, 0):
                 return GameResult(
@@ -1583,7 +1474,6 @@ class MiyousheProvider:
                 count = award.get("cnt", 1)
                 reward = f"{name}x{count}"
 
-            # 签到后二次复核：静默风控或接口假成功时 is_sign 仍会是 false。
             confirmed = await self._fetch_sign_info(
                 client, state, game, region, game_uid, pacer=pacer
             )
@@ -1710,7 +1600,7 @@ class MiyousheProvider:
                 cookies=state.cookies,
                 pacer=pacer,
             )
-        except Exception:  # noqa: BLE001 - 奖励解析失败不影响签到结果
+        except Exception:  # noqa: BLE001
             return ""
         if _retcode(payload) != 0:
             return ""
@@ -1727,8 +1617,6 @@ class MiyousheProvider:
         if not name:
             return ""
         return f"{name}x{award.get('cnt', 1)}"
-
-    # ── 米游币讨论区签到（可选阶段） ──
 
     @staticmethod
     def _today() -> str:
@@ -1790,7 +1678,7 @@ class MiyousheProvider:
                 account.coin_blocked_on = today
                 if ctx.mark_coin_blocked is not None:
                     ctx.mark_coin_blocked(today)
-            except Exception:  # noqa: BLE001 - 标记写入失败不影响返回结果
+            except Exception:  # noqa: BLE001
                 logger.exception("bettermas.signflow: 记录米游币待验证日期失败")
             return self._coin_result_row(
                 status=RESULT_RISK,
@@ -1800,7 +1688,7 @@ class MiyousheProvider:
             return self._coin_result_row(status=RESULT_FAILED, reason=str(exc))
         except SignError as exc:
             return self._coin_result_row(status=RESULT_FAILED, reason=str(exc))
-        except Exception as exc:  # noqa: BLE001 - 可选任务异常不影响游戏签到
+        except Exception as exc:  # noqa: BLE001
             logger.exception("bettermas.signflow: 米游币签到内部异常")
             return self._coin_result_row(
                 status=RESULT_FAILED,
@@ -1892,8 +1780,6 @@ class MiyousheProvider:
                 continue
             break
         assert response is not None
-        # 与蛋挞启动器社区签到一致：HTTP 429 属于频率限制（已在上方退避重试），
-        # 只有 HTTP 403、响应头 x-rpc-aigis 或 retcode 1028/1034 才需要人工完成验证。
         if response.status_code == 403 or (
             str(response.headers.get("x-rpc-aigis") or "").strip() not in ("", "{}")
         ):
@@ -2015,7 +1901,6 @@ class MiyousheProvider:
             return RESULT_FAILED, "", "未完成：讨论区签到"
         reward = f"新增 {gained} 米游币" if gained else "讨论区签到完成"
         return RESULT_SUCCESS, reward, ""
-
 
 __all__ = [
     "GAMES",

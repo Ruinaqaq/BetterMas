@@ -1,9 +1,3 @@
-"""塔吉多签到 Provider：应用内游戏日常任务 + 社区签到 + 可选云异环时长查询。
-
-凭据支持纯 refreshToken 或 JSON（refreshToken / accessToken / uid / deviceId /
-cloudToken / cloudUserId 等）。协议参考公开客户端行为独立实现（MIT）。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -98,12 +92,10 @@ H5_FALLBACK_USER_AGENT = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
 )
-# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
 UA_FALLBACKS: dict[str, str] = {
     APP_USER_AGENT: APP_FALLBACK_USER_AGENT,
     H5_USER_AGENT: H5_FALLBACK_USER_AGENT,
 }
-
 
 def _fallback_user_agent(headers: Any) -> str:
     if not isinstance(headers, dict):
@@ -112,7 +104,6 @@ def _fallback_user_agent(headers: Any) -> str:
         if key.lower() == "user-agent":
             return UA_FALLBACKS.get(str(value).strip(), "")
     return ""
-
 
 LOGIN_DS_SECRET = "pUds3dfMkl"
 
@@ -123,7 +114,6 @@ CLOUD_BID = "com.pwrd.cloud.yh.laohu"
 CLOUD_SDK_VERSION = "1.34.0"
 CLOUD_APP_VERSION = "1.1.0"
 
-
 def _make_ds() -> str:
     timestamp = str(int(time.time()))
     alphabet = string.ascii_letters + string.digits
@@ -133,15 +123,12 @@ def _make_ds() -> str:
     ).hexdigest()
     return f"{timestamp},{nonce},{signature}"
 
-
 def _stable_device(seed: str) -> str:
     return hashlib.sha256(str(seed).encode("utf-8")).hexdigest().upper()[:32]
-
 
 def _laohu_sms_sign(data: dict[str, Any]) -> str:
     values = "".join(str(data[key]) for key in sorted(data))
     return hashlib.md5(f"{values}{LAOHU_SMS_SECRET}".encode("utf-8")).hexdigest()
-
 
 def _aes_base64_encode(value: str) -> str:
     key = LAOHU_SMS_SECRET[-16:].encode("utf-8")
@@ -150,14 +137,11 @@ def _aes_base64_encode(value: str) -> str:
     encrypted = AES.new(key, AES.MODE_ECB).encrypt(raw + bytes([pad]) * pad)
     return base64.b64encode(encrypted).decode("ascii")
 
-
 def _md5_join(data: dict[str, Any], secret: str) -> str:
     values = "".join(str(data[key]) for key in sorted(data))
     return hashlib.md5(f"{values}{secret}".encode("utf-8")).hexdigest()
 
-
 def _resign_laohu_sms(data: dict[str, Any], *, time_ms: bool = False) -> dict[str, Any]:
-    """重建老虎短信/登录接口的 t + sign（重试或切换 UA 前调用）。"""
 
     payload = {key: value for key, value in data.items() if key != "sign"}
     now = time.time() * 1000 if time_ms else time.time()
@@ -165,21 +149,17 @@ def _resign_laohu_sms(data: dict[str, Any], *, time_ms: bool = False) -> dict[st
     payload["sign"] = _laohu_sms_sign(payload)
     return payload
 
-
 def _resign_cloud_params(params: dict[str, Any]) -> dict[str, Any]:
-    """重建云异环时长接口的 t + sign（重试或切换 UA 前调用）。"""
 
     payload = {key: value for key, value in params.items() if key != "sign"}
     payload["t"] = str(int(time.time()))
     payload["sign"] = _md5_join(payload, CLOUD_APP_KEY)
     return payload
 
-
 def _refresh_signed_kwargs(
     kwargs: dict[str, Any],
     resign: Callable[[dict[str, Any]], dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    """重试/切换 UA 前刷新带时间戳的请求头与表单/查询签名。"""
 
     updated = dict(kwargs)
     headers = updated.get("headers")
@@ -194,7 +174,6 @@ def _refresh_signed_kwargs(
         if isinstance(updated.get("params"), dict):
             updated["params"] = resign(updated["params"])
     return updated
-
 
 def parse_credential(raw: str) -> dict[str, Any]:
     text = str(raw or "").strip()
@@ -238,7 +217,6 @@ def parse_credential(raw: str) -> dict[str, Any]:
             credential[key] = str(credential[key]).strip()
     return credential
 
-
 def serialize_credential(credential: dict[str, Any]) -> str:
     persisted: dict[str, Any] = {}
     for key in (
@@ -257,10 +235,7 @@ def serialize_credential(credential: dict[str, Any]) -> str:
             persisted[key] = str(credential[key])
     return json.dumps(persisted, ensure_ascii=False, separators=(",", ":"))
 
-
 def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
-    # 塔吉多部分接口在 accessToken 过期时直接返回 HTTP 401/402/403 空响应（无 JSON），
-    # 不能把它当成普通解析错误吞掉，否则上层会误判成“未绑定角色/无数据”。
     if response.status_code in (401, 402, 403):
         raise _AuthError(f"{stage}鉴权失败（HTTP {response.status_code}）")
     if response.status_code == 429:
@@ -276,31 +251,20 @@ def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
         raise ValueError(f"{stage}响应格式无效")
     return data
 
-
 class _AuthError(ValueError):
     pass
-
 
 class _RiskError(ValueError):
     pass
 
-
 class _RateLimitError(ValueError):
-    """接口限流耗尽：属于可重试的平台失败，不等同于风控或验证码。"""
-
+    pass
 
 class _ApiError(ValueError):
     pass
 
-
 def _is_code(value: Any, expected: int) -> bool:
     return str(value).strip() == str(expected)
-
-
-def _is_auth_reason(reason: str) -> bool:
-    lowered = reason.lower()
-    return any(marker in lowered for marker in ("401", "token", "登录", "鉴权", "失效", "未授权"))
-
 
 def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> ValueError:
     raw_messages = [
@@ -315,14 +279,11 @@ def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> Va
         return _RiskError(f"{stage}触发风控：{message}")
     if code in ("429", "-429") or "频繁" in lowered or "rate limit" in lowered:
         return _RateLimitError(f"{stage}触发限流：{message}")
-    # 上游部分接口把提示放在 message 字段（msg 为空或为默认文案），且云异环
-    # 用的是“登陆失效”而非“登录失效”，这里合并两个字段一起判断，并覆盖 402 / 10004 过期码。
     if code in ("401", "4011", "402", "403", "10004", "22") or any(
         marker in combined for marker in ("登录", "登陆", "未登录", "失效")
     ):
         return _AuthError(f"{stage}鉴权失败（code={code}）：{message}")
     return _ApiError(f"{stage}失败（HTTP {response.status_code}，code={code}）：{message}")
-
 
 def _native_headers(access_token: str, uid: str, device_id: str, *, app_version: str = NATIVE_VERSION) -> dict[str, str]:
     headers = {
@@ -338,7 +299,6 @@ def _native_headers(access_token: str, uid: str, device_id: str, *, app_version:
         headers["ds"] = _make_ds()
     return headers
 
-
 def _h5_headers(access_token: str) -> dict[str, str]:
     return {
         "accept": "application/json",
@@ -347,7 +307,6 @@ def _h5_headers(access_token: str) -> dict[str, str]:
         "referer": "https://webstatic.tajiduo.com/",
         "user-agent": H5_USER_AGENT,
     }
-
 
 class TaygedoProvider:
     name = PLATFORM
@@ -376,15 +335,6 @@ class TaygedoProvider:
         resign: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
-        """发送请求。
-
-        - HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试；
-        - 每次重试（含切换备用 UA 的首次请求）前重新生成 ds，以及调用方提供的
-          body/query 时间戳签名（resign），避免退避后签名过期；
-        - 响应疑似被 UA / WAF 拦截（403 HTML、5xx、2xx 非 JSON/空壳）时，
-          切到备用 UA 再试一次，避免一次风控页直接判成鉴权失败；
-          短信发送等非幂等接口可通过 ``allow_ua_fallback=False`` 禁用此重试。
-        """
 
         headers = kwargs.get("headers")
         attempts: list[dict[str, Any]] = [kwargs]
@@ -533,7 +483,6 @@ class TaygedoProvider:
                         raise SignError(str(auth_error), code=ERR_CAPTCHA, retryable=True)
                     if credential.get("refreshToken"):
                         credential = await self._refresh(client, credential)
-                        # 刷新后由下一次触发重试，本次返回明确失败结果
                         results.append(
                             GameResult(
                                 key=f"{PLATFORM}:auth",
@@ -622,8 +571,6 @@ class TaygedoProvider:
             credential["uid"] = str(refreshed["uid"])
         credential.setdefault("deviceId", device_id)
         return credential
-
-    # ── 短信验证码登录（塔吉多无扫码登录接口） ──
 
     @staticmethod
     def _sms_device(device: str) -> str:
@@ -817,10 +764,6 @@ class TaygedoProvider:
                 if item
             )
 
-        # 当前客户端（1.2.5）协议：登录接口必须带 ds / appVersion / uid=0 /
-        # debug-uid / deviceId（驼峰）。旧版 1.1.0 请求头会被上游直接返回
-        # code=22 invalid request，导致短信验证码校验、老虎登录都成功却卡在
-        # 用户中心换 Token 这一步（界面报“塔吉多用户中心登录未完成：invalid request”）。
         headers = {
             "accept": "application/json, text/plain, */*",
             "authorization": "",
@@ -834,9 +777,6 @@ class TaygedoProvider:
             "user-agent": APP_USER_AGENT,
         }
         response, payload = await _request(headers)
-        # 兼容兜底：上游偶发返回 code=1“系统错误”时，按旧版 1.1.0 头再试一次。
-        # 注意旧版兜底头的 uid=10000000（而非 main 历史实现里的 10100300）并非笔误：
-        # 与官方 SignFlow 协议兼容回退分支的请求头保持一致（appversion=1.1.0、uid=10000000、deviceid）。
         if (
             response.is_success
             and _is_code(payload.get("code"), 1)
@@ -1015,8 +955,6 @@ class TaygedoProvider:
                 reason=str(exc),
                 optional=True,
             )
-
-    # ── 塔塔币（金币）每日任务：签到 / 浏览 / 点赞 / 分享 ──────────────────────
 
     async def _coin_tasks(
         self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
@@ -1496,7 +1434,6 @@ class TaygedoProvider:
                 )
             ]
 
-
 def _role_issue(stage: str, response: httpx.Response | None, exc: Exception) -> str:
     text = str(exc).strip()
     if isinstance(exc, (_ApiError, ValueError)) and text:
@@ -1504,10 +1441,8 @@ def _role_issue(stage: str, response: httpx.Response | None, exc: Exception) -> 
     status = f"HTTP {response.status_code}，" if response is not None else ""
     return f"{stage}失败（{status}{type(exc).__name__}）"
 
-
 def _is_already_signed(message: str) -> bool:
     return any(marker in message for marker in ("已签到", "已经签到", "重复签到", "请勿重复"))
-
 
 def _extract_roles(value: Any) -> list[dict[str, Any]]:
     if value is None:
@@ -1524,8 +1459,6 @@ def _extract_roles(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         if value.get("roleId") or value.get("role_id") or value.get("roleID"):
             return [value]
-        # getGameRecordCard 的每条记录把角色嵌在 bindRoleInfo 里（外层才是 gameId），
-        # 之前只查 roles/roleList/list 等旧字段导致异环角色完全解析不到。
         for key in (
             "roles",
             "roleList",
@@ -1556,7 +1489,6 @@ def _extract_roles(value: Any) -> list[dict[str, Any]]:
                     return nested
     return []
 
-
 def _normalize_roles(items: list[dict[str, Any]]) -> list[dict[str, str]]:
     roles: list[dict[str, str]] = []
     for item in items:
@@ -1577,7 +1509,6 @@ def _normalize_roles(items: list[dict[str, Any]]) -> list[dict[str, str]]:
         )
     return roles
 
-
 def _dedupe(roles: list[dict[str, str]]) -> list[dict[str, str]]:
     seen: set[tuple[str, str]] = set()
     result: list[dict[str, str]] = []
@@ -1589,7 +1520,6 @@ def _dedupe(roles: list[dict[str, str]]) -> list[dict[str, str]]:
         result.append(role)
     return result
 
-
 def _to_optional_int(value: Any) -> int | None:
     if isinstance(value, bool) or value in (None, ""):
         return None
@@ -1597,7 +1527,6 @@ def _to_optional_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
-
 
 def _game_state_signed(state: dict[str, Any]) -> bool:
     for key in ("todaySign", "todaySigned", "isSign", "isSigned", "signed", "alreadySigned"):
@@ -1609,7 +1538,6 @@ def _game_state_signed(state: dict[str, Any]) -> bool:
         if isinstance(value, str) and value.strip().lower() in {"1", "true", "yes", "signed", "already"}:
             return True
     return False
-
 
 def _format_community_reward(value: Any) -> str:
     if isinstance(value, dict) and isinstance(value.get("data"), dict):
@@ -1623,7 +1551,6 @@ def _format_community_reward(value: Any) -> str:
             parts.append(f"{label}{raw}")
     return "、".join(parts)
 
-
 def _reward_records(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         for key in ("rewards", "rewardList", "list", "items"):
@@ -1634,7 +1561,6 @@ def _reward_records(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [item for item in value if isinstance(item, dict)]
     return []
-
 
 def _format_rewards(payload: dict[str, Any], day_index: int) -> str:
     rewards = _reward_records(payload)

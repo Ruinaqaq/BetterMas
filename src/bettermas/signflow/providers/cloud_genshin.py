@@ -1,13 +1,6 @@
-"""云原神签到 Provider：确认云原神签到通知并统计新增免费时长。
-
-支持直接填写云原神 combo token（``ai=..;ci=..;oi=..;ct=..;si=..;bi=..``），
-也兼容粘贴米游社 Cookie 后在本地换取当轮 combo token。协议参考社区公开实现，
-独立实现于 BetterMas（MIT）。
-"""
-
 from __future__ import annotations
 
-from ._cloud_game import CloudGameProviderBase, build_combo_token
+from ._cloud_game import CloudGameProviderBase
 
 PLATFORM = "cloud_genshin"
 LABEL = "云原神"
@@ -27,18 +20,6 @@ CHANNEL_ID = 1
 GAME_BIZ = "hk4e_cn"
 APP_SIGN_KEY = b"d0d3a7342df2026a70f650b907800111"
 AUTH_EXPIRED = frozenset({"-100", "10001"})
-
-
-def _build_combo_token(combo_token: str, open_id: str) -> str:
-    return build_combo_token(
-        app_id=APP_ID,
-        channel_id=CHANNEL_ID,
-        combo_token=combo_token,
-        open_id=open_id,
-        app_sign_key=APP_SIGN_KEY,
-        game_biz=GAME_BIZ,
-    )
-
 
 class CloudGenshinProvider(CloudGameProviderBase):
     PLATFORM = PLATFORM

@@ -1,9 +1,3 @@
-"""signflow 服务层：把账号库、迁移、Provider 注册表和引擎装配到一起。
-
-插件（``plugin.py``）只与 :class:`SignFlowService` 打交道：配置投影成
-:class:`SignFlowSettings` 传进来，数据目录固定在 ``<data>/bettermas/signflow``。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -34,7 +28,6 @@ from .providers.base import PROVIDERS, Provider, ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.service")
 
-# 未声明 TOKEN_FIELDS 的内置 Provider 默认使用的凭据字段。
 DEFAULT_PROVIDER_TOKEN_FIELD: dict[str, str] = {
     "miyoushe": "MiyousheToken",
     "skland": "SklandToken",
@@ -42,9 +35,7 @@ DEFAULT_PROVIDER_TOKEN_FIELD: dict[str, str] = {
     "taygedo": "TaygedoToken",
 }
 
-
 class SignFlowService:
-    """signflow 对外统一入口（同步部分在后台线程调用，异步部分在事件循环调用）。"""
 
     def __init__(
         self,
@@ -72,8 +63,6 @@ class SignFlowService:
         self._engine_lock = threading.Lock()
         self._pending_tokens = PendingTokenStore()
         self.last_migration: dict[str, Any] = {}
-
-    # ── 基础组件 ────────────────────────────────────────────────────────────
 
     @property
     def base_dir(self) -> Path:
@@ -111,7 +100,6 @@ class SignFlowService:
                 )
 
     def register_builtin_providers(self) -> list[str]:
-        """注册插件内置的真实平台协议（米游社等）；重复调用保持最新实例。"""
 
         names: list[str] = []
         for provider in providers_mod.builtin_providers():
@@ -135,7 +123,6 @@ class SignFlowService:
                 )
 
             def update_token(field_name: str, value: str) -> None:
-                # 只更新仍存在的账号；若用户已删除账号，不重新创建。
                 self._accounts.update_token_if_exists(account.uid, field_name, value)
 
             def update_name(name: str) -> None:
@@ -172,7 +159,6 @@ class SignFlowService:
         return runner
 
     def build_targets(self) -> list[Target]:
-        """由「启用的账号 × 已注册 Provider」展开当前可调度的 target。"""
 
         targets: list[Target] = []
         accounts = self._accounts.enabled()
@@ -183,7 +169,7 @@ class SignFlowService:
             for account in accounts:
                 try:
                     items: Iterable[Target] = provider.build_targets(account) or []
-                except Exception:  # noqa: BLE001 - 单个 Provider 异常不影响其他平台
+                except Exception:  # noqa: BLE001
                     logger.exception(
                         "bettermas.signflow: %s 展开账号 %s 失败", name, account.uid
                     )
@@ -206,13 +192,11 @@ class SignFlowService:
                     )
         return targets
 
-    # ── 迁移 ────────────────────────────────────────────────────────────────
-
     def auto_migrate(self, *, force: bool = False) -> MigrationReport:
         host_config = None
         try:
             host_config = self._host_config_provider()
-        except Exception:  # noqa: BLE001 - 非宿主环境允许没有宿主配置
+        except Exception:  # noqa: BLE001
             logger.debug("bettermas.signflow: 宿主配置不可用，跳过 host-config 来源")
         report = migrate_accounts(
             self._base_dir,
@@ -233,22 +217,18 @@ class SignFlowService:
         return report
 
     def startup_sync(self) -> dict[str, Any]:
-        """同步启动步骤（在线程里跑）：自动迁移 + 恢复中断记录。"""
 
         report = self.auto_migrate()
         recovered = 0
         try:
             recovered = self.engine.recover()
-        except Exception:  # noqa: BLE001 - 启动恢复异常不阻塞插件启用
+        except Exception:  # noqa: BLE001
             logger.exception("bettermas.signflow: 启动恢复失败")
         return {**report.to_dict(), "recovered": recovered}
-
-    # ── 登录凭据写入 / 暂存（不把 Token 明文回传前端） ──────────────────────
 
     def write_login_token(
         self, uid: str, field_name: str, token: str
     ) -> dict[str, Any] | None:
-        """把扫码 / 短信登录得到的 Token 直接写入已存在账号并返回公开信息。"""
 
         canonical = normalize_token_field(field_name)
         if canonical is None:
@@ -262,7 +242,6 @@ class SignFlowService:
         return record.to_public() if record is not None else None
 
     def stash_login_token(self, field_name: str, token: str) -> str:
-        """新账号尚未保存时暂存登录凭据，返回一次性的 credentialId。"""
 
         canonical = normalize_token_field(field_name)
         if canonical is None:
@@ -272,7 +251,6 @@ class SignFlowService:
     async def apply_login_token(
         self, uid: str, field_name: str, token: str
     ) -> dict[str, Any] | None:
-        """扫码 / 短信登录回调：写入已有账号，按平台恢复登录失效目标并唤醒调度。"""
 
         account = await asyncio.to_thread(
             self.write_login_token, uid, field_name, token
@@ -282,7 +260,7 @@ class SignFlowService:
         try:
             await self.reset_login_blocked_targets(uid, token_fields=[field_name])
             self.engine.wake()
-        except Exception:  # noqa: BLE001 - 重置失败不否定已写入的新凭据
+        except Exception:  # noqa: BLE001
             logger.exception(
                 "bettermas.signflow: 账号 %s 更新 %s 后重置登录失效目标失败",
                 uid,
@@ -291,7 +269,6 @@ class SignFlowService:
         return account
 
     def providers_for_token_fields(self, token_fields: Iterable[str]) -> set[str]:
-        """把本次更新的 Token 字段映射到会使用这些字段的 Provider 名称集合。"""
 
         requested = {
             canonical
@@ -322,10 +299,7 @@ class SignFlowService:
                 matched.add(provider_name)
         return matched
 
-    # ── 账号库维护（设置页） ────────────────────────────────────────────────
-
     def save_account(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """新增或更新账号；新增只填写名称，内部生成 uid；Token 留空保持原值。"""
 
         account, _changed = self.save_account_ex(payload)
         return account
@@ -333,7 +307,6 @@ class SignFlowService:
     def save_account_ex(
         self, payload: dict[str, Any]
     ) -> tuple[dict[str, Any], set[str]]:
-        """同 :meth:`save_account`，额外返回本次实际更新的 Token 字段名集合。"""
 
         changed_tokens: set[str] = set()
         uid = str(payload.get("uid") or "").strip()
@@ -413,7 +386,6 @@ class SignFlowService:
                     if credential_id:
                         pending_requests[field_name] = credential_id
             if pending_requests:
-                # 先整体校验再一次性消费；任一凭据过期/不匹配则抛错，副本与账号均不更新。
                 resolved_tokens = self._pending_tokens.pop_fields(pending_requests)
                 for field_name, token_value in resolved_tokens.items():
                     record.set_token(field_name, token_value)
@@ -428,7 +400,6 @@ class SignFlowService:
         return self._accounts.remove(str(uid).strip())
 
     async def delete_account_and_cancel(self, uid: str) -> bool:
-        """删除账号前先取消并等待该账号的在途签到任务，避免回调写回已删除账号。"""
 
         clean = str(uid).strip()
         await self.engine.cancel_account_targets(clean)
@@ -437,10 +408,6 @@ class SignFlowService:
     async def reset_login_blocked_targets(
         self, uid: str, *, token_fields: Iterable[str] | None = None
     ) -> list[str]:
-        """用户更新账号凭据后，让该账号等待登录 / 登录失效阻塞的目标重新可执行。
-
-        传入 ``token_fields`` 时只恢复会使用这些 Token 字段的平台目标。
-        """
 
         provider_names: set[str] | None = None
         if token_fields is not None:
@@ -452,14 +419,11 @@ class SignFlowService:
         )
 
     def account_detail(self, uid: str) -> dict[str, Any]:
-        """返回编辑页所需的账号详情：只含凭据是否已配置，绝不返回 Token 明文。"""
 
         record = self._accounts.get(str(uid).strip())
         if record is None:
             raise KeyError(f"未找到账号：{uid}")
         return record.to_public()
-
-    # ── 面板 / 接口代理 ─────────────────────────────────────────────────────
 
     def accounts_public(self) -> list[dict[str, Any]]:
         return self._accounts.public_list()
@@ -512,12 +476,10 @@ class SignFlowService:
         return await self.engine.start_all(force=force)
 
     async def trigger_all(self) -> list[str]:
-        """触发式签到：只启动本周期尚未完成的目标（启动/脚本运行自动签到）。"""
 
         return await self.engine.trigger_all()
 
     async def trigger_cleanup(self) -> list[str]:
-        """脚本结束后的隐藏收尾：只补签仍可签到的目标，验证/凭证失效目标跳过。"""
 
         return await self.engine.trigger_cleanup()
 
@@ -529,9 +491,7 @@ class SignFlowService:
         if engine is not None:
             await engine.stop()
 
-
 def _default_host_config() -> Any:
-    """延迟获取宿主 ``Config``；脱离宿主环境时返回 None。"""
 
     try:
         from auto_mas_core import Config  # type: ignore[import-not-found]

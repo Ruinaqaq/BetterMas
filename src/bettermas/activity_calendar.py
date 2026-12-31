@@ -1,13 +1,3 @@
-"""活动日历：活动源同步、时效台账与未来 7 天时间线。
-
-从 SRA 公开活动接口（starrailassistant.top，与宿主首页 / 游戏日历同源）读取所选游戏的
-活动起止时间，换算成活动台账并生成未来 7 天时间线。接口时间为北京时间、不带时区。
-
-模块主体只依赖标准库；封面裁边 / 压缩会按需使用 Pillow（AUTO-MAS 环境自带）。
-星塔旅人官方活动源由本模块直接解析官网公告（不导入宿主内部模块），官方源不可用时
-回退 SRA 并记录日志。落盘、调度与路由在 plugin.py。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -34,14 +24,12 @@ from urllib.parse import urljoin
 from .notify_image_html import build_image_notification_html
 
 UTC8 = timezone(timedelta(hours=8))
-DAY = timedelta(days=1)
 logger = logging.getLogger("bettermas.activity_calendar")
 
 STORE_FILENAME = "activity_calendar.json"
 STORE_VERSION = 1
 
 SRA_ACTIVITY_BASE = "https://starrailassistant.top/api/v1/activity"
-#: 可选活动源（与宿主游戏日历的 SRA 兜底源一致）：(游戏标识, 展示名)
 SRA_GAMES: tuple[tuple[str, str], ...] = (
     ("ys", "原神"),
     ("sr", "星穹铁道"),
@@ -59,28 +47,20 @@ SRA_GAMES: tuple[tuple[str, str], ...] = (
 SRA_GAME_LABELS: dict[str, str] = dict(SRA_GAMES)
 
 SRA_TIMEOUT_SECONDS = 20
-#: 活动结束超过该时长后仍未出现在最新活动列表里，就从台账中移除
 ACTIVITY_STALE_HOURS = 24
-#: 结束前不超过该天数的进行中活动标记为「即将结束」
 ENDING_SOON_DAYS = 3
-#: 未来时间线覆盖的自然日天数（含当天）
 TIMELINE_DAYS = 7
-#: 活动同步间隔（旧版配置兼容字段，已不再用于自动同步调度）
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 48
 DEFAULT_INTERVAL_HOURS = 6
-#: 非手动同步的缓存时间：30 分钟内不重复更新，避免任务 / 设置保存时反复抓取
 AUTO_SYNC_COOLDOWN_MINUTES = 30
-#: 活动通知回顾未来几天的开始 / 结束节点
 NOTIFY_DAYS = 7
 NOTIFY_MAX_ITEMS = 24
 MAX_ACTIVITY_NAME = 80
 MAX_ACTIVITY_COVER = 500
 MAX_SYNC_MESSAGE = 300
-#: 活动头图本地缓存目录（相对 data/bettermas）
 COVER_DIR_NAME = "activity_covers"
 MAX_COVER_BYTES = 5 * 1024 * 1024
-#: 同步时的并发上限：同时抓取的活动源数 / 同时下载的活动封面数
 GAME_FETCH_CONCURRENCY = 4
 COVER_DOWNLOAD_CONCURRENCY = 6
 _COVER_NAME_RE = re.compile(r"^[0-9a-f]{24}\.(?:jpg|png|webp|gif)$")
@@ -90,7 +70,6 @@ COVER_MEDIA_TYPES = {
     "webp": "image/webp",
     "gif": "image/gif",
 }
-#: 明日方舟 SRA 数据不带配图且活动不全，用 PRTS 活动一览补齐并作为主数据源
 PRTS_ACTIVITY_URL = "https://prts.wiki/w/%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88"
 PRTS_HEADERS = {"User-Agent": "AUTO-MAS"}
 _PRTS_ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
@@ -103,7 +82,6 @@ _PRTS_START = re.compile(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})")
 _PRTS_END_TIME = re.compile(r'data-time="\d+,(\d+)"')
 _PRTS_RENDER_TIME = re.compile(r'data-time="(\d+),\d+"')
 
-#: 终末地官方活动数据（AKEData）：比 SRA 多出馈赠 / 趣味 / 预告活动，时间也更准
 AKEDATA_BASE_URL = "https://data.akedata.wiki"
 AKEDATA_MANIFEST_URL = AKEDATA_BASE_URL + "/manifest.json"
 AKEDATA_ACTIVITY_IMAGE_PATH = (
@@ -111,7 +89,6 @@ AKEDATA_ACTIVITY_IMAGE_PATH = (
 )
 AKEDATA_TIMEOUT_SECONDS = 30
 
-#: 原神 SRA 缺配图的活动用官方活动公告横幅补齐
 MIHOYO_ANN_LIST_URL = (
     "https://hk4e-api.mihoyo.com/common/hk4e_cn/announcement/api/getAnnList"
     "?game=hk4e&game_biz=hk4e_cn&lang=zh-cn&bundle_id=hk4e_cn"
@@ -119,7 +96,6 @@ MIHOYO_ANN_LIST_URL = (
 )
 MIHOYO_HEADERS = {"Accept": "application/json", "User-Agent": "AutoMas-BetterMas-ActivityCalendar"}
 
-#: 星穹铁道 SRA 缺配图的活动用 Biligame 活动一览补齐
 BILIGAME_SR_ACTIVITY_URL = "https://wiki.biligame.com/sr/%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88"
 BILIGAME_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -135,14 +111,12 @@ _HTML_ATTR_ALT = re.compile(r'\balt="([^"]*)"', re.I)
 _HTML_ATTR_SRC = re.compile(r'\bsrc="([^"]+)"', re.I)
 _HTML_THUMB_SUFFIX = re.compile(r"/\d+px-[^/]+$")
 
-#: 绝区零官方公告接口（只取「…活动说明」公告的横幅，补齐 SRA 缺图活动）
 ZZZ_ANN_LIST_URL = (
     "https://announcement-api.mihoyo.com/common/nap_cn/announcement/api/getAnnList"
     "?game=nap&game_biz=nap_cn&lang=zh-cn&bundle_id=nap_cn"
     "&platform=pc&region=prod_gf_cn&level=60&uid=100000000"
 )
 
-#: 异环 NodWiki 活动列表（服务端 HTML 内含每个活动的官方活动背景图）
 NTE_NODWIKI_EVENTS_URL = "https://nod.wiki/zh-cn/nte/wiki?nte=events"
 _NODWIKI_CARD = re.compile(
     r'<a\b[^>]*class="[^"]*\bev-card\b[^"]*"[^>]*>(.*?)</a>', re.S | re.I
@@ -157,7 +131,6 @@ _NODWIKI_MD_RANGE = re.compile(
     r"(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2}):(\d{2}))?"
 )
 
-#: Biligame Wiki 的 SMW 活动查询：原神 / 星穹铁道的活动一览比 SRA 完整
 BILIGAME_ASK_TEMPLATE = (
     "{{#ask:[[分类:活动]]|?名称|?开始时间|?结束时间|?类型|?图"
     "|sort=开始时间|order=desc|limit=80}}"
@@ -171,7 +144,6 @@ _SLASH_DATE_RE = re.compile(
     r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s*(\d{1,2}):(\d{2})"
 )
 
-#: 原神 / 星穹铁道官方公告：用于补 SRA 与 Wiki 都遗漏的版本活动，并给出准确起止时间
 MIHOYO_ANN_CONTENT_SOURCES: dict[str, dict[str, Any]] = {
     "ys": {
         "list_url": MIHOYO_ANN_LIST_URL,
@@ -221,7 +193,6 @@ _ANN_EXCLUDE_WORDS = (
     "祈愿", "跃迁", "礼包", "商城", "上架", "装扮", "时装", "米游社",
 )
 
-#: 鸣潮官方 TapTap 动态：活动预告帖带准确活动时间与官方宣传图
 WW_TAPTAP_FEED_URL = "https://www.taptap.cn/app/234280/topic?type=official&page={page}"
 WW_TAPTAP_PAGES = 2
 _WW_TAPTAP_ANCHOR = re.compile(
@@ -239,7 +210,6 @@ _WW_UPDATE_WINDOW_RE = re.compile(
     re.S,
 )
 
-#: 星塔旅人官方公告列表与正文（与宿主游戏日历同源，直接在本模块解析）
 XTLR_NEWS_URL = "https://stellasora.yostar.cn/api/resource/news?index={index}"
 XTLR_NEWS_DETAIL_URL = "https://stellasora.yostar.cn/api/resource/news/{news_id}"
 XTLR_NEWS_PAGES = 6
@@ -274,8 +244,6 @@ XTLR_HEADERS = {
     ),
 }
 
-#: 没有稳定动态图源的常驻玩法 / 尚未发布公告的活动，使用随插件打包的活动图
-#: （动态图源全部不可用时也会作为兜底，保证每个活动都有封面）
 STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("ys", "幻想真境剧诗", "ys-theater.jpg"),
     ("ys", "深境螺旋", "ys-abyss.jpg"),
@@ -326,7 +294,6 @@ STATIC_ACTIVITY_COVERS: tuple[tuple[str, str, str], ...] = (
     ("end", "分拣吧", "end-guanli.jpg"),
 )
 STATIC_ACTIVITY_COVER_DIR = Path("ui") / "assets" / "activity"
-# 实在找不到单活动海报时的最后兜底：当前游戏版本的官方宣传图。
 GAME_VERSION_FALLBACK_COVERS = {
     "sr": "sr-version-promo.jpg",
     "azurlane": "azurlane-version-promo.jpg",
@@ -336,23 +303,15 @@ GENERIC_FALLBACK_COVER = "generic-fallback.jpg"
 _STATUS_ORDER = {"ending": 0, "ongoing": 0, "upcoming": 1, "ended": 2}
 _SYNC_FETCH_TIMEOUT = SRA_TIMEOUT_SECONDS
 
-
-# ==================== 基础工具 ====================
-
-
 def to_tz(value: datetime) -> datetime:
-    """统一转成 UTC+8；无时区的按 UTC+8 解释。"""
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC8)
     return value.astimezone(UTC8)
 
-
 def iso(value: datetime) -> str:
     return to_tz(value).isoformat()
 
-
 def parse_time(value: object) -> datetime | None:
-    """宽松解析时间：datetime / ISO 串（Z、偏移、无时区按北京时间）/ ``Y/m/d H:M:S``。"""
     if isinstance(value, datetime):
         return to_tz(value)
     if not isinstance(value, str):
@@ -376,14 +335,11 @@ def parse_time(value: object) -> datetime | None:
         parsed = parsed.replace(tzinfo=UTC8)
     return parsed.astimezone(UTC8)
 
-
 def game_label(code: object) -> str:
     text = str(code or "").strip()
     return SRA_GAME_LABELS.get(text, text)
 
-
 def parse_games(value: object) -> list[str]:
-    """把配置里的游戏选择归一成合法的游戏标识列表（按 SRA_GAMES 顺序去重）。"""
     if isinstance(value, str):
         raw: Iterable[object] = re.split(r"[,，;；\s]+", value)
     elif isinstance(value, (list, tuple, set)):
@@ -393,10 +349,8 @@ def parse_games(value: object) -> list[str]:
     picked = {str(item or "").strip().lower() for item in raw if str(item or "").strip()}
     return [code for code, _ in SRA_GAMES if code in picked]
 
-
 def games_text(value: object) -> str:
     return ",".join(parse_games(value))
-
 
 def clamp_interval_hours(value: object, fallback: int = DEFAULT_INTERVAL_HOURS) -> int:
     try:
@@ -405,22 +359,14 @@ def clamp_interval_hours(value: object, fallback: int = DEFAULT_INTERVAL_HOURS) 
         number = fallback
     return max(MIN_INTERVAL_HOURS, min(MAX_INTERVAL_HOURS, number))
 
-
 def game_options() -> list[dict[str, str]]:
     return [{"value": code, "label": label} for code, label in SRA_GAMES]
 
-
-# ==================== 活动源解析与抓取 ====================
-
-
 def activity_external_key(source: str, name: str, start_at: datetime | None) -> str:
-    """活动的幂等键：游戏源 + 开始日期 + 活动名（复刻换开始日期即视为新活动）。"""
     stamp = f"{to_tz(start_at):%Y%m%d}" if start_at is not None else "na"
     return f"sra:{source}:{stamp}:{name}"[:120]
 
-
 def activity_cover(value: object) -> str:
-    """清洗活动头图地址：只保留 http/https 链接，非法或缺失时返回空串。"""
     text = str(value or "").strip()
     if not text or len(text) > MAX_ACTIVITY_COVER:
         return ""
@@ -428,15 +374,9 @@ def activity_cover(value: object) -> str:
         return ""
     return text
 
-
 def parse_sra_payload(
     payload: object, *, source: str, now: datetime
 ) -> list[dict[str, Any]]:
-    """解析 SRA 活动列表：丢弃结束超过 24 小时的活动，其余换算成台账条目。
-
-    SRA 的版本封面只是整期版本宣传图，不是单个活动的配图；缺图活动先留空，
-    由同步阶段按游戏从官方公告 / 维基 / 随插件打包的活动图里补齐。
-    """
     if not isinstance(payload, dict):
         return []
     items = payload.get("activities")
@@ -475,9 +415,7 @@ def parse_sra_payload(
         )
     return out
 
-
 def fetch_sra_activities_sync(source: str) -> dict[str, Any]:
-    """取某个游戏的 SRA 活动 JSON；失败抛 ValueError（中文原因，可直接写进同步状态）。"""
     url = f"{SRA_ACTIVITY_BASE}/{source}.json"
     request = urllib.request.Request(
         url,
@@ -504,33 +442,23 @@ def fetch_sra_activities_sync(source: str) -> dict[str, Any]:
         raise ValueError("活动数据格式无法识别")
     return payload
 
-
 async def fetch_sra_activities(source: str) -> dict[str, Any]:
     return await asyncio.to_thread(fetch_sra_activities_sync, source)
 
-
 Fetcher = Callable[[str], Awaitable[Mapping[str, Any]]]
-
-
-# ==================== 活动头图缓存 ====================
-
 
 def cover_cache_dir(data_dir: str | os.PathLike[str]) -> Path:
     return Path(data_dir) / COVER_DIR_NAME
 
-
 def normalize_cover_cache(value: object) -> str:
-    """校验本地头图缓存文件名，只接受 SHA1 前缀 + 常见图片后缀。"""
     text = str(value or "").strip().lower()
     return text if _COVER_NAME_RE.match(text) else ""
-
 
 def cover_media_type(name: object) -> str:
     text = normalize_cover_cache(name)
     if not text:
         return "application/octet-stream"
     return COVER_MEDIA_TYPES.get(text.rsplit(".", 1)[-1], "application/octet-stream")
-
 
 def cover_file_path(
     data_dir: str | os.PathLike[str], name: object
@@ -540,10 +468,8 @@ def cover_file_path(
         return None
     return cover_cache_dir(data_dir) / safe
 
-
 def _cover_url_key(url: str) -> str:
     return hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
-
 
 def _sniff_image(data: bytes) -> tuple[str, str] | None:
     if data.startswith(b"\xff\xd8\xff"):
@@ -556,13 +482,7 @@ def _sniff_image(data: bytes) -> tuple[str, str] | None:
         return "gif", "image/gif"
     return None
 
-
 def _trim_biligame_activity_frame(data: bytes) -> bytes:
-    """裁掉 Biligame 星铁活动图里自带的游戏公告窗口深色边框。
-
-    活动一览里的截图是 690×320（约 2.15:1）：外圈 4px 深色窗口边 + 3px 浅色描边，
-    顶部还有 14px 深色标题栏 + 3px 浅色描边。只处理同比例模板图，失败时保持原图。
-    """
     try:
         from io import BytesIO
 
@@ -596,12 +516,10 @@ def _trim_biligame_activity_frame(data: bytes) -> bytes:
             else:
                 return data
             return out.getvalue()
-    except Exception:  # noqa: BLE001 - 图片处理失败时退回原图，不影响同步
+    except Exception:  # noqa: BLE001
         return data
 
-
 def _optimize_cover_bytes(data: bytes) -> bytes:
-    """压缩过大的活动头图：本地卡片最多显示约 700px 宽，压到 960px 以内体积可降一个数量级。"""
     if not data or data[:6] in (b"GIF87a", b"GIF89a"):
         return data
     try:
@@ -643,18 +561,14 @@ def _optimize_cover_bytes(data: bytes) -> bytes:
                 )
             optimized = out.getvalue()
             return optimized if 0 < len(optimized) < len(data) else data
-    except Exception:  # noqa: BLE001 - 压缩失败退回原图
+    except Exception:  # noqa: BLE001
         return data
-
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         return None
 
-
 def _resolve_nodwiki_image_url(link: str, headers: Mapping[str, str]) -> str:
-    """NodWiki 的 /nte-data/ 图片会 302 到静态 CDN；直接 GET 有时会被前置节点拖慢，
-    先用 HEAD 拿 CDN 地址再下载，失败则回退原地址。"""
     if "nod.wiki/nte-data/images/" not in link:
         return link
     try:
@@ -671,11 +585,9 @@ def _resolve_nodwiki_image_url(link: str, headers: Mapping[str, str]) -> str:
         pass
     return link
 
-
 def _download_bytes_via_curl(
     link: str, headers: Mapping[str, str], *, timeout: int = 25
 ) -> bytes:
-    """部分 NodWiki 静态 CDN 在 Python urllib 下连接会卡住，用系统 curl 兜底。"""
     curl = shutil.which("curl") or shutil.which("curl.exe")
     if not curl:
         return b""
@@ -709,15 +621,9 @@ def _download_bytes_via_curl(
         return b""
     return raw
 
-
 def cache_cover_sync(
     url: object, cache_dir: str | os.PathLike[str] | None
 ) -> str:
-    """下载并缓存活动头图到本地，返回安全文件名；失败返回空串。
-
-    活动源图片多为第三方图床，浏览器直连可能被防盗链/网络环境拦掉，
-    同步时顺手落盘，页面统一走本地接口取图。
-    """
     link = activity_cover(url)
     if not link or cache_dir is None:
         return ""
@@ -792,15 +698,12 @@ def cache_cover_sync(
         return ""
     return filename
 
-
 async def cache_cover(url: object, cache_dir: str | os.PathLike[str] | None) -> str:
     return await asyncio.to_thread(cache_cover_sync, url, cache_dir)
-
 
 def prune_cover_cache(
     data_dir: str | os.PathLike[str], activities: Iterable[Mapping[str, Any]]
 ) -> None:
-    """清理不再被任何活动引用的缓存头图。"""
     directory = cover_cache_dir(data_dir)
     if not directory.is_dir():
         return
@@ -820,17 +723,13 @@ def prune_cover_cache(
     except OSError:
         pass
 
-
 def _prts_text(fragment: str) -> str:
     return re.sub(r"\s+", " ", _PRTS_TAG.sub("", fragment)).strip()
-
 
 def _title_key(text: object) -> str:
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(text or "").lower())
 
-
 def fetch_prts_covers_sync() -> dict[str, str]:
-    """从 PRTS 活动一览抓取配图索引：按活动名与开始时间双键保存，失败返回空表。"""
     try:
         request = urllib.request.Request(PRTS_ACTIVITY_URL, headers=PRTS_HEADERS)
         with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
@@ -861,7 +760,6 @@ def fetch_prts_covers_sync() -> dict[str, str]:
             covers.setdefault(f"at:{year}-{month}-{day}T{hour}:{minute}", cover)
     return covers
 
-
 def _match_prts_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> str:
     if not covers:
         return ""
@@ -884,13 +782,10 @@ def _match_prts_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> st
             return cover
     return ""
 
-
 async def fetch_prts_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_prts_covers_sync)
 
-
 def fetch_ak_activities_sync() -> dict[str, Any]:
-    """抓取 PRTS 活动一览作为明日方舟主数据源：含赠礼/复刻等 SRA 漏掉的活动与配对宣传图。"""
     request = urllib.request.Request(PRTS_ACTIVITY_URL, headers=PRTS_HEADERS)
     with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
         page = response.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
@@ -939,7 +834,6 @@ def fetch_ak_activities_sync() -> dict[str, Any]:
     activities.sort(key=lambda item: item["startTime"])
     return {"activities": activities}
 
-
 def _fetch_json_sync(
     url: str, *, timeout: int = AKEDATA_TIMEOUT_SECONDS
 ) -> Mapping[str, Any]:
@@ -952,9 +846,7 @@ def _fetch_json_sync(
         raise ValueError("活动数据格式无法识别")
     return payload
 
-
 def fetch_end_ake_activities_sync() -> dict[str, Any]:
-    """从终末地 AKEData 读取活动表：SRA 缺少的馈赠/趣味活动在这里都有。"""
     manifest = _fetch_json_sync(AKEDATA_MANIFEST_URL)
     versions = manifest.get("versions")
     if not isinstance(versions, list) or not versions:
@@ -1003,7 +895,6 @@ def fetch_end_ake_activities_sync() -> dict[str, Any]:
                 + urllib.parse.quote(tab_img, safe="")
                 + ".png"
             )
-        # timeRangeList 头一条是国服时间，其余是其他时区的重复项，只取第一条避免重复活动
         item = ranges[0] if ranges else None
         if not isinstance(item, Mapping):
             continue
@@ -1031,15 +922,12 @@ def fetch_end_ake_activities_sync() -> dict[str, Any]:
         raise ValueError("AKEData 没有可用活动")
     return {"activities": activities}
 
-
 def _xtlr_at(year: str, month: str, day: str, hour: str, minute: str) -> datetime:
     return datetime(
         int(year), int(month), int(day), int(hour), int(minute), tzinfo=UTC8
     )
 
-
 def _xtlr_parse_open_time(text: str) -> tuple[datetime, datetime] | None:
-    """从星塔旅人官网公告正文读取开放时间（仅支持官方使用的两种写法）。"""
     exact = XTLR_EXACT_RANGE.search(text)
     if exact is not None:
         return _xtlr_at(*exact.groups()[:5]), _xtlr_at(*exact.groups()[5:])
@@ -1048,7 +936,6 @@ def _xtlr_parse_open_time(text: str) -> tuple[datetime, datetime] | None:
         year, month, day = maintenance.groups()[:3]
         return _xtlr_at(year, month, day, "0", "0"), _xtlr_at(*maintenance.groups()[3:])
     return None
-
 
 def _xtlr_kind(title: str, suffix: str) -> str:
     if any(keyword in title for keyword in XTLR_PERMANENT_KEYWORDS):
@@ -1059,11 +946,9 @@ def _xtlr_kind(title: str, suffix: str) -> str:
         return "版本活动"
     return "活动"
 
-
 def _parse_xtlr_activities(
     rows: Iterable[Mapping[str, Any]], now: datetime
 ) -> list[dict[str, Any]]:
-    """解析星塔旅人官网公告列表，返回与其它活动源一致的条目（按开始时间升序）。"""
     horizon = now - timedelta(days=XTLR_RECENT_WINDOW_DAYS)
     picked: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -1106,9 +991,7 @@ def _parse_xtlr_activities(
         }
     return sorted(picked.values(), key=lambda item: item["startTime"])
 
-
 def _fetch_xtlr_detail_cover_sync(news_id: object) -> str:
-    """取官网公告正文里的第一张图作为活动主视觉；失败返回空串。"""
     if not news_id:
         return ""
     url = XTLR_NEWS_DETAIL_URL.format(news_id=news_id)
@@ -1124,10 +1007,9 @@ def _fetch_xtlr_detail_cover_sync(news_id: object) -> str:
         if matched is None:
             return ""
         return activity_cover(urljoin("https://stellasora.yostar.cn/", html.unescape(matched.group(1))))
-    except Exception as exc:  # noqa: BLE001 - 单条详情失败保留列表缩略图
+    except Exception as exc:  # noqa: BLE001
         logger.debug("bettermas: 取星塔旅人公告详情封面失败(%s): %s", news_id, exc)
         return ""
-
 
 async def _fill_xtlr_detail_covers(activities: list[dict[str, Any]]) -> None:
     semaphore = asyncio.Semaphore(XTLR_DETAIL_COVER_CONCURRENCY)
@@ -1143,9 +1025,7 @@ async def _fill_xtlr_detail_covers(activities: list[dict[str, Any]]) -> None:
 
     await asyncio.gather(*(fill(item) for item in activities))
 
-
 async def fetch_xtlr_official_activities() -> dict[str, Any]:
-    """直接解析星塔旅人官网公告（含活动时间与主视觉封面），失败时由调用方回退 SRA。"""
     pages = await asyncio.gather(
         *(
             asyncio.to_thread(_fetch_xtlr_news_page_sync, index)
@@ -1161,13 +1041,11 @@ async def fetch_xtlr_official_activities() -> dict[str, Any]:
     await _fill_xtlr_detail_covers(activities)
     return {"activities": activities}
 
-
 def _strip_html_text(fragment: object) -> str:
     text = html.unescape(str(fragment or ""))
     text = re.sub(r"<(?:br|/p|/div|/li)[^>]*>", " ", text, flags=re.I)
     text = _NODWIKI_TAG.sub(" ", text)
     return re.sub(r"\s+", " ", text).strip()
-
 
 def _parse_activity_time_text(text: object) -> datetime | None:
     clean = _NODWIKI_TAG.sub("", html.unescape(str(text or ""))).strip()
@@ -1187,9 +1065,7 @@ def _parse_activity_time_text(text: object) -> datetime | None:
             return None
     return None
 
-
 def fetch_biligame_activities_sync(wiki: str) -> dict[str, Any]:
-    """通过 Biligame Wiki 的 SMW 查询读取活动一览（原神 / 星穹铁道）。"""
     payload_data = urllib.parse.urlencode(
         {
             "action": "parse",
@@ -1239,7 +1115,6 @@ def fetch_biligame_activities_sync(wiki: str) -> dict[str, Any]:
     activities.sort(key=lambda item: item["startTime"])
     return {"activities": activities}
 
-
 def _mihoyo_announcement_is_activity(code: str, title: str) -> bool:
     if not title or "「" not in title or "」" not in title:
         return False
@@ -1251,11 +1126,9 @@ def _mihoyo_announcement_is_activity(code: str, title: str) -> bool:
         return "」活动" in title or "」：" in title or "活动" in title
     return "活动" in title
 
-
 def _mihoyo_announcement_name(title: str) -> str:
     match = re.search(r"「([^」]{1,48})」", title)
     return match.group(1).strip() if match is not None else ""
-
 
 def _mihoyo_announcement_time_range(text: str) -> tuple[datetime, datetime] | None:
     match = _ANN_TEXT_DATE_RANGE.search(text)
@@ -1271,9 +1144,7 @@ def _mihoyo_announcement_time_range(text: str) -> tuple[datetime, datetime] | No
         return None
     return start_at, end_at
 
-
 def fetch_mihoyo_ann_activities_sync(code: str) -> dict[str, Any]:
-    """从原神 / 星穹铁道官方公告补全活动：活动标题 + 正文中的活动起止时间 + 公告横幅。"""
     source = MIHOYO_ANN_CONTENT_SOURCES.get(code)
     if not isinstance(source, Mapping):
         raise ValueError("未知的官方公告来源")
@@ -1338,7 +1209,6 @@ def fetch_mihoyo_ann_activities_sync(code: str) -> dict[str, Any]:
         )
     return {"activities": activities}
 
-
 def _parse_month_day_dt(
     month: int, day: int, hour: int, minute: int, now: datetime
 ) -> datetime:
@@ -1351,9 +1221,7 @@ def _parse_month_day_dt(
         candidate = candidate.replace(year=year + 1)
     return candidate
 
-
 def fetch_nte_nodwiki_activities_sync() -> dict[str, Any]:
-    """从 NodWiki 异环活动列表读取进行中与即将开放的活动：包含 SRA 漏掉的礼遇/探索/赛事活动。"""
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
@@ -1424,14 +1292,11 @@ def fetch_nte_nodwiki_activities_sync() -> dict[str, Any]:
     activities.sort(key=lambda item: item["startTime"])
     return {"activities": activities}
 
-
 _WW_DATE_RE = re.compile(
     r"(\d{4})[年/\-](\d{1,2})[月/\-](\d{1,2})日?\s*(\d{1,2}):(\d{2})"
 )
 
-
 def _parse_ww_version_starts(page: str) -> dict[str, datetime]:
-    """从 TapTap 官方动态的版本内容说明里解析版本更新完成时间（维护窗口结束时刻）。"""
     starts: dict[str, datetime] = {}
     for anchor in _WW_TAPTAP_ANCHOR.finditer(page):
         body = anchor.group(2)
@@ -1453,13 +1318,11 @@ def _parse_ww_version_starts(page: str) -> dict[str, datetime]:
             starts[version] = start_at
     return starts
 
-
 def _parse_ww_taptap_page(
     page: str,
     now: datetime,
     version_starts: Mapping[str, datetime] | None = None,
 ) -> list[dict[str, Any]]:
-    """解析单页鸣潮 TapTap 官方动态；无法确定开始时间的预告直接跳过。"""
     known_starts = version_starts if version_starts is not None else _WW_VERSION_STARTS
     activities: list[dict[str, Any]] = []
     seen_names: set[str] = set()
@@ -1504,7 +1367,6 @@ def _parse_ww_taptap_page(
             if version_match is not None:
                 start_at = known_starts.get(version_match.group(1))
             if start_at is None:
-                # 未知版本不再用当前时间猜测，避免静默写错开始时间 / 倒计时。
                 logger.warning(
                     "bettermas: 鸣潮 TapTap 活动预告无法确定开始时间，已跳过：%s（%s）",
                     name,
@@ -1535,9 +1397,7 @@ def _parse_ww_taptap_page(
         )
     return activities
 
-
 def fetch_ww_taptap_activities_sync() -> dict[str, Any]:
-    """从鸣潮官方 TapTap 账号动态读取活动预告：取活动名、活动时间与首张官方配图。"""
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
@@ -1567,7 +1427,6 @@ def fetch_ww_taptap_activities_sync() -> dict[str, Any]:
             activities.append(item)
     return {"activities": activities}
 
-
 def _activities_overlap(
     first: Mapping[str, Any], second: Mapping[str, Any]
 ) -> bool:
@@ -1582,7 +1441,6 @@ def _activities_overlap(
     if start_b is None:
         start_b = end_b
     return min(end_a, end_b) > max(start_a, start_b) - timedelta(days=2)
-
 
 def _find_same_activity(
     activities: list[dict[str, Any]], candidate: Mapping[str, Any]
@@ -1603,11 +1461,9 @@ def _find_same_activity(
                 return index
     return -1
 
-
 def _merge_source_activities(
     *batches: tuple[list[dict[str, Any]], int],
 ) -> list[dict[str, Any]]:
-    """合并多个活动源并去重：同活动优先保留优先级高（更权威）的来源。"""
     merged: list[dict[str, Any]] = []
     for items, priority in batches:
         for raw in items or []:
@@ -1639,13 +1495,9 @@ def _merge_source_activities(
         for item in merged
     ]
 
-
-# ==================== 蔚蓝档案 / 无限暖暖 / 重返未来1999 / 碧蓝航线 ====================
-
 def _sra_simple_activities(
     payload: object, *, now: datetime
 ) -> list[dict[str, Any]]:
-    """把 SRA 原始 JSON 转成各源通用的活动条目（供多源合并使用）。"""
     if not isinstance(payload, Mapping):
         return []
     items = payload.get("activities")
@@ -1679,9 +1531,6 @@ def _sra_simple_activities(
         )
     return out
 
-
-# ---- 蔚蓝档案：GameKee 活动接口（带 GameKee 配图），失败回退 SRA 国服 ----
-
 BA_GAMEKEE_ACTIVITY_URL = "https://www.gamekee.com/v1/activity/page-list"
 BA_GAMEKEE_HEADERS = {
     "game-alias": "ba",
@@ -1689,7 +1538,6 @@ BA_GAMEKEE_HEADERS = {
     "User-Agent": BILIGAME_HEADERS["User-Agent"],
     "Referer": "https://www.gamekee.com/ba/huodong/16",
 }
-
 
 def _epoch_to_datetime(value: object) -> datetime | None:
     try:
@@ -1705,9 +1553,7 @@ def _epoch_to_datetime(value: object) -> datetime | None:
     except (OverflowError, OSError, ValueError):
         return None
 
-
 def fetch_ba_activities_sync(now: datetime | None = None) -> dict[str, Any]:
-    """蔚蓝档案国服：读取 GameKee 活动列表（含总力/多倍/活动分类与封面）。"""
     now = to_tz(now) if now is not None else datetime.now(UTC8)
     params = {
         "serverId": 16,
@@ -1762,9 +1608,6 @@ def fetch_ba_activities_sync(now: datetime | None = None) -> dict[str, Any]:
         raise ValueError("GameKee 蔚蓝档案没有可用活动")
     return {"activities": out}
 
-
-# ---- 无限暖暖：SRA 活动时刻表 + TapTap 官方活动帖（配图 / 新活动 / 修正期数） ----
-
 NIKKI_SRA_CODE = "infinitynikki"
 NIKKI_TAPTAP_FEED_URL = "https://www.taptap.cn/forum/g406374?type=official&page={page}"
 NIKKI_TAPTAP_PAGES = 6
@@ -1776,7 +1619,6 @@ _NIKKI_RANGE_RE = re.compile(
     r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日\s*"
     r"(?:(\d{1,2}):(\d{2}))?"
 )
-
 
 def _now_cn_datetime(
     year: str | None,
@@ -1800,7 +1642,6 @@ def _now_cn_datetime(
             except ValueError:
                 return None
     return dt
-
 
 def _nikki_time_range(
     text: str, *, reference: datetime, now: datetime
@@ -1844,9 +1685,7 @@ def _nikki_time_range(
         return None
     return start_at, end_at
 
-
 def _tap_rich_rows(raw_html: str) -> list[dict[str, Any]]:
-    """提取 TapTap 帖子正文的富文本行，按顺序保留文本与配图。"""
     marker = raw_html.find("tap-rich-content__row")
     if marker < 0:
         return []
@@ -1872,7 +1711,6 @@ def _tap_rich_rows(raw_html: str) -> list[dict[str, Any]]:
         rows.append({"text": text, "images": images})
     return rows
 
-
 def _taptap_og_image(raw_html: str) -> str:
     match = re.search(
         r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', raw_html, re.I
@@ -1884,7 +1722,6 @@ def _taptap_og_image(raw_html: str) -> str:
     if match is None:
         return ""
     return activity_cover(html.unescape(match.group(1)))
-
 
 def _taptap_published_at(raw_html: str, fallback: datetime) -> datetime:
     match = re.search(
@@ -1904,11 +1741,9 @@ def _taptap_published_at(raw_html: str, fallback: datetime) -> datetime:
             return parsed
     return fallback
 
-
 def _taptap_feed_posts(
     feed_url_template: str, pages: int, *, max_posts: int = 60
 ) -> list[tuple[str, str]]:
-    """按页读取 TapTap 官方动态列表，返回 (moment_id, title)。"""
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
@@ -1944,7 +1779,6 @@ def _taptap_feed_posts(
                 return posts
     return posts
 
-
 def _nikki_clean_name(name: str) -> str:
     text = str(name or "").strip()
     match = re.search(r"「([^「」]+)」", text)
@@ -1952,11 +1786,9 @@ def _nikki_clean_name(name: str) -> str:
         return match.group(1).strip()[:MAX_ACTIVITY_NAME]
     return text[:MAX_ACTIVITY_NAME]
 
-
 def _parse_nikki_activity_posts(
     raw_html: str, *, now: datetime, reference: datetime
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """从无限暖暖官方活动帖提取活动（带活动时间）与仅封面索引。"""
     activities: list[dict[str, Any]] = []
     cover_map: dict[str, str] = {}
     pending: dict[str, Any] | None = None
@@ -1985,7 +1817,6 @@ def _parse_nikki_activity_posts(
         pending = None
 
     for row in _tap_rich_rows(raw_html):
-        # TapTap 富文本里配图通常放在下一个活动标题之前，先缓存，等标题出现再归属。
         if row.get("images"):
             pending_images.extend(row["images"])
         text = str(row.get("text") or "").strip()
@@ -2020,15 +1851,13 @@ def _parse_nikki_activity_posts(
     finalize()
     return activities, cover_map
 
-
 def fetch_nikki_activities_sync(now: datetime | None = None) -> dict[str, Any]:
-    """无限暖暖：SRA 时间线 + TapTap 官方活动提醒/活动说明补齐配图与当期新活动。"""
     now = to_tz(now) if now is not None else datetime.now(UTC8)
     sra_items: list[dict[str, Any]] = []
     try:
         raw_sra = fetch_sra_activities_sync(NIKKI_SRA_CODE)
         sra_items = _sra_simple_activities(raw_sra, now=now)
-    except Exception:  # noqa: BLE001 - 官方动态仍可独立提供数据
+    except Exception:  # noqa: BLE001
         sra_items = []
     posts = _taptap_feed_posts(NIKKI_TAPTAP_FEED_URL, NIKKI_TAPTAP_PAGES, max_posts=60)
     selected = [
@@ -2059,7 +1888,6 @@ def fetch_nikki_activities_sync(now: datetime | None = None) -> dict[str, Any]:
         taptap_activities.extend(parsed_activities)
         for name_key, cover in parsed_covers.items():
             cover_map.setdefault(name_key, cover)
-    # 合并前先规整名字（SRA 会带「」与活动后缀），再把 TapTap 的有效配图匹配到 SRA 活动上。
     for item in sra_items:
         item["name"] = _nikki_clean_name(item.get("name") or "")
         if item.get("cover"):
@@ -2071,9 +1899,6 @@ def fetch_nikki_activities_sync(now: datetime | None = None) -> dict[str, Any]:
     if not merged:
         raise ValueError("无限暖暖活动数据源暂不可用")
     return {"activities": merged}
-
-
-# ---- 重返未来 1999：M9A 版本时间线 + TapTap 官方活动帖（细项活动与配图） ----
 
 R1999_M9A_CN_URL = "https://api.github.com/repos/MAA1999/M9A/contents/data/activity/cn.json"
 R1999_TAPTAP_FEED_URL = "https://www.taptap.cn/app/221062/topic?type=official&page={page}"
@@ -2090,7 +1915,6 @@ _R1999_EXCLUDE = (
     "展览", "手办", "礼包", "返场", "服饰", "潮流", "播报", "漫画", "壁纸",
 )
 _R1999_INCLUDE = ("活动", "开启", "开幕", "签到", "轶事", "玩法", "系统")
-
 
 def _r1999_title_name(title: str, time_window: str = "") -> str:
     text = html.unescape(title or "").strip()
@@ -2113,7 +1937,6 @@ def _r1999_title_name(title: str, time_window: str = "") -> str:
     ).strip("！!。 ")
     cleaned = re.sub(r"^(策略布阵团战玩法|剧情拓展系统|全新活动|限时活动)", "", cleaned).strip()
     return (cleaned or text or "活动")[:MAX_ACTIVITY_NAME]
-
 
 def _r1999_ranges_from_window(
     window: str, *, reference: datetime, now: datetime
@@ -2140,7 +1963,6 @@ def _r1999_ranges_from_window(
             continue
         ranges.append((start_at, end_at))
     return ranges
-
 
 def _fetch_r1999_m9a_versions_sync(now: datetime) -> list[dict[str, Any]]:
     request = urllib.request.Request(
@@ -2181,14 +2003,12 @@ def _fetch_r1999_m9a_versions_sync(now: datetime) -> list[dict[str, Any]]:
     versions.sort(key=lambda item: item["startAt"])
     return versions
 
-
 def fetch_r1999_activities_sync(now: datetime | None = None) -> dict[str, Any]:
-    """重返未来 1999：M9A 版本时间线 + TapTap 官方动态中的当期活动（带活动时间与配图）。"""
     now = to_tz(now) if now is not None else datetime.now(UTC8)
     versions: list[dict[str, Any]] = []
     try:
         versions = _fetch_r1999_m9a_versions_sync(now)
-    except Exception:  # noqa: BLE001 - TapTap 仍可提供当期活动
+    except Exception:  # noqa: BLE001
         versions = []
     version_keys = [item["versionName"] for item in versions if item.get("versionName")]
     posts = _taptap_feed_posts(R1999_TAPTAP_FEED_URL, R1999_TAPTAP_PAGES, max_posts=60)
@@ -2271,9 +2091,6 @@ def fetch_r1999_activities_sync(now: datetime | None = None) -> dict[str, Any]:
         raise ValueError("重返未来1999活动数据源暂不可用")
     return {"activities": merged}
 
-
-# ---- 碧蓝航线：碧蓝海事局 WIKI「活动日历」维基文本 + 逐活动封面解析 ----
-
 AZUR_LANE_WIKI_API = "https://wiki.biligame.com/blhx/api.php"
 AZUR_LANE_WIKI_PAGE = "活动日历"
 AZUR_LANE_WIKI_HEADERS = {
@@ -2313,7 +2130,6 @@ _AZUR_LANE_GOOD_WORDS = (
 )
 _AZUR_LANE_VIDEO_WORDS = ("剧情图标", "视频", "pv封面", "实况")
 
-
 def _azurlane_api_json(
     params: Mapping[str, Any], cache: dict[tuple[tuple[str, str], ...], Any]
 ) -> Any:
@@ -2330,7 +2146,6 @@ def _azurlane_api_json(
         )
     cache[key] = data
     return data
-
 
 def _azurlane_imageinfo(
     titles: list[str], cache: dict[tuple[tuple[str, str], ...], Any]
@@ -2366,7 +2181,6 @@ def _azurlane_imageinfo(
             )
     return out
 
-
 def _azurlane_search_files(
     query: str, cache: dict[tuple[tuple[str, str], ...], Any]
 ) -> list[dict[str, Any]]:
@@ -2387,7 +2201,6 @@ def _azurlane_search_files(
     )
     titles = [item["title"] for item in data.get("query", {}).get("search", [])]
     return _azurlane_imageinfo(titles, cache) if titles else []
-
 
 def _azurlane_date_files(
     prefix: str, cache: dict[tuple[tuple[str, str], ...], Any]
@@ -2417,7 +2230,6 @@ def _azurlane_date_files(
             }
         )
     return out
-
 
 def _azurlane_page_images(
     page: str, cache: dict[tuple[tuple[str, str], ...], Any]
@@ -2461,16 +2273,13 @@ def _azurlane_page_images(
         )
     return out
 
-
 def _azurlane_norm(text: object) -> str:
     return re.sub(
         r"[\s·•・：:！!？?（）()\[\]「」『』\-—–_/|,，。.]+", "", str(text or "")
     ).lower()
 
-
 def _azurlane_strip_suffix(name: str) -> str:
     return re.sub(r"[（(][^）)]*[）)]", "", str(name or "")).strip()
-
 
 def _azurlane_tokens(name: str) -> list[str]:
     raw = _azurlane_strip_suffix(name)
@@ -2484,7 +2293,6 @@ def _azurlane_tokens(name: str) -> list[str]:
             continue
         out.append(part)
     return out
-
 
 def _azurlane_search_queries(name: str) -> list[str]:
     raw = _azurlane_strip_suffix(name)
@@ -2503,7 +2311,6 @@ def _azurlane_search_queries(name: str) -> list[str]:
             queries.append(longest)
     return queries[:3]
 
-
 def _azurlane_cover_score(
     name: str, page: str, candidate: Mapping[str, Any], used_count: int = 0
 ) -> float:
@@ -2512,7 +2319,6 @@ def _azurlane_cover_score(
     title = str(candidate.get("title") or "")
     if width < 80 or height < 80 or candidate.get("mime") == "image/svg+xml":
         return -9999.0
-    # 道具 / 头像 / 折扣券等小图标不是活动海报；宁可缺图，也不把图标当封面。
     if width < 300 or height < 150:
         return -9999.0
     if any(word in title for word in _AZUR_LANE_ICON_WORDS):
@@ -2556,7 +2362,6 @@ def _azurlane_cover_score(
     is_hero = width >= 800 and aspect >= 2.5
     page_matches_name = bool(name_norm and name_norm in page_norm)
     if matched_tokens == 0 and not page_matches_name and is_hero:
-        # 页面头图只留给该页面主活动，子活动 / 无关活动不抢头图。
         return -9999.0
     source = candidate.get("source")
     if source == "page":
@@ -2572,7 +2377,6 @@ def _azurlane_cover_score(
         if not matched_tokens and not (name_norm and name_norm in haystack):
             score -= 8
     elif source == "date" and matched_tokens == 0 and not (name_norm and name_norm in haystack):
-        # 日期前缀图池混有当天其它活动的预告图 / 纪念图，标题对不上活动名时不能借用。
         return -9999.0
     if candidate.get("mime") == "image/gif":
         score -= 8
@@ -2584,13 +2388,11 @@ def _azurlane_cover_score(
         score -= 1000 * used_count
     return score
 
-
 def _azurlane_version_cover(
     base_page: str,
     date_files: Mapping[str, list[dict[str, Any]]],
     page_images: Mapping[str, list[dict[str, Any]]],
 ) -> str:
-    """从活动所在版本更新页挑一张大型宣传图作为版本兜底封面。"""
     best_url = ""
     best_score = -1e9
     for source, pool in (
@@ -2635,17 +2437,10 @@ def _azurlane_version_cover(
                 best_url = url
     return best_url
 
-
 def _azurlane_resolve_covers(
     rows: list[dict[str, Any]],
     fallback_indices: set[int] | None = None,
 ) -> list[str]:
-    """为每条碧蓝航线活动找一张独立的 WIKI 官方配图。
-
-    优先使用 BWIKI 文件空间里与活动名匹配的官方海报 / 预告图 / 剧情 CG，
-    其次使用活动所在公告页或专题页里的活动配图（按活动名去重），
-    避免之前所有活动共用同一张固定封面。
-    """
     cache: dict[tuple[tuple[str, str], ...], Any] = {}
     page_images: dict[str, list[dict[str, Any]]] = {}
     date_files: dict[str, list[dict[str, Any]]] = {}
@@ -2654,7 +2449,7 @@ def _azurlane_resolve_covers(
         if base_page and base_page not in page_images:
             try:
                 page_images[base_page] = _azurlane_page_images(base_page, cache)
-            except Exception:  # noqa: BLE001 - 单页失败不影响整批封面
+            except Exception:  # noqa: BLE001
                 page_images[base_page] = []
         match = re.search(
             r"(\d{4})年(\d{1,2})月(\d{1,2})日", base_page
@@ -2694,8 +2489,6 @@ def _azurlane_resolve_covers(
         candidates_by_name[name] = unique
 
     used: dict[str, int] = {}
-    covers: list[str] = []
-    # 先处理专题页 / 公告页的主活动，再让同页子活动挑剩下的图。
     order = sorted(
         range(len(rows)),
         key=lambda index: (
@@ -2741,7 +2534,6 @@ def _azurlane_resolve_covers(
                 url = candidate_url
                 used[candidate_url] = used.get(candidate_url, 0) + 1
                 break
-        # 找不到独立海报时用所在版本更新页的大型宣传图兜底，不再留空或拿图标冒充。
         if not url:
             base_page = str(row["page"]).split("#", 1)[0]
             url = _azurlane_version_cover(base_page, date_files, page_images)
@@ -2749,7 +2541,6 @@ def _azurlane_resolve_covers(
                 fallback_indices.add(index)
         selected[index] = url
     return [selected.get(index, "") for index in range(len(rows))]
-
 
 def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any]:
     now = to_tz(now) if now is not None else datetime.now(UTC8)
@@ -2823,7 +2614,7 @@ def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any
     fallback_indexes: set[int] = set()
     try:
         covers = _azurlane_resolve_covers(raw_rows, fallback_indexes)
-    except Exception:  # noqa: BLE001 - 封面解析失败时留空，不影响时间同步
+    except Exception:  # noqa: BLE001
         covers = [
             AZUR_LANE_WORLD_COVER
             if "世界巡游" in str(row.get("name") or "")
@@ -2844,9 +2635,7 @@ def fetch_azurlane_activities_sync(now: datetime | None = None) -> dict[str, Any
     out.sort(key=lambda entry: (entry["startTime"], entry["name"]))
     return {"activities": out}
 
-
 async def fetch_game_activities(code: str) -> dict[str, Any]:
-    """按游戏路由到最全的活动源，任何官方源异常都回退 SRA 公共接口。"""
     if code in ("ys", "sr"):
         base: list[dict[str, Any]] = []
         version_cover = ""
@@ -2854,7 +2643,7 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
             raw_sra = await fetch_sra_activities(code)
             base = raw_sra.get("activities", []) or []
             version_cover = activity_cover(raw_sra.get("cover"))
-        except Exception:  # noqa: BLE001 - 仍可依赖 Wiki / 官方公告
+        except Exception:  # noqa: BLE001
             base = []
         wiki: list[dict[str, Any]] = []
         try:
@@ -2928,26 +2717,26 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
             payload = await asyncio.to_thread(fetch_ak_activities_sync)
             if payload.get("activities"):
                 return payload
-        except Exception:  # noqa: BLE001 - 回退 SRA
+        except Exception:  # noqa: BLE001
             pass
     elif code == "end":
         try:
             payload = await asyncio.to_thread(fetch_end_ake_activities_sync)
             if payload.get("activities"):
                 return payload
-        except Exception:  # noqa: BLE001 - 回退 SRA
+        except Exception:  # noqa: BLE001
             pass
     elif code == "xtlr":
         try:
             return await fetch_xtlr_official_activities()
-        except Exception as exc:  # noqa: BLE001 - 回退 SRA
+        except Exception as exc:  # noqa: BLE001
             logger.warning("bettermas: 星塔旅人官方活动源不可用，回退 SRA：%s", exc)
     elif code == "ba":
         try:
             payload = await asyncio.to_thread(fetch_ba_activities_sync)
             if payload.get("activities"):
                 return payload
-        except Exception:  # noqa: BLE001 - 回退 SRA 国服
+        except Exception:  # noqa: BLE001
             pass
         raw_sra = await fetch_sra_activities("ba-cn")
         sra_activities = _sra_simple_activities(
@@ -2964,9 +2753,7 @@ async def fetch_game_activities(code: str) -> dict[str, Any]:
         return await asyncio.to_thread(fetch_azurlane_activities_sync)
     return await fetch_sra_activities(code)
 
-
 def fetch_mihoyo_ann_covers_sync() -> dict[str, str]:
-    """从原神官方公告接口抓取活动公告横幅，返回 归一化标题 -> 横幅地址。"""
     try:
         request = urllib.request.Request(MIHOYO_ANN_LIST_URL, headers=MIHOYO_HEADERS)
         with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
@@ -2994,9 +2781,7 @@ def fetch_mihoyo_ann_covers_sync() -> dict[str, str]:
                 covers.setdefault(title_key, cover)
     return covers
 
-
 def _match_title_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> str:
-    """把活动名与公告标题做宽松匹配：完整标题优先，其次匹配书名号/引号里的活动名。"""
     if not covers:
         return ""
     name = str(entry.get("name") or "")
@@ -3022,13 +2807,10 @@ def _match_title_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> s
                 return cover
     return ""
 
-
 async def fetch_mihoyo_ann_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_mihoyo_ann_covers_sync)
 
-
 def fetch_biligame_sr_covers_sync() -> dict[str, str]:
-    """从 Biligame 星穹铁道活动一览抓取活动配图，返回 归一化活动名 -> 图片地址。"""
     try:
         request = urllib.request.Request(
             BILIGAME_SR_ACTIVITY_URL, headers=BILIGAME_HEADERS
@@ -3046,7 +2828,6 @@ def fetch_biligame_sr_covers_sync() -> dict[str, str]:
         src = html.unescape(src_match.group(1))
         if "patchwiki.biligame.com" not in src:
             continue
-        # 去掉 MediaWiki 缩略图前缀，拿到原图地址（活动图通常 690px 宽，足够时间轴使用）。
         original = src.replace("/thumb/", "/", 1)
         original = _HTML_THUMB_SUFFIX.sub("", original)
         cover = activity_cover(original)
@@ -3054,7 +2835,6 @@ def fetch_biligame_sr_covers_sync() -> dict[str, str]:
         if name_key and cover:
             covers.setdefault(name_key, cover)
     return covers
-
 
 def _match_activity_name_cover(entry: Mapping[str, Any], covers: Mapping[str, str]) -> str:
     if not covers:
@@ -3071,13 +2851,10 @@ def _match_activity_name_cover(entry: Mapping[str, Any], covers: Mapping[str, st
             return cover
     return ""
 
-
 async def fetch_biligame_sr_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_biligame_sr_covers_sync)
 
-
 def fetch_zzz_ann_covers_sync() -> dict[str, str]:
-    """从绝区零官方公告接口抓取「…活动说明」横幅，返回 归一化标题 -> 横幅地址。"""
     try:
         request = urllib.request.Request(ZZZ_ANN_LIST_URL, headers=MIHOYO_HEADERS)
         with urllib.request.urlopen(request, timeout=SRA_TIMEOUT_SECONDS) as response:
@@ -3100,7 +2877,6 @@ def fetch_zzz_ann_covers_sync() -> dict[str, str]:
             if not isinstance(item, Mapping):
                 continue
             title = re.sub(r"<[^>]+>", "", html.unescape(str(item.get("title") or "")))
-            # 只收「活动说明」公告：修改说明 / 维护公告的横幅是通用公告图，会张冠李戴。
             if "活动说明" not in title:
                 continue
             title_key = _title_key(title)
@@ -3109,13 +2885,10 @@ def fetch_zzz_ann_covers_sync() -> dict[str, str]:
                 covers.setdefault(title_key, cover)
     return covers
 
-
 async def fetch_zzz_ann_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_zzz_ann_covers_sync)
 
-
 def fetch_nte_nodwiki_covers_sync() -> dict[str, str]:
-    """从 NodWiki 异环活动列表抓取每个活动的官方背景图，返回 归一化活动名 -> 图片地址。"""
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
@@ -3144,10 +2917,8 @@ def fetch_nte_nodwiki_covers_sync() -> dict[str, str]:
             covers.setdefault(name_key, cover)
     return covers
 
-
 async def fetch_nte_nodwiki_covers() -> dict[str, str]:
     return await asyncio.to_thread(fetch_nte_nodwiki_covers_sync)
-
 
 def _fetch_xtlr_news_page_sync(index: int) -> list[Mapping[str, Any]]:
     url = XTLR_NEWS_URL.format(index=index)
@@ -3164,9 +2935,7 @@ def _fetch_xtlr_news_page_sync(index: int) -> list[Mapping[str, Any]]:
         return []
     return [row for row in rows if isinstance(row, Mapping)]
 
-
 async def fetch_xtlr_covers() -> dict[str, list[tuple[float, str]]]:
-    """抓取星塔旅人官方公告缩略图，返回 归一化标题 -> [(发布时间毫秒, 图片地址)]。"""
     pages = await asyncio.gather(
         *(
             asyncio.to_thread(_fetch_xtlr_news_page_sync, index)
@@ -3189,11 +2958,9 @@ async def fetch_xtlr_covers() -> dict[str, list[tuple[float, str]]]:
             covers.setdefault(title_key, []).append((published, cover))
     return covers
 
-
 def _match_xtlr_cover(
     entry: Mapping[str, Any], covers: Mapping[str, list[tuple[float, str]]]
 ) -> str:
-    """同名活动（复刻/新一期）有多条公告时，选发布时间最接近活动开始时间的那条。"""
     if not covers:
         return ""
     name_key = _title_key(entry.get("name"))
@@ -3215,7 +2982,6 @@ def _match_xtlr_cover(
     target_ms = start_at.timestamp() * 1000
     return min(options, key=lambda item: abs(item[0] - target_ms))[1]
 
-
 def _match_static_cover(entry: Mapping[str, Any]) -> str:
     code = str(entry.get("game") or "")
     name_key = _title_key(entry.get("name"))
@@ -3226,18 +2992,15 @@ def _match_static_cover(entry: Mapping[str, Any]) -> str:
             return asset
     return ""
 
-
 def static_cover_asset_path(asset: object) -> Path | None:
     text = str(asset or "").strip()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.(?:jpg|png|webp)", text):
         return None
     return Path(__file__).resolve().parent / STATIC_ACTIVITY_COVER_DIR / text
 
-
 def cache_static_cover_sync(
     asset: object, cache_dir: str | os.PathLike[str] | None
 ) -> str:
-    """把随插件打包的活动图复制进本地头图缓存，返回安全文件名；失败返回空串。"""
     if cache_dir is None:
         return ""
     path = static_cover_asset_path(asset)
@@ -3279,15 +3042,10 @@ def cache_static_cover_sync(
         return ""
     return filename
 
-
 async def cache_static_cover(
     asset: object, cache_dir: str | os.PathLike[str] | None
 ) -> str:
     return await asyncio.to_thread(cache_static_cover_sync, asset, cache_dir)
-
-
-# ==================== 存储 ====================
-
 
 def new_store() -> dict[str, Any]:
     return {
@@ -3296,7 +3054,6 @@ def new_store() -> dict[str, Any]:
         "sync": {},
         "activities": [],
     }
-
 
 def _normalize_activity(raw: object) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
@@ -3322,9 +3079,7 @@ def _normalize_activity(raw: object) -> dict[str, Any] | None:
         "coverCache": normalize_cover_cache(raw.get("coverCache")),
     }
 
-
 def normalize_activities(raw: object) -> list[dict[str, Any]]:
-    """把存储里的活动条目清洗成规范结构（丢弃缺字段或时间无法解析的脏数据）。"""
     if not isinstance(raw, (list, tuple)):
         return []
     seen: set[str] = set()
@@ -3338,9 +3093,7 @@ def normalize_activities(raw: object) -> list[dict[str, Any]]:
     out.sort(key=lambda row: (row["endAt"], row["name"], row["game"]))
     return out
 
-
 def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
-    """读取活动日历存储；不存在或损坏时回退为空存储。"""
     path = Path(data_dir) / STORE_FILENAME
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -3358,9 +3111,7 @@ def load_store(data_dir: str | os.PathLike[str]) -> dict[str, Any]:
         "activities": normalize_activities(raw.get("activities")),
     }
 
-
 def save_store(data_dir: str | os.PathLike[str], store: Mapping[str, Any]) -> None:
-    """原子写入活动日历存储（先写临时文件再替换，避免中途异常留下半截 JSON）。"""
     directory = Path(data_dir)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -3385,10 +3136,6 @@ def save_store(data_dir: str | os.PathLike[str], store: Mapping[str, Any]) -> No
         raise
     prune_cover_cache(directory, payload["activities"])
 
-
-# ==================== 同步与合并 ====================
-
-
 def _sync_message(done: list[str], failed: list[str], total: int, created: int, updated: int, removed: int) -> str:
     detail = f"已同步 {len(done)} 个游戏共 {total} 条（新增 {created}，更新 {updated}，移除过期 {removed}）"
     if failed and not done:
@@ -3401,7 +3148,6 @@ def _sync_message(done: list[str], failed: list[str], total: int, created: int, 
         text = "没有可同步的活动源"
     return text[:MAX_SYNC_MESSAGE]
 
-
 async def sync_activities(
     games: object,
     existing: Iterable[Mapping[str, Any]],
@@ -3410,11 +3156,6 @@ async def sync_activities(
     fetch: Fetcher | None = None,
     cache_dir: str | os.PathLike[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """按所选游戏同步活动：成功同步的游戏以最新列表为准，失败的游戏保留旧数据。
-
-    返回 ``(activities, outcome)``；``activities`` 已按结束时间排序，可直接落盘。
-    传入 ``cache_dir`` 时顺带下载活动头图到本地缓存并写入 ``coverCache``。
-    """
     now = to_tz(now)
     selected = parse_games(games)
     old_list = normalize_activities(list(existing))
@@ -3458,7 +3199,7 @@ async def sync_activities(
                     for entry in entries:
                         entry["_versionCover"] = version_cover
                 return code, label, entries, ""
-            except Exception as error:  # noqa: BLE001 - 单个游戏失败不影响其余游戏
+            except Exception as error:  # noqa: BLE001
                 reason = str(error) or type(error).__name__
                 return code, label, [], reason
 
@@ -3472,7 +3213,6 @@ async def sync_activities(
             fresh[entry["externalKey"]] = entry
 
     if cache_dir is not None:
-        # 明日方舟的 SRA 数据既没有单活动配图也没有版本封面，用 PRTS 活动一览补齐。
         if "ak" in done:
             ak_missing = [
                 entry
@@ -3482,7 +3222,7 @@ async def sync_activities(
             if ak_missing:
                 try:
                     prts_covers = await fetch_prts_covers()
-                except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+                except Exception:  # noqa: BLE001
                     prts_covers = {}
                 for entry in ak_missing:
                     cover = activity_cover(_match_prts_cover(entry, prts_covers))
@@ -3490,7 +3230,6 @@ async def sync_activities(
                         entry["cover"] = cover
                         entry["coverFallback"] = False
 
-        # 原神缺图活动优先用官方活动公告横幅，不用版本封面冒充单活动配图。
         ys_missing = [
             entry
             for entry in fresh.values()
@@ -3499,7 +3238,7 @@ async def sync_activities(
         if ys_missing:
             try:
                 ann_covers = await fetch_mihoyo_ann_covers()
-            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+            except Exception:  # noqa: BLE001
                 ann_covers = {}
             for entry in ys_missing:
                 cover = activity_cover(_match_title_cover(entry, ann_covers))
@@ -3507,7 +3246,6 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-        # 星穹铁道缺图活动用 Biligame 活动一览的单活动配图补齐。
         sr_missing = [
             entry
             for entry in fresh.values()
@@ -3516,7 +3254,7 @@ async def sync_activities(
         if sr_missing:
             try:
                 bili_covers = await fetch_biligame_sr_covers()
-            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+            except Exception:  # noqa: BLE001
                 bili_covers = {}
             for entry in sr_missing:
                 cover = activity_cover(_match_activity_name_cover(entry, bili_covers))
@@ -3524,7 +3262,6 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-        # 绝区零缺图活动用官方「活动说明」公告横幅补齐。
         zzz_missing = [
             entry
             for entry in fresh.values()
@@ -3533,7 +3270,7 @@ async def sync_activities(
         if zzz_missing:
             try:
                 zzz_covers = await fetch_zzz_ann_covers()
-            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+            except Exception:  # noqa: BLE001
                 zzz_covers = {}
             for entry in zzz_missing:
                 cover = activity_cover(_match_title_cover(entry, zzz_covers))
@@ -3541,7 +3278,6 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-        # 异环缺图活动用 NodWiki 活动列表中的单活动背景图补齐。
         nte_missing = [
             entry
             for entry in fresh.values()
@@ -3550,7 +3286,7 @@ async def sync_activities(
         if nte_missing:
             try:
                 nte_covers = await fetch_nte_nodwiki_covers()
-            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+            except Exception:  # noqa: BLE001
                 nte_covers = {}
             for entry in nte_missing:
                 cover = activity_cover(_match_activity_name_cover(entry, nte_covers))
@@ -3558,7 +3294,6 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-        # 星塔旅人缺图活动用官方公告列表里的活动缩略图补齐。
         xtlr_missing = [
             entry
             for entry in fresh.values()
@@ -3567,7 +3302,7 @@ async def sync_activities(
         if xtlr_missing:
             try:
                 xtlr_covers = await fetch_xtlr_covers()
-            except Exception:  # noqa: BLE001 - 配图补全失败不影响活动同步
+            except Exception:  # noqa: BLE001
                 xtlr_covers = {}
             for entry in xtlr_missing:
                 cover = activity_cover(_match_xtlr_cover(entry, xtlr_covers))
@@ -3575,8 +3310,6 @@ async def sync_activities(
                     entry["cover"] = cover
                     entry["coverFallback"] = False
 
-        # 异环 / 终末地的动态图源可能返回动画 WebP 或发灰的小尺寸页签图；
-        # 个别动态图源（星铁异相仲裁、绝区零戏梦不知归处）只有竖版长图，横条里会被裁成空白，统一优先用精修静态图。
         for entry in fresh.values():
             if not _match_static_cover(entry):
                 continue
@@ -3586,7 +3319,6 @@ async def sync_activities(
             ) or name_key == _title_key("戏梦不知归处"):
                 entry["cover"] = ""
 
-        # 常驻玩法 / 尚未发布公告的活动 / 动态图源不可用时，使用随插件打包的活动图。
         for entry in fresh.values():
             if entry.get("cover") or entry.get("coverCache"):
                 continue
@@ -3598,8 +3330,6 @@ async def sync_activities(
                 entry["coverCache"] = normalize_cover_cache(cached_static)
                 entry["coverFallback"] = False
 
-        # 单活动海报与精修静态图都找不到时，先使用当前游戏版本的官方宣传图兜底，
-        # 再借用同游戏其它活动的真实配图，最后还有通用兜底图；绝不留下空封面。
         game_cover_pool: dict[str, list[str]] = {}
         for entry in list(fresh.values()) + list(old_list):
             if entry.get("coverFallback"):
@@ -3644,7 +3374,7 @@ async def sync_activities(
                 try:
                     async with cover_semaphore:
                         return await cache_cover(url, cache_dir)
-                except Exception as exc:  # noqa: BLE001 - 单张封面失败不影响整次同步
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("bettermas: 缓存活动封面失败（%s）：%s", url, exc)
                     return ""
 
@@ -3660,8 +3390,6 @@ async def sync_activities(
                     by_url.get(entry["cover"], "")
                 )
 
-        # 极端情况下外链下载 / 缓存失败或仍未写入本地缓存时，再补一张本地兜底图，
-        # 保证 coverCache 始终可用（即使 cover 外链仍在，前端也能加载本地兜底）。
         for entry in fresh.values():
             if entry.get("coverCache"):
                 continue
@@ -3697,11 +3425,11 @@ async def sync_activities(
         key = old_entry["externalKey"]
         if code in done_set:
             if key not in kept:
-                removed += 1  # 同步成功但活动已下架 / 结束超过 24 小时
+                removed += 1
         elif code in selected_set:
-            kept[key] = old_entry  # 该游戏同步失败：保留旧数据
+            kept[key] = old_entry
         else:
-            removed += 1  # 游戏已不在同步范围
+            removed += 1
 
     activities = normalize_activities(list(kept.values()))
     outcome = {
@@ -3718,7 +3446,6 @@ async def sync_activities(
     }
     return activities, outcome
 
-
 def _last_sync_time(store: Mapping[str, Any]) -> datetime | None:
     if not isinstance(store, Mapping):
         return None
@@ -3728,7 +3455,6 @@ def _last_sync_time(store: Mapping[str, Any]) -> datetime | None:
         last_raw = store.get("lastSyncAt")
     return parse_time(last_raw)
 
-
 def is_sync_fresh(
     store: Mapping[str, Any],
     now: datetime,
@@ -3736,11 +3462,6 @@ def is_sync_fresh(
     cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
     games: object = None,
 ) -> bool:
-    """距上次成功同步是否仍在缓存窗口（默认 30 分钟）内。
-
-    只有上次同步整体成功、没有失败游戏，并且（传入 ``games`` 时）已成功覆盖
-    当前所选的全部游戏，才视为可复用缓存；失败同步或新增未同步的游戏都必须重新同步。
-    """
     last = _last_sync_time(store)
     if last is None or not isinstance(store, Mapping):
         return False
@@ -3766,7 +3487,6 @@ def is_sync_fresh(
         return False
     return to_tz(now) - last < timedelta(minutes=minutes)
 
-
 def should_auto_sync(
     store: Mapping[str, Any],
     *,
@@ -3777,14 +3497,6 @@ def should_auto_sync(
     interval_hours: object = None,
     cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
 ) -> bool:
-    """AUTO-MAS 启动后自动同步是否应执行。
-
-    - 只看独立的「启动后自动同步」开关与已选游戏，不再受总开关 ``enabled`` 约束；
-      ``enabled`` 仅作为旧调用方的兼容别名（未传 ``auto_sync`` 时沿用）。
-    - ``interval_hours`` 仅为旧配置兼容保留，不再参与调度。
-    - 距上次成功且覆盖当前所选游戏的同步不足 ``cooldown_minutes`` 分钟时返回 False，
-      失败同步或新增游戏不会命中缓存。
-    """
     del interval_hours
     active = auto_sync if auto_sync is not None else enabled
     if not active or not parse_games(games):
@@ -3792,7 +3504,6 @@ def should_auto_sync(
     return not is_sync_fresh(
         store, now, cooldown_minutes=cooldown_minutes, games=games
     )
-
 
 def plan_startup_sync(
     done: bool,
@@ -3803,12 +3514,6 @@ def plan_startup_sync(
     now: datetime,
     cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
 ) -> tuple[bool, str]:
-    """首次巡检的启动同步判定，返回 ``(下一次 done, action)``。
-
-    首次调用（``done=False``）无论是否满足条件都会结束本次启动判定，因此启动后
-    用户再修改 ``Games`` / ``AutoSync`` 不会触发自动同步。action 取值：
-    ``already_done`` / ``disabled`` / ``cached`` / ``sync``。
-    """
     if done:
         return True, "already_done"
     if not auto_sync or not parse_games(games):
@@ -3823,14 +3528,9 @@ def plan_startup_sync(
         return True, "cached"
     return True, "sync"
 
-
-# ==================== 台账与未来 7 天时间线 ====================
-
-
 def _activity_status(
     start_at: datetime | None, end_at: datetime, now: datetime
 ) -> tuple[str, int]:
-    """返回 ``(状态, 剩余天数)``；状态取值 upcoming / ongoing / ending / ended。"""
     if now >= end_at:
         return "ended", 0
     seconds = (end_at - now).total_seconds()
@@ -3840,7 +3540,6 @@ def _activity_status(
     if end_at - now <= timedelta(days=ENDING_SOON_DAYS):
         return "ending", days_left
     return "ongoing", days_left
-
 
 def build_view(
     store: Mapping[str, Any],
@@ -3853,7 +3552,6 @@ def build_view(
     cooldown_minutes: object = AUTO_SYNC_COOLDOWN_MINUTES,
     now: datetime,
 ) -> dict[str, Any]:
-    """组装活动日历页面所需的完整视图：设置快照、同步状态、时效台账、未来 7 天时间线。"""
     now = to_tz(now)
     selected = parse_games(games)
     selected_set = set(selected)
@@ -3993,13 +3691,8 @@ def build_view(
         },
     }
 
-
-# ==================== 活动通知（随任务通知附送 / 手动发送） ====================
-
-
 def _notify_short(at: datetime) -> str:
     return f"{at:%m-%d %H:%M}"
-
 
 def build_notification_summary(
     view: Mapping[str, Any],
@@ -4008,7 +3701,6 @@ def build_notification_summary(
     days: int = NOTIFY_DAYS,
     max_items: int = NOTIFY_MAX_ITEMS,
 ) -> dict[str, Any]:
-    """汇总未来 ``days`` 天内即将结束 / 即将开始的活动，生成通知标题、纯文本与 HTML。"""
     raw_now = to_tz(now) if now is not None else parse_time(
         view.get("now") if isinstance(view, Mapping) else None
     )
@@ -4163,7 +3855,6 @@ def build_notification_summary(
     )
     return result
 
-
 async def send_activity_notification(
     view: Mapping[str, Any],
     *,
@@ -4171,7 +3862,6 @@ async def send_activity_notification(
     attempts: int = 2,
     retry_delay: float = 1.5,
 ) -> dict[str, Any]:
-    """把当前所选游戏未来 7 天的活动提醒合并渲染成一张图片，并通过 AUTO-MAS 通知渠道发送。"""
     summary = build_notification_summary(view)
     if summary.get("empty"):
         return {
@@ -4184,7 +3874,7 @@ async def send_activity_notification(
         }
     try:
         from auto_mas_core.notify import NotificationImage, Notify, NotifyPayload  # type: ignore
-    except Exception as exc:  # noqa: BLE001 - 宿主通知模块不可用时给出明确原因
+    except Exception as exc:  # noqa: BLE001
         return {
             "ok": False,
             "skipped": False,
@@ -4202,7 +3892,6 @@ async def send_activity_notification(
             render_activity_notification_image, summary, cover_dir=cover_dir
         )
     except Exception:
-        # 图片渲染依赖 Pillow / 字体；失败时退回文字版，保证提醒仍能送达
         png = b""
     if png:
         caption = str(summary.get("caption") or summary.get("text") or alt)
@@ -4237,7 +3926,7 @@ async def send_activity_notification(
             attempts=max(1, int(attempts)),
             retry_delay=max(0.0, float(retry_delay)),
         )
-    except Exception as exc:  # noqa: BLE001 - 通知渠道异常不应打断任务收尾
+    except Exception as exc:  # noqa: BLE001
         return {
             "ok": False,
             "skipped": False,
@@ -4272,7 +3961,6 @@ async def send_activity_notification(
             f"{'，图片提醒' if png else ''}）"
         ),
     }
-
 
 __all__ = [
     "ACTIVITY_STALE_HOURS",

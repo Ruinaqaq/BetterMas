@@ -331,7 +331,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
       }
     } catch (error) {
-      /* localStorage 不可用时仅保留本次页面内的重命名。 */
+
     }
 
     function saveColumnNames() {
@@ -342,7 +342,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           win.localStorage.removeItem(COLUMN_NAMES_KEY)
         }
       } catch (error) {
-        /* 忽略存储异常，不影响看板使用。 */
+
       }
     }
 
@@ -373,7 +373,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       overlays.clear()
     }
 
-    /* ── 拖拽边缘自动滚动（窄屏横向看板 + 页面纵向滚动）────── */
     function findVerticalScroller() {
       let node = container.parentElement
       while (node && node !== doc.body && node !== doc.documentElement) {
@@ -383,7 +382,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             return node
           }
         } catch (error) {
-          /* 忽略单个节点的样式读取异常。 */
+
         }
         node = node.parentElement
       }
@@ -431,8 +430,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 纵向滚动优先；只有指针位于看板高度范围内且不在纵向边缘时才横向滚动，
-      // 避免手机窄屏上从卡片起手向屏幕底部拖动时误触发横向滚动。
       if (!verticalStep && container.scrollWidth > container.clientWidth + 1) {
         const rect = container.getBoundingClientRect()
         const left = Math.max(rect.left, 0)
@@ -556,7 +553,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       activeRenameCancel = cancel
 
       input.addEventListener('keydown', event => {
-        // 中文/日文输入法组词期间，Enter 用于确认候选词，不能当作提交列名。
+
         if (event.isComposing || event.keyCode === 229) return
         if (event.key === 'Enter') {
           event.preventDefault()
@@ -586,7 +583,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }, 30)
     }
 
-    /* ── 待定手势（触屏长按 200ms 判定）────────────────── */
     function clearPending() {
       const pending = state.pending
       if (!pending) return
@@ -625,7 +621,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
     }
 
-    /* ── 拖起：克隆浮层并让原卡片留在原位当占位坑 ────────── */
     function startDrag(pending, x, y) {
       if (destroyed || state.drag || state.dropping) return
       if (pending.timer) win.clearTimeout(pending.timer)
@@ -711,7 +706,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       drag.inner.style.setProperty('--bmt-kb-tilt', `${drag.tilt.toFixed(2)}deg`)
     }
 
-    /* ── 命中目标列与插入位置（占位坑随指针移动）─────────── */
     function updateDropTarget(x, y) {
       const drag = state.drag
       if (!drag) return
@@ -775,7 +769,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       drag.targetList = list
     }
 
-    /* ── 松手：浮层落回占位坑 + scale 回弹 ────────────────── */
     function finishDrop() {
       const drag = state.drag
       if (!drag) return
@@ -831,7 +824,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
     }
 
-    /* ── 指针事件（鼠标 / 触控笔）──────────────────────── */
     function advanceDrag(x, y) {
       const drag = state.drag
       if (!drag) return
@@ -888,7 +880,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       if (state.drag && event.pointerId === state.drag.pointerId) cancelDrag()
     }
 
-    /* ── 触屏事件：长按 200ms 激活，激活后接管滚动 ────────── */
     function findTouch(list, id) {
       for (let i = 0; i < list.length; i += 1) {
         if (list[i].identifier === id) return list[i]
@@ -940,10 +931,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       pending.lastY = touch.clientY
       const distance = Math.hypot(touch.clientX - pending.startX, touch.clientY - pending.startY)
       if (distance > TOUCH_THRESHOLD) {
-        // 手指移动超过阈值视为滚动意图，放弃长按并保持原生滚动。
+
         clearPending()
       }
-      // 待定阶段不调用 preventDefault：否则会锁死本次触摸的原生页面滚动。
+
     }
 
     function onTouchEnd(event) {
@@ -999,7 +990,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       if (key && typeof openSetting === 'function') openSetting(key)
     }
 
-    /* ── 词表更新时就地刷新文案，保留已调整的卡片顺序 ──────── */
     function relabel() {
       const columns = getColumns()
       const columnById = new Map(columns.map(column => [column.id, column]))
@@ -1214,8 +1204,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       onMounted(() => void load())
 
-      // 首次加载：骨架屏按真实布局（页头 + 看板 + 页脚）摆放占位块；
-      // 数据到达后骨架交叉淡出（300ms exit），真实内容 300ms 交错淡入。
       const SKELETON_COL_CARDS = [2, 2, 1, 1]
       const SKELETON_LINE_WIDTHS = [68, 54, 62, 48]
 

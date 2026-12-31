@@ -3,13 +3,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, Teleport, Transition, TransitionGroup, watch } =
         vue
 
-
-  // 安全提示告示的关闭记录：保存关闭时的插件版本。
-  // 主 / 次版本变化（非热修更新）时重新显示；补丁版本（热修）保持隐藏。
   const NOTICE_STORAGE_KEY = 'bettermas.permissionHintDismissed'
-  // 活动日历「显示活动卡片」上次选择：重新打开配置页时保持，而不是恢复默认开启。
+
   const ACTIVITY_SHOW_CARDS_STORAGE_KEY = 'bettermas.activityShowCards'
-  // 记录插件脚本自身地址，供面板静态资源（游戏图标）基于当前 revision 拼出 URL。
+
   const PLUGIN_SCRIPT_URL = (() => {
     try {
       const current = typeof document !== 'undefined' ? document.currentScript : null
@@ -47,7 +44,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       if (stored === '0') return false
       if (stored === '1') return true
     } catch {
-      // localStorage 不可用时按默认开启处理
+
     }
     return true
   }
@@ -56,7 +53,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     try {
       window.localStorage.setItem(ACTIVITY_SHOW_CARDS_STORAGE_KEY, value ? '1' : '0')
     } catch {
-      // 持久化失败不影响当前页面切换
+
     }
   }
 
@@ -127,22 +124,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       try {
         clickTarget.click()
       } catch {
-        // 忽略：稍后尝试点击外层标签。
+
       }
       window.setTimeout(() => {
         if (!matched.isConnected || matched.classList.contains('ant-tabs-tab-active')) return
         try {
           matched.click()
         } catch {
-          // 忽略
+
         }
       }, 120)
     }
     window.setTimeout(trySelect, 30)
   }
 
-  // 跳到宿主 AUTO-MAS 的「设置 → 通知」页：先切路由（附带 tab 查询便于宿主后续直接支持），
-  // 当前宿主版本不解析 tab=notify 时再点击设置页的通知标签兜底。
   let hostNotifyWatchCleanup = null
   function openHostNotifySettings() {
     if (hostNotifyWatchCleanup) {
@@ -183,14 +178,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       try {
         clickTarget.click()
       } catch {
-        // 忽略：稍后尝试点击外层标签。
+
       }
       window.setTimeout(() => {
         if (!matched.isConnected || matched.classList.contains('ant-tabs-tab-active')) return
         try {
           matched.click()
         } catch {
-          // 忽略
+
         }
       }, 120)
       return true
@@ -209,7 +204,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         try {
           observer.disconnect()
         } catch {
-          // 忽略
+
         }
         observer = null
       }
@@ -228,8 +223,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     }
     const startWatch = () => {
       if (check()) return
-      // 路由切换可能被离开确认弹窗延迟，或设置页需要时间挂载：监听 DOM 并轮询，
-      // 不因首次检查时仍停留在原页面而提前结束（最长等待 60 秒）。
+
       if (typeof MutationObserver !== 'undefined' && document.body) {
         try {
           observer = new MutationObserver(() => {
@@ -270,8 +264,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const status = ref(null)
       const runtime = ref(null)
 
-      // 首次加载骨架屏：按 6 张收起态卡片的真实布局摆占位块；数据到达后骨架交叉淡出
-      // （300ms exit），真实卡片 300ms 交错淡入（见 settings.css）。
       const SETTINGS_SKELETON_TITLE_WIDTHS = [64, 112, 64, 80, 128, 96]
       function settingsSkeletonNode(options = {}) {
         return h(
@@ -341,7 +333,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           autoCleanSizeGB: 5,
         },
       })
-      // 录屏运行状态（与可编辑配置分开：状态由后台录屏进程巡检刷新，不参与自动保存快照）。
+
       const recorderRuntime = reactive({
         loaded: false,
         loading: false,
@@ -359,7 +351,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         saveDirError: '',
         cleanupDays: 7,
       })
-      // QQ 机器人控制：独立状态卡，权限开关单独提交，不参与录屏等功能的自动保存快照。
+
       const qqBot = reactive({
         loaded: false,
         loading: false,
@@ -413,7 +405,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
         return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`
       }
-      // 与内置录屏的码率公式一致：min(40 Mbps, max(2 Mbps, 宽×高×fps×0.14))。
+
       const estimateRecorderBufferBytes = (seconds, resolution, fps) => {
         let width = 1920
         let height = 1080
@@ -432,7 +424,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return RECORDER_FPS_OPTIONS.includes(numeric) ? numeric : 30
       }
       const behaviorSaving = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
-      // 乐观开关：按卡片记录正在提交的开关字段；失败时回滚到点击前上下文并给出行内提示。
+
       const behaviorToggleUi = reactive({
         resolution: { pending: false, field: '', error: '', errorField: '' },
         ime: { pending: false, field: '', error: '', errorField: '' },
@@ -442,18 +434,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         recorder: { pending: false, field: '', error: '', errorField: '' },
       })
       const behaviorWatchSuppressed = { resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false }
-      // 签到账号开关：按账号 uid 单独维护乐观 pending / 失败回滚提示。
+
       const signflowAccountOptimistic = reactive({})
       const EMPTY_ACCOUNT_OPTIMISTIC = { pending: false, error: '' }
       const accountOptimisticOf = uid => signflowAccountOptimistic[String(uid || '')] || EMPTY_ACCOUNT_OPTIMISTIC
-      // 各功能卡片每次进入设置页都默认收起（无论是否启用）。
+
       const behaviorExpanded = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
-      // 各功能卡片各自的已保存快照，用于判断是否存在未保存修改。
+
       const behaviorBaseline = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '', recorder: '' })
       const behaviorLeaveAlert = reactive({ resolution: false, ime: false, log: false, activity: false, signflow: false, recorder: false })
       const behaviorAutoError = reactive({ resolution: '', ime: '', log: '', activity: '', signflow: '', recorder: '' })
       const behaviorSavePromises = { resolution: null, ime: null, log: null, activity: null, signflow: null, recorder: null }
-      const BEHAVIOR_AUTO_SAVE_DELAY = 600
       const behaviorAutoSaveTimers = { resolution: null, ime: null, log: null, activity: null, signflow: null, recorder: null }
       let behaviorSaveChain = Promise.resolve()
       let focusApplied = false
@@ -461,7 +452,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let focusFlashTimer = null
       let focusExpandTimer = null
       let focusExpandResolve = null
-      // 活动日历：自动同步活动结束时间 + 同步活动的游戏 + 同步状态 / 间隔 + 聚合时效台账与未来 7 天时间线的日期轴日历
+
       const activity = reactive({
         loaded: false,
         loading: false,
@@ -492,14 +483,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         showCards: readActivityShowCards(),
         game: 'all',
       })
-      // 游戏社区签到（signflow）：配置投影 + 账本快照 + 账号库编辑表单
+
       const SIGNFLOW_TOKEN_FIELDS = [
         { field: 'SklandToken', labelKey: 'settings.signflow.token.skland', platform: 'skland', qrPlatform: 'skland', smsPlatform: 'skland' },
         { field: 'MiyousheToken', labelKey: 'settings.signflow.token.miyoushe', platform: 'miyoushe', qrPlatform: 'miyoushe', smsPlatform: 'miyoushe' },
         { field: 'KuroToken', labelKey: 'settings.signflow.token.kuro', platform: 'kuro', smsPlatform: 'kuro' },
         { field: 'TaygedoToken', labelKey: 'settings.signflow.token.taygedo', platform: 'taygedo', smsPlatform: 'taygedo' },
       ]
-      // 云原神等米哈游云游戏复用米游社凭据。
+
       const SIGNFLOW_PROVIDER_CREDENTIAL = { cloud_genshin: 'miyoushe', cloud_starrail: 'miyoushe' }
       const SIGNFLOW_QR_PLATFORMS = { miyoushe: 'settings.signflow.token.miyoushe', skland: 'settings.signflow.token.skland' }
       const SIGNFLOW_SMS_PLATFORMS = {
@@ -508,7 +499,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         kuro: 'settings.signflow.token.kuro',
         taygedo: 'settings.signflow.token.taygedo',
       }
-      // 短信验证码 OTP 方格数量（单格 maxlength=1，填满自动提交）。
+
       const SIGNFLOW_SMS_CODE_LENGTH = 6
       const SIGNFLOW_SMS_CODE_EMPTY_CELLS = ['', '', '', '', '', '']
       const SIGNFLOW_STATE_KEYS = ['pending', 'running', 'waiting', 'done', 'failed', 'blocked']
@@ -589,7 +580,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       })
       const catalog = reactive({ presets: [], scripts: [], running: [] })
       const noteDismissed = ref(false)
-      // 当前展开的帮助气泡（按帮助项的标题 i18n key 唯一标识）；滚动时收起，避免气泡脱离问号漂移。
+
       const helpOpenKey = ref('')
       const verify = reactive({
         loading: false,
@@ -602,11 +593,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let verifyToastTimer = null
       let ruleKeySeed = 0
       const nextRuleKey = () => ++ruleKeySeed
-      // 校验通过 / 未通过统一短时停留。
+
       const VERIFY_TOAST_MS = 2600
 
-      // ── 撤销提示条（Snackbar with Undo）状态 ─────────────────────────────
-      // 删除类操作先在前端隐藏并打标记，倒计时结束（或用户真正离页）后才提交真实删除。
       const UNDO_SNACKBAR_MS = 6000
       const undoSnackbar = reactive({
         visible: false,
@@ -619,7 +608,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         remainingMs: UNDO_SNACKBAR_MS,
         seq: 0,
       })
-      // 正在等待撤销 / 真实删除请求中的签到账号 uid；poll 刷新数据时也继续隐藏，避免闪回。
+
       const hiddenSignflowAccountUids = reactive({})
       let undoSnackbarTimer = null
       let undoSnackbarDeadline = 0
@@ -646,16 +635,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         password: '',
         enabled: true,
       })
-      // 上次加载 / 保存后的基线，用于判断是否有未保存的修改。
+
       const baseline = reactive({
         userName: '',
         domain: '',
         enabled: true,
       })
 
-      // ── 内联校验状态（Inline Validation）──────────────────────────────────
-      // 约定：失焦时才首次校验（touched）；一旦报错，后续输入实时校验。
-      // 规则返回 '' 表示合法，返回 null 表示「中性」（可选且为空，不展示状态），其余字符串为具体错误文案。
       const inlineValidation = reactive({
         userName: { touched: false, edited: false, typing: false, serverMessage: '' },
         domain: { touched: false, edited: false, typing: false },
@@ -675,7 +661,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (message === null) return { state: 'default', message: '' }
         if (!touched) return { state: 'default', message: '' }
         if (!message) return { state: 'valid', message: '' }
-        // 用户正在输入时先不打断：错误文案等失焦或点击保存时再展示。
+
         if (fieldState && fieldState.typing) return { state: 'default', message: '' }
         return { state: 'invalid', message }
       }
@@ -691,7 +677,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 与后端 apply_helper._normalize_account 保持一致：拆分 DOMAIN\user；域为空时后端回退本机计算机名。
       function normalizeLoginAccount(userName, domain) {
         let user = String(userName || '').trim()
         let dom = String(domain || '').trim()
@@ -717,7 +702,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const raw = String(value ?? '')
         const user = raw.trim()
         if (!user) return t('settings.inline.userRequired')
-        // 与后端 _normalize_account 对齐：允许用户名内部含空格，仅拦截首尾多余空白。
+
         if (raw !== user) return t('settings.inline.userSpace')
         if (user.includes('/')) return t('settings.inline.userSlash')
         const slash = user.indexOf('\\')
@@ -876,7 +861,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             return
           }
         } catch (error) {
-          // 继续尝试 DOM 回退
+
         }
         try {
           const node = target.$el || target
@@ -888,11 +873,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 : null
           if (input && typeof input.focus === 'function') input.focus()
         } catch (error) {
-          // 聚焦失败不影响校验提示
+
         }
       }
 
-      // 设置页标题区：隐藏宿主默认的「bettermas · 版本」副标题，把版本号做成标题右下角角标。
       let headerHeading = null
       let headerSubtitle = null
       let headerObserver = null
@@ -921,8 +905,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 测量标题文字字形墨迹的视觉底边（基线下方的实际落点），让版本角标底边与文字底线齐平，
-      // 而不是与标题盒底边齐平（盒底边还包含字体行高的下沉留白，会让角标看起来偏低几个像素）。
       function measureTitleInkBottom(title, titleRect) {
         try {
           const range = document.createRange()
@@ -960,7 +942,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!subtitle || !title) return
         const match = /^bettermas\s*[·•]\s*(.+)$/.exec((subtitle.textContent || '').trim())
         if (!match) return
-        // 版本号统一不带前导 v：角标 CSS 的 ::after 会自己补 "v"。
+
         const version = match[1].trim().replace(/^[vV]/, '')
         const headingRect = heading.getBoundingClientRect()
         const titleRect = title.getBoundingClientRect()
@@ -968,7 +950,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (headerSubtitle && headerSubtitle !== subtitle) cleanupHeaderBadge()
         headerHeading = heading
         headerSubtitle = subtitle
-        // 紧挨标题文字右侧；底边与标题文字的视觉底线（字形墨迹底部）对齐。
+
         const left = Math.max(0, titleRect.right - headingRect.left + 6)
         const inkBottom = measureTitleInkBottom(title, titleRect)
         const top = Math.max(0, inkBottom - headingRect.top - 20)
@@ -987,7 +969,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           headerObserver.observe(heading, { childList: true, characterData: true, subtree: true })
         }
         if (!headerResizeHandler) {
-          // 窗口宽度变化会改变标题落点，重新测量角标位置。
+
           headerResizeHandler = () => {
             if (headerHeading) decorateHeaderBadge()
           }
@@ -1007,11 +989,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         syncNoticeState(data?.version)
         const detectedUser = data?.currentUserName || ''
         const detectedDomain = data?.currentDomain || ''
-        // Winlogon 里没有配置过账户时，用当前 Windows 登录账户作为初始值。
+
         form.userName = data?.userName || detectedUser || ''
         form.domain = data?.domain || detectedDomain || ''
         form.enabled = Boolean(data?.enabled)
-        // 密码不回填；留空表示保持现有 LSA 密钥。
+
         form.password = ''
         baseline.userName = form.userName
         baseline.domain = form.domain
@@ -1163,8 +1145,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 活动日历总览需要覆盖当前所选的全部游戏：保存后/加载后发现上次同步未覆盖新选中的游戏时，
-      // 自动补同步一次，避免选择完游戏后总览只显示上一次同步过的游戏。
       let activityCoverageTimer = null
       let activityCoverageSyncKey = ''
       let disposed = false
@@ -1191,7 +1171,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
       function scheduleActivityCoverageSync() {
         cancelActivityCoverageSync()
-        // 卸载后仍可能有在途的保存 / 加载回调，禁止再次安排补同步。
+
         if (disposed || !activityNeedsCoverageSync()) return
         const key = activitySelectedGamesKey()
         if (!key || activityCoverageSyncKey === key) return
@@ -1261,7 +1241,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             activity.error = String(exception?.message || exception || t('settings.activity.loadFailed'))
           }
           if (!activity.loaded) {
-            // 首次读取失败时不让空快照把卡片标成「未保存」，否则离页确认会被卡住。
+
             behaviorBaseline.activity = activitySnapshot()
           }
         } finally {
@@ -1284,7 +1264,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         activity.syncing = true
         try {
-          // 先把 600ms 防抖中的游戏选择落库，确保后端按最新选择同步，避免同步中途旧配置覆盖视图。
+
           const saved = await flushActivityAutoSave()
           if (!saved) return
           const result = await panel.request('POST', '/activity_calendar/sync', {
@@ -1322,7 +1302,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (activity.notifying) return
         activity.notifying = true
         try {
-          // 发送通知前先落库待保存的游戏选择 / 开关，避免按旧配置生成图片通知。
+
           const saved = await flushActivityAutoSave()
           if (!saved) return
           const result = await panel.request('POST', '/activity_calendar/notify', {})
@@ -1379,8 +1359,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           behaviorSaving.activity = false
         }
       }
-
-      // ── 游戏社区签到（signflow）──────────────────────────────────────────
 
       function signflowInt(value, min, max, fallback) {
         const number = Number(value)
@@ -1456,7 +1434,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             signflow.error = String(exception?.message || exception || t('settings.signflow.loadFailed'))
           }
           if (!signflow.loaded) {
-            // 首次读取失败时不把空配置当成未保存修改，避免离页确认被卡住。
+
             behaviorBaseline.signflow = signflowSnapshot()
           }
         } finally {
@@ -1471,7 +1449,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             applySignflowView(result.data.data)
           }
         } catch (exception) {
-          // 唤醒失败不影响已保存的配置，后续轮询会补齐最新快照。
+
         }
       }
 
@@ -1597,7 +1575,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             await panel.request('POST', '/signflow/login/qr/cancel', { loginId })
           } catch (exception) {
-            // 取消失败不影响弹窗关闭
+
           }
         }
       }
@@ -1665,7 +1643,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.qr.qrUrl = ''
         signflow.qr.status = 'Loading'
         signflow.qr.message = ''
-        // 点击“重新生成二维码”后原按钮会被加载态移除，焦点落到 body 时 Esc 无法触发弹窗键盘关闭；把焦点收回弹窗容器。
+
         nextTick(() => {
           if (!signflow.qr.open || signflow.qr.platform !== target) return
           const wrap = document.querySelector('.bettermas-sf-qr-modal')
@@ -1675,7 +1653,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             wrap.focus({ preventScroll: true })
           } catch (error) {
-            // 忽略无法聚焦的情况
+
           }
         })
         try {
@@ -1700,7 +1678,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       let smsCaptchaFrame = null
       const smsCodeInputs = []
-      // 模态框关闭后的焦点归还：记录打开弹窗前的触发元素，关闭动画结束后再聚焦。
+
       let signflowEditorTrigger = null
       let signflowQrTrigger = null
       let signflowSmsTrigger = null
@@ -1715,7 +1693,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             target.focus({ preventScroll: true })
           } catch (error) {
-            // 忽略无法聚焦的触发元素
+
           }
         }
         if (typeof requestAnimationFrame === 'function') {
@@ -1805,7 +1783,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             await panel.request('POST', '/signflow/login/sms/cancel', { loginId })
           } catch (exception) {
-            // 取消失败不影响弹窗关闭
+
           }
         }
       }
@@ -1820,7 +1798,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.sms.label = t(SIGNFLOW_SMS_PLATFORMS[target])
       }
 
-      // 登录弹窗内直接切换「扫码登录 ↔ 验证码登录」，无需退出弹窗再点另一入口。
       function switchSignflowQrToSms() {
         const platform = signflow.qr.platform
         const item = SIGNFLOW_TOKEN_FIELDS.find(
@@ -2087,7 +2064,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             input.select()
           } catch (error) {
-            // 选中失败不影响输入
+
           }
         })
       }
@@ -2217,7 +2194,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const existingTokens = {}
         const pendingTokens = {}
         SIGNFLOW_TOKEN_FIELDS.forEach(item => {
-          // 已保存凭据不回显到前端；输入框始终留空，仅在用户输入新值时提交。
+
           tokens[item.field] = ''
           existingTokens[item.field] = Boolean(account?.tokens?.[item.field])
         })
@@ -2233,7 +2210,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             const detailTokens =
               detail.tokens && typeof detail.tokens === 'object' ? detail.tokens : {}
             SIGNFLOW_TOKEN_FIELDS.forEach(item => {
-              // 详情接口只返回布尔值（是否已配置），不返回 Token 明文。
+
               existingTokens[item.field] =
                 Boolean(detailTokens[item.field]) || Boolean(account?.tokens?.[item.field])
             })
@@ -2296,8 +2273,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.editorSaving = true
         signflow.editorError = ''
         try {
-          // 待撤销的账号删除在 6 秒后才真正落库；保存前先结算，避免同名校验通过后
-          // 被后端以「已存在同名账号」打回。只有账号删除的撤销条目才需要在这里提前提交。
+
           if (pendingUndoEntry?.kind === 'account') {
             const undone = await flushPendingUndoDelete('save')
             if (!undone) return
@@ -2309,7 +2285,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (inlineSignflowName.value.state === 'invalid') {
             if (Number(editor.step) !== 0) {
               editor.step = 0
-              // 切回名称步骤后等输入框重新挂载、editorSaving 复位再聚焦，避免静默失败
+
               void nextTick(() => focusInlineField('signflowName'))
             } else {
               focusInlineField('signflowName')
@@ -2406,7 +2382,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const previous = account.enabled !== false
         const next = Boolean(enabled)
         if (previous === next) return
-        // 可逆的纯函数式更新：先切到 next，失败时用 previous 还原同一个字段。
+
         const applyEnabled = value => {
           const current =
             (Array.isArray(signflow.accounts) ? signflow.accounts : []).find(
@@ -2554,7 +2530,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         try {
           entry.undo?.()
         } catch {
-          // 撤销只恢复前端标记，不触发任何后端请求。
+
         }
       }
 
@@ -2679,8 +2655,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behavior.resolution.enabled = Boolean(resolution.FixedLaunch)
         behavior.resolution.restore = resolution.RestoreAfterTask !== false
         behavior.resolution.rules = parseRuleLines(resolution.GameResolutions || '')
-        // 总开关 Enabled 与「任务期间固定英文输入法」LockEnglish 各自独立；
-        // 旧配置没有 Enabled 时按 LockEnglish 兜底（后端也会做同样的迁移）。
+
         behavior.ime.enabled = Boolean(
           inputMethod.Enabled !== undefined ? inputMethod.Enabled : inputMethod.LockEnglish
         )
@@ -2734,8 +2709,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         qqBot.taskControl = qqbotValues.TaskControl === true
         qqBot.pluginManage = qqbotValues.PluginManage === true
         qqBot.highRisk = qqbotValues.HighRisk === true
-        // 保留正在编辑的账号弹窗：步骤条最后一步的社区币开关会直接落库，
-        // 配置回写触发 applyBehavior 时不能因此把弹窗关掉、丢失正在编辑的内容。
+
         signflow.editorError = ''
         behaviorBaseline.resolution = resolutionSnapshot()
         behaviorBaseline.ime = imeSnapshot()
@@ -2835,7 +2809,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             : await panel.request('GET', '/qqbot')
           if (result?.ok && result.data?.data) applyQQBotStatus(result.data.data)
         } catch {
-          // 状态读取失败不影响设置页其它卡片；展开卡片或点刷新时会再次读取。
+
         } finally {
           qqBot.loading = false
           qqBot.loaded = true
@@ -2955,7 +2929,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             applyRecorderStatus(result.data.data)
           }
         } catch {
-          // 状态读取失败不影响设置页其它卡片；展开录屏卡片或手动操作时会再次刷新。
+
         } finally {
           if (!silent) recorderRuntime.loading = false
         }
@@ -3013,7 +2987,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             window.focus()
           } catch {
-            // 某些内嵌/浏览器环境不允许脚本主动聚焦窗口，忽略即可。
+
           }
           const current = String(behavior.recorder.saveDir || '').trim()
           const result = await panel.pickPath({
@@ -3047,7 +3021,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 活动日历的时间都是后端按北京时间（+08:00）输出的 ISO 串，直接截取月日时分，避免受本机时区影响。
       function formatActivityShort(isoText) {
         const text = String(isoText || '')
         const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(text)
@@ -3063,7 +3036,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             logSummary.loaded = true
           }
         } catch {
-          // 日志汇总读取失败不影响设置页其他功能，下次进入或点「读取日志」时重试。
+
         }
       }
 
@@ -3201,7 +3174,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             runtime.value = result.data.data?.runtime || null
           }
         } catch {
-          // 刷新失败不影响已保存结果，下次进入设置页会重新拉取。
+
         }
       }
 
@@ -3294,13 +3267,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 宿主 panel.saveConfig(..., 'commit') 成功后会自动弹一条 antd message（「配置已保存」）；
-      // 插件自己已经有统一的气泡弹窗，这里清掉宿主的重复提示。
       function dismissHostMessage() {
         try {
           antd.message?.destroy?.()
         } catch {
-          // 宿主未暴露 message 时忽略。
+
         }
       }
 
@@ -3416,7 +3387,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         const dismissedLine = versionLine(dismissed)
         const currentLine = versionLine(pluginVersion)
-        // 关闭过告示：仅当版本号主/次版本发生变化（非热修更新）时重新显示。
+
         noteDismissed.value = !(
           dismissedLine && currentLine && dismissedLine !== currentLine
         )
@@ -3427,7 +3398,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         try {
           window.localStorage.setItem(NOTICE_STORAGE_KEY, pluginVersion || '*')
         } catch {
-          // 存储不可用时仅在本次页面会话内隐藏。
+
         }
         noteDismissed.value = true
       }
@@ -3441,7 +3412,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           catalog.scripts = Array.isArray(data.scripts) ? data.scripts : []
           catalog.running = Array.isArray(data.running) ? data.running : []
         } catch {
-          // 目录接口不可用时保留手动输入，不影响分辨率设置本身。
+
         }
       }
 
@@ -3486,7 +3457,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       async function save() {
         if (saving.value) return
         const enabled = form.enabled
-        // 统一走内联校验：点击保存时才整体校验，并聚焦第一个不合法的字段，不再弹全局错误。
+
         ;['userName', 'domain', 'password'].forEach(key => {
           inlineValidation[key].touched = true
           inlineValidation[key].typing = false
@@ -3525,7 +3496,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         } catch (exception) {
           error.value = String(exception?.message || exception || t('settings.saveFailed'))
           if (exception?.reason === 'passwordRequired') {
-            // 后端判定换号需重输密码时，同步落到密码字段的内联错误上。
+
             inlineValidation.password.touched = true
             inlineValidation.password.typing = false
             inlineValidation.password.serverMessage = t('settings.passwordRequired')
@@ -3671,7 +3642,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (behaviorWatchSuppressed[key] || behaviorToggleUi[key]?.pending) return
         clearBehaviorAutoSaveTimer(key)
         behaviorAutoError[key] = ''
-        // 用户编辑期间不自动落库：等卡片收起、点出卡片或离开页面时再统一保存，避免连续操作时反复写入。
+
       }
 
       function commitBehaviorAutoSave(key) {
@@ -3697,7 +3668,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             await behaviorSavePromises[key]
           } catch {
-            // 上一次保存失败时下面会按最新状态重新尝试。
+
           }
           if (!behaviorDirty[key].value) return true
         }
@@ -3714,7 +3685,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   : key === 'recorder'
                     ? saveRecorder
                     : saveLogSummary
-        // 串行写入配置，避免分辨率 / 输入法 / 日志汇总几乎同时保存时互相覆盖宿主配置。
+
         const promise = behaviorSaveChain.then(runner, runner)
         behaviorSaveChain = promise.catch(() => false)
         behaviorSavePromises[key] = promise
@@ -3732,8 +3703,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             behaviorAutoSaveTimers[key] = null
           }
         })
-        // 同步把所有待保存项排入 behaviorSaveChain（宿主写入仍保持串行），
-        // 避免卸载 / 关闭页面时只来得及发起第一张卡片的保存。
+
         const keys = ['resolution', 'ime', 'log', 'activity', 'signflow', 'recorder'].filter(
           key => behaviorDirty[key].value || behaviorSavePromises[key]
         )
@@ -3742,7 +3712,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return results.every(Boolean)
       }
 
-      // 开关乐观更新：纯函数式翻转 + 可逆快照；请求结束前同一卡片开关禁用，避免连点竞态。
       function clearBehaviorAutoSaveTimer(key) {
         if (behaviorAutoSaveTimers[key]) {
           clearTimeout(behaviorAutoSaveTimers[key])
@@ -3863,7 +3832,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         ui.errorField = ''
         ui.field = field
         ui.pending = true
-        // 先把界面切到新状态（AntD Switch 自带 0.2s 滑动），同时立刻提交配置。
+
         applyChange()
         void (async () => {
           const ok = await autoSaveBehavior(key)
@@ -3873,7 +3842,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             if (ui.field === field) ui.field = ''
             return
           }
-          // 失败：关掉本卡片后续重试，回滚到点击前状态，让开关平滑滑回原位。
+
           clearBehaviorAutoSaveTimer(key)
           behaviorWatchSuppressed[key] = true
           restoreBehaviorSwitches(key, previous)
@@ -3891,8 +3860,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         runOptimisticBehaviorToggle(key, field, () => apply(Boolean(value)))
       }
 
-      // 展开 / 收起时的平滑高度动画：时长直接读取 CSS Motion Tokens，
-      // 用 transitionend + 兜底计时器收尾，避免固定超时提前清空 height 造成跳变。
       const collapseMotionState = new WeakMap()
       function readMotionMs(token, fallback) {
         try {
@@ -3921,7 +3888,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             if (Number.isFinite(num) && num >= 0) return /ms$/i.test(raw) ? num : num * 1000
           }
         } catch (err) {
-          // 读取失败时使用 Motion Token 默认时长
+
         }
         return readMotionMs('--bm-dur-component', 280)
       }
@@ -3956,7 +3923,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         el.style.height = `${Math.max(0, Math.round(fromHeight))}px`
         el.style.opacity = String(fromOpacity)
         if (fromTransform !== undefined) el.style.transform = fromTransform
-        // 先让起始帧落稳，再在下一帧切到目标值，浏览器才会把它作为一次连续过渡播放。
+
         void el.offsetHeight
         const durationMs = readHeightTransitionMs(el)
         let finished = false
@@ -3971,12 +3938,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           el.style.willChange = ''
           if (kind === 'enter') {
-            // 展开结束：清掉内联高度，回到 auto 布局；当前高度与 auto 一致，不会跳变。
+
             clearCollapseMotionStyles(el)
             done()
             return
           }
-          // 收起结束：保留 0 高度 / 透明状态直到 Vue 真正移除节点，避免清样式时闪一下内容。
+
           delete el.dataset.motion
           done()
         }
@@ -4028,7 +3995,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         clearCollapseMotionStyles(el)
       }
 
-      // 规则行新增 / 删除时平滑展开收起，避免新规则生硬地突然出现。
       function onRuleEnter(el, done) {
         const targetHeight = el.scrollHeight
         runCollapseMotion(el, {
@@ -4063,7 +4029,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function showUnsavedWarning(autoOnly = false) {
-        // 只有自动登录卡片是手动保存；下面几张卡片尽量先自动保存，仅在规则不完整 / 保存失败时弹窗。
+
         const dirtyBehaviorKeys = ['resolution', 'ime', 'log', 'activity', 'signflow', 'recorder'].filter(
           key => behaviorDirty[key].value
         )
@@ -4129,8 +4095,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
       }
 
-      // 兜底拦截非点击触发的离页（快捷键、程序化路由跳转等）：
-      // 能自动保存的先保存成功再放行，失败或自动登录卡片有手动草稿时留在本页。
       async function handleBeforeLeave() {
         const hasPendingUndo = Boolean(pendingUndoEntry)
         if (!anyDirty.value && !behaviorNeedsFlush() && !hasPendingUndo) return true
@@ -4153,7 +4117,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return false
       }
 
-      // 关闭 / 刷新页面时：先发起未完成保存，并让浏览器弹出离开确认，避免防抖窗口内的修改丢失。
       function onWindowBeforeUnload(event) {
         if (!anyDirty.value && !behaviorNeedsFlush()) return
         if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
@@ -4161,13 +4124,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         event.returnValue = ''
       }
 
-      // 文档真正卸载时，把撤销提示条里尚未到期的删除立即提交（请求在页面销毁前发出）。
       function onWindowPageHide() {
         if (pendingUndoEntry) void flushPendingUndoDelete('pagehide')
       }
 
-      // 未保存修改 / 待撤销删除存在时拦截侧边栏菜单、返回按钮、路由链接等页面跳转。
-      // 下面三张卡片会先立即自动保存，保存成功后自动继续跳转；规则不完整或失败才提示。
       function onDocumentClick(event) {
         if (autoNavBypass) return
         if (!anyDirty.value && !pendingUndoEntry) return
@@ -4218,7 +4178,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         panel.notify('success', t('settings.currentFilled'))
       }
 
-      // 点击卡片头部任意空白区域（整个卡片气泡）即可展开 / 收起；开关、问号气泡、按钮等交互元素不触发。
       function setBehaviorExpanded(key, next) {
         if (!Object.prototype.hasOwnProperty.call(behaviorExpanded, key)) return
         const previous = behaviorExpanded[key]
@@ -4253,7 +4212,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         expanded.value = !expanded.value
       }
 
-      // 点出正在编辑的卡片（且不是点下拉菜单 / 气泡 / 弹窗）时，把草稿统一保存一次。
       function onDocumentPointerDown(event) {
         const target = event.target
         if (!(target instanceof Element)) return
@@ -4276,7 +4234,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       watch(
         () => panel.configRevision?.value,
         () => {
-          // 自动保存进行中或用户还有草稿时，避免宿主配置回写覆盖正在编辑的内容。
+
           if (
             behaviorSaving.resolution ||
             behaviorSaving.ime ||
@@ -4303,7 +4261,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       watch(activitySnapshot, () => handleBehaviorSnapshotChange('activity'))
       watch(signflowSnapshot, () => handleBehaviorSnapshotChange('signflow'))
       watch(recorderSnapshot, () => handleBehaviorSnapshotChange('recorder'))
-      // 活动日历的游戏选择器收起时视为选完，统一保存一次（选择过程中不写入）。
+
       watch(
         () => activityView.gamesExpanded,
         (expanded, previous) => {
@@ -4311,7 +4269,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       )
 
-      // 签到卡片展开时每 8 秒静默刷新一次账本快照，便于观察后台执行进度。
       let signflowPollTimer = null
       function startSignflowPolling() {
         if (signflowPollTimer) return
@@ -4334,7 +4291,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       )
 
-      // 录屏卡片展开时每 4 秒刷新一次后台录制进程状态。
       let recorderPollTimer = null
       function startRecorderPolling() {
         if (recorderPollTimer) return
@@ -4356,15 +4312,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       )
 
-      // 帮助气泡挂载在 body 下，页面滚动（含插件设置页内部滚动容器）时不会跟着问号移动；
-      // 滚动时直接收起当前打开的气泡，避免错位漂移。
       function onDocumentScroll() {
         if (helpOpenKey.value) helpOpenKey.value = ''
       }
 
-      // BetterMas 平滑滚动：只接管设置页与插件弹层内的滚轮事件，用 rAF + 指数缓出把
-      // 各滚动容器（页面、弹窗、内部列表）平滑滚到目标位置，不拦截宿主其它区域的滚动。
-      // 只接管滚轮；触控板事件会自然累加，滚动条拖动、点击、触摸和键盘保持原生行为。
       let disposeSmoothWheelScroll = null
       function installSmoothWheelScroll() {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
@@ -4400,10 +4351,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           try {
             const raw = getComputedStyle(document.documentElement).getPropertyValue('--bm-dur-large')
             const ms = parseFloat(raw)
-            // --bm-dur-large（480ms）对应指数缓出的时间常数约 90ms：100px 滚动约 420ms 停稳。
+
             if (Number.isFinite(ms) && ms > 0) return Math.max(55, Math.min(140, ms / 5.2))
           } catch (err) {
-            // ignore
+
           }
           return 90
         }
@@ -4454,7 +4405,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return null
         }
 
-        // 下拉菜单（含 rc-virtual-list 的 overflow:hidden 虚拟列表）优先于页面滚动。
         const findMenuScrollContext = (start, delta) => {
           const node = start && start.nodeType === 1 ? start : start && start.parentElement
           if (!node || typeof node.closest !== 'function') return null
@@ -4507,7 +4457,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               stopState(state)
               continue
             }
-            // 滚动条拖动或外部程序化滚动修改了位置：立即让出控制权，避免和原生滚动打架。
+
             if (Math.abs(el.scrollTop - state.lastWritten) > 1.5) {
               syncStateToActual(state)
               stopState(state)
@@ -4545,7 +4495,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const scroller = menuContext ? menuContext.scroller : findScroller(event.target, rawDeltaY)
           if (!scroller) {
             if (menuContext) {
-              // 指针在展开的菜单里：滚到边界或菜单本身无需滚动时，也不把滚动传给页面。
+
               event.preventDefault()
               event.stopPropagation()
             }
@@ -4598,13 +4548,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      // 滚动显现：所有功能卡片首次进入视口时淡入并轻微上移，全局卡片统一使用设计令牌缓动。
       let disposeScrollReveal = null
       function installScrollReveal() {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
         if (typeof IntersectionObserver !== 'function') return () => {}
         if (typeof Element === 'undefined' || typeof Element.prototype.animate !== 'function') return () => {}
-        // onMounted 时插件根节点可能还没挂进 document，改为监听 document 上的卡片插入。
+
         const revealRoot = document.documentElement || document.body
         if (!revealRoot) return () => {}
 
@@ -4620,7 +4569,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const tokenDur = parseFloat(rootStyle.getPropertyValue('--bm-dur-large'))
           if (Number.isFinite(tokenDur) && tokenDur > 0) durLarge = tokenDur
         } catch (err) {
-          // 令牌不可用时退回内置默认值
+
         }
 
         const revealCard = (el, delay = 0) => {
@@ -4644,7 +4593,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               try {
                 animation.cancel()
               } catch (err) {
-                // ignore
+
               }
               clearInline()
             }
@@ -4671,7 +4620,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           document.querySelectorAll(CARD_SELECTOR).forEach(card => {
             if (animated.has(card) || observed.has(card)) return
             observed.add(card)
-            // 提前隐藏卡片，等进入视口再揭示；不依赖 Vue 管理的 class，避免重渲染时被覆盖。
+
             card.style.opacity = '0'
             card.style.transform = 'translateY(18px)'
             card.style.willChange = 'opacity, transform'
@@ -4725,7 +4674,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function onSettingsBackCapture(event) {
         if (disposed || !focusCardKey || typeof document === 'undefined') return
-        // 有未保存修改时交给宿主自己的离开确认流程处理。
+
         if (document.querySelector('.settings-dirty-bar')) return
         const target = event.target
         const button =
@@ -4757,8 +4706,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         } catch {
           card.scrollIntoView()
         }
-        // 先跳转并让收起的目标卡片稳定出现在视野中，再留出一段清晰的停顿后展开，
-        // 确保用户能先看到目标卡片，再看到展开动画。此处不受“减弱动态效果”压缩，保证一次可见的展开。
+
         await new Promise(resolve => {
           focusExpandResolve = resolve
           focusExpandTimer = window.setTimeout(() => {
@@ -4790,7 +4738,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }, 1800)
       }
 
-      // 从工具页看板跳转而来时，等状态加载完成、卡片渲染后再展开并定位到对应设置项。
       watch(
         () => loading.value && !status.value,
         pending => {
@@ -4817,7 +4764,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         decorateHeaderBadge()
         window.setTimeout(decorateHeaderBadge, 60)
         if (document.fonts?.ready?.then) {
-          // 字体加载完成后标题宽度可能变化，重新测量一次角标位置。
+
           document.fonts.ready.then(() => decorateHeaderBadge()).catch(() => {})
         }
         applyBehavior()
@@ -4866,13 +4813,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (shakeTimer) clearTimeout(shakeTimer)
         if (leaveAlertTimer) clearTimeout(leaveAlertTimer)
         if (verifyToastTimer) clearTimeout(verifyToastTimer)
-        // 组件卸载（含路由跳转 / 程序化离开）前，把撤销提示条里尚未到期的删除立即提交。
+
         if (pendingUndoEntry) void flushPendingUndoDelete('unmount')
         if (undoSnackbarTimer) {
           clearTimeout(undoSnackbarTimer)
           undoSnackbarTimer = null
         }
-        // 组件卸载（含程序化跳转）前，把仍处于 600ms 防抖中的修改立即排队保存。
+
         if (behaviorNeedsFlush()) void flushBehaviorAutoSave()
         Object.keys(behaviorAutoSaveTimers).forEach(key => {
           if (behaviorAutoSaveTimers[key]) {
@@ -4882,7 +4829,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
       })
 
-      // 下拉菜单挂到插件专用弹层宿主：菜单跟随设置页一起滚动，不会在页面上“钉”住。
       const resolvePopupContainer = triggerNode => {
         const root =
           triggerNode && typeof triggerNode.closest === 'function'
@@ -4928,8 +4874,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
         )
 
-      // 统一 Tooltip 规范：桌面悬停 350ms 后淡入，触屏首次点击 / 聚焦显示；深色底 #17171B，
-      // 深色主题下自动切换为白底 + 描边 + 投影的浅色变体；超过两行的长说明改用 Popover。
       const prefersCoarsePointer = () => {
         try {
           return typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
@@ -4970,7 +4914,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           },
           { default: () => node }
         )
-      // 超过两行的长说明改用 Popover（保留换行）；桌面悬停/聚焦，触屏点击。
+
       const detailPopover = (content, node, options = {}) =>
         h(
           antd.Popover,
@@ -5000,7 +4944,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const adaptiveTip = (content, node, options = {}) =>
         isLongTipText(content) ? detailPopover(content, node, options) : tooltipNode(content, node, options)
 
-      // 展开内容里的小问号：短说明用 Tooltip（悬停 / 聚焦）；超过两行改用 Popover（点击）。
       const inlineHelp = (titleKey, contentKey) => {
         const raw = t(contentKey)
         const trigger = h(
@@ -5036,13 +4979,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return tooltipNode(raw, trigger, { className: 'bettermas-tooltip--help' })
       }
 
-      // 浮动标签输入：label 紧跟输入控件（input 或 affix wrapper），配合 CSS :placeholder-shown 上浮。
       const floatLabel = (textKey, helpTitleKey, helpContentKey, fieldId) =>
         h('label', { class: 'bettermas-float-label', for: fieldId }, [
           h('span', { class: 'bettermas-float-label-text' }, t(textKey)),
           helpTitleKey && helpContentKey ? inlineHelp(helpTitleKey, helpContentKey) : null,
         ])
-
 
       const headerActions = () =>
         h('div', { class: 'bettermas-header-actions' }, [
@@ -5507,7 +5448,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         })
       }
 
-      // ── 空状态组件：68px 品牌浅渐几何插画 + 标题 + 说明 + 明确下一步 ──
       const emptyIllustrationShapes = kind => {
         const line = {
           stroke: '#52648a',
@@ -5595,7 +5535,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             }),
           ]
         }
-        // calendar / 默认：活动日历网格 + 待办圆点
+
         return [
           h('rect', { x: 10, y: 14, width: 36, height: 30, rx: 6, ...fill, ...line }),
           h('path', { d: 'M10 23h36M20 10v8M36 10v8', ...line }),
@@ -6026,7 +5966,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       ]
 
       const renderLogSummaryBody = () => {
-        // 软删除（待撤销）或真实清空请求进行中：先隐藏材料汇总，撤销后原位恢复。
+
         const hideLogData = logSummary.softDeleted || logSummary.clearing
         const data = hideLogData ? {} : logSummary.data || {}
         const materials = Array.isArray(data.materials) ? data.materials : []
@@ -6052,7 +5992,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               })
               .filter(group => group.materials.length)
           : (() => {
-              // 兼容旧版后端返回的扁平 materials：按 software 拆分展示，避免不同游戏混在一起。
+
               const grouped = new Map()
               for (const material of materials) {
                 const software = (Array.isArray(material.software) && material.software[0]) || 'other'
@@ -6399,8 +6339,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       const renderQQBotBody = () => {
-        // 宿主尚未启用 QQ 官方机器人通知或未绑定管理员时，用引导式空状态替代状态条与权限开关，
-        // 用户可直接跳到 AUTO-MAS「设置 → 通知」完成配置，返回后再刷新状态。
+
         if (qqBot.loaded && qqBot.supported && (!qqBot.hostEnabled || !qqBot.hostBound)) {
           const errorNode = qqBot.lastError
             ? h(antd.Alert, {
@@ -7099,7 +7038,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]
         }
 
-        // ---- 活动日历基础常量：游戏图标与资源地址（游戏选择器 / 日历共用） ----
         const CAL_DAY_MS = 24 * 60 * 60 * 1000
         const CAL_GAME_KEYS = ['ys', 'sr', 'zzz', 'ww', 'ak', 'end', 'nte', 'xtlr', 'ba', 'nikki', 'r1999', 'azurlane']
         const CAL_GAME_ICON_FILES = {
@@ -7131,7 +7069,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               const basePath = scriptUrl.pathname.slice(0, scriptUrl.pathname.lastIndexOf('/'))
               return `${scriptUrl.origin}${basePath}/assets/${file}`
             } catch {
-              // 回退到面板挂载信息。
+
             }
           }
           const mount = panel.mount || {}
@@ -7508,8 +7446,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               : status === 'upcoming'
                 ? t('settings.activity.statusUpcoming')
                 : t('settings.activity.statusEnded')
-        // 活动标签右侧提示：未开始显示距开始天数，已开始显示距结束天数；
-        // 剩余不足（后端 ending 状态）标红，开放时间已过一半标橙。
+
         const calNowMs = (() => {
           const parsed = Date.parse(String(activity.now || ''))
           return Number.isFinite(parsed) ? parsed : Date.now()
@@ -7558,7 +7495,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return { tone: 'default', text }
         }
 
-        // ---- 活动日历：把时效台账与未来 7 天时间线聚合到同一条日期轴上 ----
         const padCal = value => String(value).padStart(2, '0')
         const parseCalParts = text => {
           if (!text) return null
@@ -7583,7 +7519,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             weekday: isoWeekday,
           }
         }
-        const calDateKey = parts => `${parts.y}-${padCal(parts.m)}-${padCal(parts.d)}`
         const calMd = parts => `${padCal(parts.m)}/${padCal(parts.d)}`
         const calWeekdayText = weekday => t(`settings.activity.weekday${Number(weekday) || 1}`)
         const CAL_GAME_ACCENTS = {
@@ -7613,7 +7548,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 return `${scriptUrl.origin}${scriptUrl.pathname.slice(0, marker)}`
               }
             } catch {
-              // 回退到面板挂载信息。
+
             }
           }
           const mount = panel.mount || {}
@@ -7683,7 +7618,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })()
         const todaySerial = calSerial(todayParts)
 
-        // 未来 7 天节点：按日期归集，既画在日期标尺上，也在日历上方列出明细。
         const timeline = activity.timeline || {}
         const timelineDays = Array.isArray(timeline.days) ? timeline.days : []
         const allNextEvents = []
@@ -7704,7 +7638,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           })
         })
 
-        // 默认窗口只展示今天及以后仍有效的数据；展开全部时把今天之前已结束的活动一并还原。
         const allRows = ledgerRows
           .filter(row => row && row.endAt)
           .map(row => {
@@ -7727,7 +7660,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const expandedCalendar = Boolean(activityView.expanded)
         const baseRows = expandedCalendar ? allRows : futureRows
 
-        // 按游戏分组：默认列出有未来活动的游戏；展开后也包含只有历史活动的游戏。
         const gameBuckets = new Map()
         baseRows.forEach(item => {
           const key = calGameKey(item.row.game)
@@ -7763,7 +7695,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         nextEvents.forEach(event => {
           calendarEvents[event.serial] = (calendarEvents[event.serial] || []).concat(event)
         })
-        // 默认一周窗口（今天 ~ 今天 + 6）；展开后从最早活动开始日覆盖到最晚结束日。
+
         const weekEndSerial = todaySerial + 6
         let winStart = todaySerial
         let winEnd = weekEndSerial
@@ -7776,7 +7708,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const visibleRows = expandedCalendar
           ? filteredRows
           : filteredRows.filter(item => item.startSerial <= weekEndSerial && item.endSerial >= winStart)
-        // 折叠状态下只要还有被隐藏的活动（未来超出本周或今天之前的历史活动）就提供展开入口。
+
         const hasMoreBeyondWeek =
           !expandedCalendar && filteredAllRows.length > visibleRows.length
 
@@ -8007,7 +7939,7 @@ if (visibleRows.length) {
             const widthPct = Math.max(0.8, ((endClamped - startClamped + 1) / totalDays) * 100)
             const gameKey = calGameKey(row.game)
             const gameLabel = row.gameLabel || row.game || ''
-            // 今天之前已经开始的活动，范围从今天起算，不再显示过去的起止日期。
+
             const visibleStart = item.startSerial < winStart ? todayParts : item.start
             const rangeText = visibleStart
               ? `${calMd(visibleStart)}–${calMd(item.end)}`
@@ -8471,7 +8403,7 @@ if (visibleRows.length) {
               const basePath = scriptUrl.pathname.slice(0, scriptUrl.pathname.lastIndexOf('/'))
               return `${scriptUrl.origin}${basePath}/assets/${file}`
             } catch {
-              // 回退到面板挂载信息。
+
             }
           }
           const mount = panel.mount || {}
@@ -8528,19 +8460,7 @@ if (visibleRows.length) {
         SIGNFLOW_RESULT_KEYS.forEach(key => {
           resultLabels[key] = t(`settings.signflow.result.${key}`)
         })
-        const resultTones = {
-          success: 'success',
-          already: 'success',
-          skipped: 'neutral',
-          failed: 'error',
-          risk: 'warning',
-        }
-        const waitLabels = {
-          login: t('settings.signflow.waitLogin'),
-          captcha: t('settings.signflow.waitCaptcha'),
-        }
 
-        // ── 配置区：触发开关 / 米游币 / 随通知附送 ──────────────────────────────
         const settingsPanel = h('div', { class: 'bettermas-form-panel' }, [
           switchRow(
             'settings.signflow.autoOnStartup',
@@ -8585,16 +8505,6 @@ if (visibleRows.length) {
           ),
           ])
 
-        // ── 状态总览区 ─────────────────────────────────────────────────────
-        const summaryChips = SIGNFLOW_STATE_KEYS.map(key =>
-          h('span', { class: 'bettermas-sf-summary-item', key }, [
-            h(
-              ui.StatusChip,
-              { tone: stateTones[key] || 'neutral' },
-              { default: () => `${stateLabels[key]} ${Number(summary[key] || 0)}` }
-            ),
-          ])
-        )
         let nextDueText = t('settings.signflow.nextDueNone')
         if (!signflow.enabled) {
           nextDueText = t('settings.signflow.disabledHint')
@@ -8663,8 +8573,6 @@ if (visibleRows.length) {
           refreshSignflowButton,
         ])
 
-
-        // ── 账号库 ─────────────────────────────────────────────────────────
         const renderTokenTag = (account, item, switches) => {
           const tokens = account.tokens && typeof account.tokens === 'object' ? account.tokens : {}
           if (!tokens[item.field]) return null
@@ -8824,7 +8732,7 @@ if (visibleRows.length) {
                 const credentialPlatform = SIGNFLOW_PROVIDER_CREDENTIAL[provider] || provider
                 return credentialPlatforms.has(credentialPlatform)
               }
-              // ── 步骤条（Stepper）：名称 → 凭据 → 游戏 → 社区币 ─────────────
+
               const hasGameStep = gameOptions.length > 0
               const stepDefs = hasGameStep
                 ? [
@@ -8838,14 +8746,13 @@ if (visibleRows.length) {
                     { key: 'credentials', labelKey: 'settings.signflow.stepCredentials' },
                     { key: 'coins', labelKey: 'settings.signflow.stepCoins' },
                   ]
-              const gamesStepIndex = hasGameStep ? 2 : -1
               const coinsStepIndex = stepDefs.length - 1
               const lastStep = stepDefs.length - 1
               const currentStep = Math.min(Math.max(Number(editor.step) || 0, 0), lastStep)
               const isEditMode = editor.mode === 'edit'
               const stepState = index => {
                 if (index === currentStep) return 'current'
-                // 编辑模式下各步骤均已有内容，其余步骤视为已完成；新建模式只有走过的步骤算已完成
+
                 if (isEditMode || index < currentStep) return 'done'
                 return 'upcoming'
               }
@@ -9479,7 +9386,7 @@ if (visibleRows.length) {
                                 try {
                                   event.target.select()
                                 } catch (error) {
-                                  // 选中失败不影响输入
+
                                 }
                               },
                             })

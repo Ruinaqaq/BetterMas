@@ -1,9 +1,3 @@
-"""BetterMas 内置失败录屏控制器。
-
-复用随 BetterMas 分发的轻录屏无界面源码：后台维持最近一段时间的分段缓冲，
-任务失败时通过 ``obs.save_replay`` 服务合并并保存回放。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -42,31 +36,23 @@ from .recorder import (
 
 logger = get_logger("BetterMas")
 
-# 主进程里等待支持的游戏/模拟器或任务启动时，不启动后台录屏进程。
-# 进程扫描间隔用于降低空闲轮询开销；停止前保留很短宽限期，避免启动器/脚本切换时反复启停。
 TRIGGER_SCAN_INTERVAL = 1.5
 STANDBY_GRACE_SECONDS = 5.0
 
-# 日志报错自动快照：报错行到达后稍等片刻再保存，让报错后的画面也能进入缓冲；
-# 冷却至少覆盖一次完整缓冲（避免刚保存清空分段后又立刻存出很短的片段），每轮任务最多 N 次。
 AUTO_SNAPSHOT_DELAY_SECONDS = 3.0
 AUTO_SNAPSHOT_COOLDOWN_MIN_SECONDS = 60.0
 AUTO_SNAPSHOT_COOLDOWN_MARGIN_SECONDS = 30.0
 AUTO_SNAPSHOT_MAX_PER_TASK = 3
 AUTO_SNAPSHOT_REASON = "log-error"
 
-
 @dataclass(frozen=True)
 class RunningSupportedProcess:
-    """扫描到的受支持游戏/模拟器进程及其 Windows 会话。"""
 
     name: str
     pid: int
     session_id: int | None = None
 
-
 def supported_process_names() -> set[str]:
-    """脚本预设与当前已配置托管涉及的进程名（均为小写文件名）。"""
     names: set[str] = set()
     try:
         from .catalog import GAME_PRESETS, _configured_scripts
@@ -87,7 +73,6 @@ def supported_process_names() -> set[str]:
             names.add(os.path.basename(raw).lower())
     return names
 
-
 def _process_session_id(pid: int) -> int | None:
     if sys.platform != "win32":
         return None
@@ -103,15 +88,12 @@ def _process_session_id(pid: int) -> int | None:
         pass
     return None
 
-
 def current_process_session_id() -> int | None:
     return _process_session_id(os.getpid())
-
 
 def scan_running_supported_processes(
     names: set[str] | None = None,
 ) -> list[RunningSupportedProcess]:
-    """只返回受支持的游戏/模拟器进程，附带会话号以区分主桌面与桌面分身。"""
     known = supported_process_names() if names is None else names
     if not known:
         return []
@@ -144,12 +126,9 @@ def scan_running_supported_processes(
             continue
     return found
 
-
 EXPLORER_TOPMOST_SECONDS = 1.5
 
-
 def _set_explorer_window_topmost(hwnd: int, topmost: bool) -> bool:
-    """设置 / 恢复资源管理器窗口的置顶状态。"""
     if not hwnd or sys.platform != "win32":
         return False
     import ctypes
@@ -170,7 +149,6 @@ def _set_explorer_window_topmost(hwnd: int, topmost: bool) -> bool:
     SWP_NOMOVE = 0x0002
     SWP_SHOWWINDOW = 0x0040
     hwnd_value = wintypes.HWND(hwnd)
-    # HWND_TOPMOST = -1，HWND_NOTOPMOST = -2；必须按指针宽度传参。
     after = wintypes.HWND(ctypes.c_void_p(-1 if topmost else -2).value)
     return bool(
         user32.SetWindowPos(
@@ -184,16 +162,13 @@ def _set_explorer_window_topmost(hwnd: int, topmost: bool) -> bool:
         )
     )
 
-
 def _restore_explorer_window(hwnd: int) -> None:
     try:
         _set_explorer_window_topmost(int(hwnd), False)
     except Exception:
         logger.debug("bettermas: 恢复资源管理器窗口置顶状态失败", exc_info=True)
 
-
 def _topmost_explorer_window(hwnd: int) -> bool:
-    """把资源管理器窗口短暂提到最前并置顶，避免被 AUTO-MAS 主窗口挡住。"""
     if not hwnd:
         return False
     if sys.platform != "win32":
@@ -219,7 +194,6 @@ def _topmost_explorer_window(hwnd: int) -> bool:
         user32.ShowWindow(hwnd_value, SW_SHOW)
     placed = _set_explorer_window_topmost(hwnd, True)
     if placed:
-        # 只短暂置顶，随后恢复非置顶，避免资源管理器永久盖住其他窗口 / 游戏。
         try:
             timer = threading.Timer(
                 EXPLORER_TOPMOST_SECONDS,
@@ -235,9 +209,7 @@ def _topmost_explorer_window(hwnd: int) -> bool:
     user32.BringWindowToTop(hwnd_value)
     return placed
 
-
 def _explorer_window_for_folder(folder: Path) -> int | None:
-    """通过 Shell.Application 找到打开指定文件夹的资源管理器窗口句柄。"""
     import win32com.client  # type: ignore[import-not-found]
 
     target = os.path.normcase(os.path.abspath(str(folder)))
@@ -259,9 +231,7 @@ def _explorer_window_for_folder(folder: Path) -> int | None:
             continue
     return None
 
-
 def _find_explorer_by_title(folder: Path) -> int | None:
-    """兜底：按窗口标题查找刚打开的资源管理器窗口。"""
     import ctypes
     from ctypes import wintypes
 
@@ -290,7 +260,6 @@ def _find_explorer_by_title(folder: Path) -> int | None:
     user32.EnumWindows(_callback, 0)
     return found[0] if found else None
 
-
 def _select_in_explorer(path: Path) -> None:
     import pythoncom  # type: ignore[import-not-found]
     from win32com.shell import shell  # type: ignore[import-not-found]
@@ -313,7 +282,6 @@ def _select_in_explorer(path: Path) -> None:
     if hwnd:
         _topmost_explorer_window(hwnd)
 
-
 def _open_folder_in_explorer(folder: Path) -> None:
     import os
 
@@ -331,13 +299,11 @@ def _open_folder_in_explorer(folder: Path) -> None:
     if hwnd:
         _topmost_explorer_window(hwnd)
 
-
 async def _open_folder(folder: Path) -> None:
     if sys.platform == "win32":
         await asyncio.to_thread(_open_folder_in_explorer, folder)
         return
     await process_platform.platform_process.open_protocol(str(folder))
-
 
 async def _reveal(path: Path) -> None:
     if sys.platform == "win32":
@@ -367,9 +333,7 @@ async def _reveal(path: Path) -> None:
             return
     await process_platform.platform_process.open_protocol(str(path.parent))
 
-
 class RecorderController:
-    """管理内置录屏后台进程与回放保存生命周期。"""
 
     def __init__(
         self, plugin: Any, data_dir: Path, *, worker: bool | None = None
@@ -407,8 +371,6 @@ class RecorderController:
         self._auto_snapshot_scope: str | None = None
         self._pending_auto_snapshot_scope: str | None = None
 
-    # ── 配置映射 ────────────────────────────────────────────────────────────
-
     def _group(self) -> Any:
         cfg = getattr(self._plugin, "config", None)
         return getattr(cfg, "Recorder", None)
@@ -417,7 +379,6 @@ class RecorderController:
         return bool(getattr(self._group(), "Enabled", False))
 
     def auto_snapshot_enabled(self) -> bool:
-        """日志报错自动快照开关（默认开启，仅在内置录屏启用并持有回放服务时生效）。"""
         return bool(getattr(self._group(), "AutoSnapshotOnLogError", True))
 
     def options(self) -> RecorderOptions:
@@ -444,7 +405,6 @@ class RecorderController:
         )
 
     def _window_process_names(self) -> tuple[str, ...]:
-        """窗口模式下的目标进程名列表；定期刷新避免每个巡检周期重复扫描配置。"""
         now = time.monotonic()
         if now >= self._next_window_processes_scan:
             try:
@@ -474,20 +434,17 @@ class RecorderController:
         return bool(getattr(self._group(), "AttachToNotification", False))
 
     def _owns_replay_service(self) -> bool:
-        """官方 OBS 回放 / 旧版 light_recorder 或其他插件占用 obs.save_replay 时由对方接管。"""
         plugin = self._plugin
         if hasattr(plugin, "_owns_replay_service"):
             return bool(getattr(plugin, "_owns_replay_service"))
         return True
 
     def _standby_message_key(self) -> str:
-        """录制器让出回放服务时的待命提示：官方 OBS 插件与旧版插件区分显示。"""
         plugin = self._plugin
         key = str(getattr(plugin, "_replay_service_standby_key", "") or "")
         return key or "legacyRecorder"
 
     def configured_clean_days(self) -> int:
-        """自动清理单独设置的保留天数；0 表示跟随日志汇总天数。"""
         group = self._group()
         try:
             days = int(getattr(group, "AutoCleanDays", 0) or 0)
@@ -496,7 +453,6 @@ class RecorderController:
         return max(0, min(LOG_MAX_DAYS, days))
 
     def cleanup_settings(self) -> tuple[str, int, float]:
-        """返回 (清理模式, 实际保留天数, 容量上限 GB)；保留天数未单独设置时跟随日志汇总。"""
         group = self._group()
         mode = str(getattr(group, "AutoCleanMode", "off") or "off").strip().lower()
         if mode not in {"off", "time", "size"}:
@@ -517,8 +473,6 @@ class RecorderController:
                 days = LOG_DEFAULT_DAYS
             days = max(1, min(LOG_MAX_DAYS, days))
         return mode, days, size_gb
-
-    # ── 按需启停判据 ────────────────────────────────────────────────────────
 
     def _active_task_info(self) -> dict[str, Any]:
         runtime = getattr(self._plugin, "_runtime", None)
@@ -548,7 +502,6 @@ class RecorderController:
         return "|".join(parts) or None
 
     def _sync_auto_snapshot_task_scope(self) -> str | None:
-        """任务边界切换时清零自动快照次数与冷却，保证“每轮任务最多 N 次”。"""
         scope = self._auto_snapshot_task_scope()
         if scope is None:
             if self._auto_snapshot_scope is not None:
@@ -576,12 +529,6 @@ class RecorderController:
             return None
 
     def _trigger_state(self) -> tuple[bool, bool, str]:
-        """返回 (是否需要录屏, 是否由目标会话内录制器接管, 原因/目标)。
-
-        主进程只负责主桌面：检测到 BetterMas 任务或受支持的游戏/模拟器进程时才加载
-        录屏进程；任务/进程运行在桌面分身等独立会话时，录制由会话内 worker 接管，
-        主进程不重复启动本地录屏。
-        """
         info = self._active_task_info()
         if info.get("active"):
             kind = str(info.get("executionSession") or "main").strip().lower() or "main"
@@ -606,7 +553,6 @@ class RecorderController:
                 return True, True, "child_session"
             if main_sid is None or sid is None or sid == main_sid:
                 return True, False, "game"
-        # 受支持的游戏跑在主进程不可见的其他会话：不误录主桌面，也不在待命态空占资源。
         return True, True, "session"
 
     async def _stop_runtime_locked(self) -> None:
@@ -616,7 +562,6 @@ class RecorderController:
             await runtime.stop()
 
     def _create_runtime(self, options: RecorderOptions) -> DaemonRecorder:
-        """主进程使用共享缓冲目录；执行器 worker 使用独立缓冲目录，避免与主桌面录制器的分段/控制文件互相覆盖。"""
         if self._worker:
             return DaemonRecorder(
                 self.data_dir,
@@ -625,16 +570,12 @@ class RecorderController:
             )
         return DaemonRecorder(self.data_dir, options)
 
-    # ── 生命周期 ────────────────────────────────────────────────────────────
-
     def _ensure_lock(self) -> asyncio.Lock:
         if self._lock is None:
             self._lock = asyncio.Lock()
         return self._lock
 
     def start(self) -> None:
-        # worker 只在桌面分身/本地多用户等独立执行会话中运行，它本身就位于目标会话内，
-        # 由 worker 内的录制器捕获该会话画面，主进程只负责主桌面。
         if sys.platform != "win32":
             return
         self._ensure_lock()
@@ -754,7 +695,7 @@ class RecorderController:
         self._sync_auto_snapshot_task_scope()
         try:
             options = self.options()
-        except Exception as exc:  # pragma: no cover - 防御非法配置
+        except Exception as exc:  # pragma: no cover
             detail = str(exc) or type(exc).__name__
             if self._runtime is not None:
                 await self._runtime.stop()
@@ -771,8 +712,6 @@ class RecorderController:
             if not self.enabled():
                 return
             if remote:
-                # 任务运行在桌面分身/本地多用户等独立会话：由会话内 worker 的录制器捕获，
-                # 主进程不启动本地 LightRecorderCli，避免录到主桌面和重复占用资源。
                 await self._stop_runtime_locked()
                 self._idle_since = None
                 self._retry_after = 0.0
@@ -791,7 +730,6 @@ class RecorderController:
                         "officialObsReplay",
                         "legacyRecorder",
                     }:
-                        # 官方 OBS 停用后重新拿回回放服务时，清除之前让位提示。
                         self._message_key = "standby"
                         self._message_detail = ""
                     return
@@ -850,7 +788,6 @@ class RecorderController:
             self._set_state("running")
 
     async def cleanup_cache(self, protected: tuple[Path, ...] = ()) -> list[Path]:
-        """按当前配置清理最老的录像文件；返回本次删除的文件列表。"""
         mode, days, size_gb = self.cleanup_settings()
         if mode == "off":
             return []
@@ -874,7 +811,6 @@ class RecorderController:
             return []
 
     async def _maybe_cleanup_cache(self) -> None:
-        """后台巡检时定期清理；清理配置变化后立即执行一次。"""
         try:
             signature = self.cleanup_settings()
         except Exception:
@@ -889,8 +825,6 @@ class RecorderController:
             return
         self._next_cleanup_at = now + 60.0
         await self.cleanup_cache()
-
-    # ── 状态快照 ────────────────────────────────────────────────────────────
 
     def snapshot(self) -> dict[str, Any]:
         enabled = self.enabled()
@@ -950,8 +884,6 @@ class RecorderController:
             "cleanupDays": clean_days,
         }
 
-    # ── 操作 ────────────────────────────────────────────────────────────────
-
     async def test_recording(self) -> Path:
         if sys.platform != "win32":
             raise RecorderError("内置录屏仅支持 Windows")
@@ -997,10 +929,7 @@ class RecorderController:
         await self.cleanup_cache(protected=(output,))
         return output
 
-    # ── 日志报错自动快照 ────────────────────────────────────────────────────
-
     def on_log_error_line(self, line: str) -> None:
-        """脚本日志出现报错行时，安排一次自动快照（去抖 + 冷却 + 每任务上限）。"""
         if sys.platform != "win32":
             return
         try:
@@ -1033,7 +962,6 @@ class RecorderController:
                 float(self.options().buffer_seconds)
                 + AUTO_SNAPSHOT_COOLDOWN_MARGIN_SECONDS,
             )
-            # 0.0 表示“尚无快照记录/冷却已重置”，避免刚启动的机器 monotonic 时间较小被误判为冷却中。
             if (
                 self._last_auto_snapshot_at > 0.0
                 and now - self._last_auto_snapshot_at < cooldown
@@ -1041,7 +969,6 @@ class RecorderController:
                 return
             if self._auto_snapshot_count >= AUTO_SNAPSHOT_MAX_PER_TASK:
                 return
-            # 触发即占用冷却与次数预算，避免连续报错行在同一批次里刷出多次保存。
             self._last_auto_snapshot_at = now
             self._auto_snapshot_count += 1
             self._pending_auto_snapshot_scope = scope
@@ -1056,15 +983,12 @@ class RecorderController:
         try:
             if AUTO_SNAPSHOT_DELAY_SECONDS > 0:
                 await asyncio.sleep(AUTO_SNAPSHOT_DELAY_SECONDS)
-            # 延迟期间可能已关闭自动快照/内置录屏或失去回放服务，保存前再确认一次。
             if (
                 not self.enabled()
                 or not self._owns_replay_service()
                 or not self.auto_snapshot_enabled()
             ):
                 return
-            # 延迟期间已切换到其他任务（或任务已结束）时放弃本次快照，
-            # 避免把新任务的画面误存为上一任务的报错快照。
             if self._auto_snapshot_task_scope() != scope:
                 logger.debug("bettermas: 跳过已切换任务范围的延迟自动快照")
                 return
@@ -1075,7 +999,6 @@ class RecorderController:
             logger.debug("bettermas: 日志报错自动快照失败", exc_info=True)
 
     async def save_snapshot(self, *, reason: str = "") -> Path | None:
-        """把当前缓冲另存为快照：不改写失败回放状态、不归档、不覆盖最近失败回放。"""
         if sys.platform != "win32":
             return None
         if not self.enabled() or not self._owns_replay_service():
@@ -1115,7 +1038,6 @@ class RecorderController:
         async with lock:
             runtime = self._runtime
             if runtime is not None and runtime.is_alive() and not runtime.running:
-                # 桌面分身 worker 刚启动就失败时，给后台录屏进程一点就绪时间
                 for _ in range(25):
                     if runtime.running or not runtime.is_alive():
                         break
@@ -1163,7 +1085,6 @@ class RecorderController:
         return f"{path.name}（{size_text}）" if size_text else path.name
 
     def _schedule_replay_notification(self, path: Path) -> None:
-        """异步发送附送通知，不阻塞 save_replay 返回与宿主归档。"""
         if not self.attach_to_notification():
             return
         detail = self._replay_notification_detail(path)
@@ -1194,17 +1115,14 @@ class RecorderController:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _notify_replay_saved(self, path: Path, *, detail: str = "") -> None:
-        """随通知附送：把失败回放文件信息发送到 AUTO-MAS 全局通知渠道。"""
         if not self.attach_to_notification():
             return
         try:
             from auto_mas_core.notify import Notify, NotifyPayload
-        except Exception as exc:  # pragma: no cover - 宿主外独立运行
+        except Exception as exc:  # pragma: no cover
             logger.debug("bettermas: 随通知附送不可用: %s", exc)
             return
         detail = detail or self._replay_notification_detail(path)
-        # 宿主归档时会以 archive_mode="move" 将原文件移入历史附件目录，
-        # 因此通知不再引用临时保存位置，只提示可在失败历史记录中查看。
         text = f"已保存失败回放：{detail}\n可在 AUTO-MAS 失败历史记录中查看"
         try:
             dispatch = await Notify.send_global(
@@ -1251,8 +1169,6 @@ class RecorderController:
             or resolved.suffix.lower() not in {".mp4", ".mkv", ".mov", ".ts"}
             or resolved != path.resolve()
         ):
-            # 最近录制文件已被移动/删除：清理失效路径并直接打开保存目录，
-            # 避免首次点击报错、第二次点击才打开目录的割裂体验。
             self._last_path = None
             if self._message_key == "moved":
                 self._message_key = "idle"
