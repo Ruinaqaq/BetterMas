@@ -29,7 +29,12 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    async_client,
+    rate_limit_delay,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.kuro")
@@ -381,15 +386,22 @@ class KuroProvider:
             kwargs["data"] = data
         elif method.upper() == "POST":
             kwargs["content"] = ""
-        response = await client.request(method, url, **kwargs)
+        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+            response = await client.request(method, url, **kwargs)
+            if response.status_code != 429:
+                break
+            if attempt >= RATE_LIMIT_MAX_RETRIES:
+                raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），重试后仍未恢复，请稍后再试")
+            wait = rate_limit_delay(response, attempt)
+            if wait > RATE_LIMIT_MAX_WAIT:
+                raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+            await self._sleep(wait)
         # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
         # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
         if response.status_code == 401 or (
             response.status_code == 403 and not (response.text or "").strip()
         ):
             raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
-        if response.status_code == 429:
-            raise _KuroRiskError("库街区请求触发频率限制或风控（HTTP 429）")
         try:
             payload = response.json()
         except ValueError as exc:
@@ -404,10 +416,8 @@ class KuroProvider:
         code = str(payload.get("code", "")).strip()
         message = str(payload.get("msg") or payload.get("message") or "").strip()
         lowered = message.lower()
-        if response.status_code in (403, 429) and (
-            response.status_code == 429 or any(m in lowered for m in RISK_MARKERS)
-        ):
-            raise _KuroRiskError(f"库街区请求触发频率限制或风控（HTTP {response.status_code}）")
+        if response.status_code == 403 and any(m in lowered for m in RISK_MARKERS):
+            raise _KuroRiskError("库街区请求触发风控或安全验证（HTTP 403）")
         if response.status_code in (401, 403):
             raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
         if not response.is_success:

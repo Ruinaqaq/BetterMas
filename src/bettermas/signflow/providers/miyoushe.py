@@ -1799,21 +1799,36 @@ class MiyousheProvider:
         body = "" if payload is None else json.dumps(dict(payload), separators=(",", ":"))
         method = "POST" if payload is not None else "GET"
         url = f"{BBS_API}{path}"
-        try:
-            response = await client.request(
-                method,
-                url,
-                headers=self._bbs_headers(state, body),
-                content=body or None,
-                timeout=self._timeout,
-            )
-        except httpx.HTTPError as exc:
-            raise SignError(
-                f"米游币网络请求失败：{exc.__class__.__name__}",
-                code=ERR_NETWORK,
-                retryable=True,
-            ) from exc
-        if response.status_code == 403 or response.status_code == 429:
+        retries = 0
+        while True:
+            try:
+                response = await client.request(
+                    method,
+                    url,
+                    headers=self._bbs_headers(state, body),
+                    content=body or None,
+                    timeout=self._timeout,
+                )
+            except httpx.HTTPError as exc:
+                raise SignError(
+                    f"米游币网络请求失败：{exc.__class__.__name__}",
+                    code=ERR_NETWORK,
+                    retryable=True,
+                ) from exc
+            if response.status_code != 429:
+                break
+            wait = _parse_retry_after(response.headers.get("Retry-After"))
+            if wait is None:
+                wait = float(2 << retries) + random.uniform(0, 0.5)
+            if retries >= MAX_RATE_LIMIT_RETRIES or wait > RATE_LIMIT_MAX_WAIT:
+                raise _CoinFailed("米游币接口限流（HTTP 429），重试后仍未恢复，请稍后再试")
+            retries += 1
+            await self._sleep(wait)
+        # 与蛋挞启动器社区签到一致：HTTP 429 属于频率限制（已在上方退避重试），
+        # 只有 HTTP 403、响应头 x-rpc-aigis 或 retcode 1028/1034 才需要人工完成验证。
+        if response.status_code == 403 or (
+            str(response.headers.get("x-rpc-aigis") or "").strip() not in ("", "{}")
+        ):
             raise _CoinVerification("米游币讨论区签到触发人机验证，请到米游社 App 手动完成验证后重试")
         try:
             raw = response.json()
@@ -1825,7 +1840,7 @@ class MiyousheProvider:
         if code in (0, 1008):
             data = raw.get("data")
             return data if isinstance(data, dict) else {}
-        if code == 1034:
+        if code in (1028, 1034):
             raise _CoinVerification("米游币讨论区签到触发人机验证，请到米游社 App 手动完成验证后重试")
         message = _message(raw)
         raise _CoinFailed(f"米游社接口返回错误（retcode={code}）：{message}")

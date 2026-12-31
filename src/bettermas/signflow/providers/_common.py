@@ -1,10 +1,51 @@
-"""Provider 共用的小工具：代理解析与 httpx 客户端。"""
+"""Provider 共用的小工具：代理解析、限流重试与 httpx 客户端。"""
 
 from __future__ import annotations
 
+import random
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import httpx
+
+# 限流语义（与蛋挞启动器米游社签到一致）：HTTP 429 是频率限制而非账号风控，
+# 优先按 Retry-After 等待，否则 2/4 秒指数退避 + 0–0.5 秒抖动，最多重试 2 次；
+# 单次冷却超过 30 秒则直接放弃，避免阻塞整个签到流程。
+RATE_LIMIT_MAX_RETRIES = 2
+RATE_LIMIT_MAX_WAIT = 30.0
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """解析 Retry-After（秒数或 HTTP 日期），解析失败返回 None。"""
+
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, seconds)
+
+
+def rate_limit_delay(response: httpx.Response, attempt: int) -> float:
+    """HTTP 429 重试等待：优先 Retry-After，否则 2/4 秒指数退避 + 0–0.5 秒抖动。"""
+
+    retry_after = parse_retry_after(response.headers.get("Retry-After"))
+    if retry_after is not None:
+        return retry_after
+    return float(2 << attempt) + random.uniform(0, 0.5)
 
 
 class SmsCaptchaRequired(ValueError):

@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import random
 from typing import Any
 
 import httpx
@@ -28,7 +29,12 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    async_client,
+    rate_limit_delay,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.cloud_game")
@@ -37,6 +43,10 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 )
+# 与蛋挞启动器云游戏签到一致：钱包入账可能比确认通知落后数秒，
+# 未检测到新增时长且剩余免费时长较少时，等待 3–6 秒再复查一次钱包。
+CLOUD_SETTLE_RECHECK_DELAY = (3.0, 6.0)
+CLOUD_SETTLE_RECHECK_MAX_FREE_TIME = 600
 
 
 def format_duration(minutes: int) -> str:
@@ -215,7 +225,7 @@ class CloudGameProviderBase:
                     )
                 headers = self._api_headers(credential, raw)
                 try:
-                    before = await self._query_free_time(client, headers)
+                    before, _ = await self._query_wallet(client, headers)
                     ids = await self._list_notifications(client, headers)
                     for index, notification_id in enumerate(ids):
                         await self._ack(client, headers, notification_id)
@@ -223,7 +233,17 @@ class CloudGameProviderBase:
                             await self._sleep(1.0)
                     if ids:
                         await self._sleep(1.0)
-                    after = await self._query_free_time(client, headers)
+                    after, send_gain = await self._query_wallet(client, headers)
+                    gained = max(0, after - before, send_gain)
+                    if (
+                        not gained
+                        and before < CLOUD_SETTLE_RECHECK_MAX_FREE_TIME
+                    ):
+                        await self._sleep(random.uniform(*CLOUD_SETTLE_RECHECK_DELAY))
+                        recheck, recheck_send_gain = await self._query_wallet(
+                            client, headers
+                        )
+                        gained = max(0, recheck - before, recheck_send_gain)
                 except _BusinessError as exc:
                     if from_cookie:
                         return Outcome(
@@ -237,7 +257,6 @@ class CloudGameProviderBase:
                             ]
                         )
                     raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
-                gained = max(0, after - before)
                 if gained:
                     return Outcome(
                         results=[
@@ -365,14 +384,28 @@ class CloudGameProviderBase:
     async def _query_free_time(
         self, client: httpx.AsyncClient, headers: dict[str, str]
     ) -> int:
+        free_time, _ = await self._query_wallet(client, headers)
+        return free_time
+
+    async def _query_wallet(
+        self, client: httpx.AsyncClient, headers: dict[str, str]
+    ) -> tuple[int, int]:
+        """查询钱包，返回 (剩余免费时长, 本次入账时长 send_freetime)。"""
+
         payload = await self._request(client, "GET", self.WALLET_URL, headers)
         data = payload.get("data")
         free_time = data.get("free_time") if isinstance(data, dict) else None
-        value = free_time.get("free_time") if isinstance(free_time, dict) else None
+        raw_free = free_time.get("free_time") if isinstance(free_time, dict) else None
         try:
-            return self._quantity(value)
+            remaining = self._quantity(raw_free)
         except ValueError as exc:
             raise ValueError(f"{self.LABEL}钱包 free_time 字段格式无效") from exc
+        raw_gain = free_time.get("send_freetime") if isinstance(free_time, dict) else None
+        try:
+            gained = 0 if raw_gain is None else self._quantity(raw_gain)
+        except ValueError:
+            gained = 0
+        return remaining, gained
 
     async def _list_notifications(
         self, client: httpx.AsyncClient, headers: dict[str, str]
@@ -404,11 +437,18 @@ class CloudGameProviderBase:
         *,
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        response = await client.request(
-            method, url, headers=headers, json=json_body, timeout=self._timeout
-        )
-        if response.status_code == 429:
-            raise _RiskError(f"{self.LABEL}接口触发限流，请稍后再试")
+        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+            response = await client.request(
+                method, url, headers=headers, json=json_body, timeout=self._timeout
+            )
+            if response.status_code != 429:
+                break
+            if attempt >= RATE_LIMIT_MAX_RETRIES:
+                raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），重试后仍未恢复，请稍后再试")
+            wait = rate_limit_delay(response, attempt)
+            if wait > RATE_LIMIT_MAX_WAIT:
+                raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+            await self._sleep(wait)
         if response.headers.get("x-rpc-aigis") not in (None, "", "{}"):
             raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试")
         text = response.text.strip()

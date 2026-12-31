@@ -1641,3 +1641,268 @@ def test_sms_login_manager_dynamic_captcha_and_metadata(sf):
         assert kwargs == {"action_type": "action-9", "aigis": "sess-1;dGlja2V0"}
     finally:
         registry.unregister_provider("miyoushe")
+
+
+# ── 其他社区 / 云游戏：HTTP 429 限流退避与钱包入账复核 ────────────────────────
+
+
+def _recording_sleep():
+    waits: list[float] = []
+
+    async def _sleep(seconds):
+        waits.append(float(seconds))
+
+    return waits, _sleep
+
+
+def _cloud_genshin_account(sf):
+    return sf.accounts.AccountRecord(
+        uid="u-cloud",
+        name="云玩家",
+        MiyousheToken="ai=4;ci=1;oi=open-9;ct=ct-1;si=sig;bi=hk4e_cn",
+    )
+
+
+def _wallet_response(free_time: int, send_freetime: int) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "retcode": 0,
+            "message": "OK",
+            "data": {
+                "free_time": {
+                    "free_time": free_time,
+                    "send_freetime": send_freetime,
+                },
+                "coin": {"coin_num": 5},
+                "play_card": {"short_msg": "未开通"},
+            },
+        },
+    )
+
+
+def _cloud_genshin_handler(wallet_calls, states):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/wallet/wallet/get"):
+            index = wallet_calls[0]
+            wallet_calls[0] += 1
+            state = states[min(index, len(states) - 1)]
+            if isinstance(state, httpx.Response):
+                return state
+            return _wallet_response(*state)
+        if path.endswith("/gamer/api/listNotifications"):
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"list": [{"id": "notif-1", "msg": "{}"}]},
+                },
+            )
+        if path.endswith("/gamer/api/ackNotification"):
+            return httpx.Response(200, json={"retcode": 0, "message": "OK", "data": None})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    return handler
+
+
+def test_cloud_genshin_rate_limit_retries_and_detects_send_freetime(sf):
+    wallet_calls = [0]
+    waits, sleep = _recording_sleep()
+    handler = _cloud_genshin_handler(
+        wallet_calls,
+        [
+            httpx.Response(429, headers={"Retry-After": "1"}),
+            (100, 0),
+            (100, 60),
+        ],
+    )
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    provider._sleep = sleep
+    account = _cloud_genshin_account(sf)
+    outcome = asyncio.run(
+        provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_genshin",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+    )
+    result = outcome.results[0]
+    assert result.status == sf.state.RESULT_SUCCESS
+    assert result.reward == "新增 1 小时"
+    assert wallet_calls[0] == 3
+    # 429 按 Retry-After=1s 等待后重试，确认通知后等待 1s 复查钱包
+    assert waits == [1.0, 1.0]
+
+
+def test_cloud_genshin_rechecks_wallet_after_delay_when_no_gain(sf):
+    wallet_calls = [0]
+    waits, sleep = _recording_sleep()
+    handler = _cloud_genshin_handler(
+        wallet_calls,
+        [
+            (100, 0),
+            (100, 0),
+            (120, 0),
+        ],
+    )
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    provider._sleep = sleep
+    account = _cloud_genshin_account(sf)
+    outcome = asyncio.run(
+        provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_genshin",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+    )
+    result = outcome.results[0]
+    assert result.status == sf.state.RESULT_SUCCESS
+    assert result.reward == "新增 20 分钟"
+    assert wallet_calls[0] == 3
+    assert waits[0] == 1.0
+    assert len(waits) == 2 and 3.0 <= waits[1] <= 6.0
+
+
+def test_cloud_genshin_rate_limit_exhausted_maps_to_captcha_error(sf):
+    wallet_calls = [0]
+    waits, sleep = _recording_sleep()
+    handler = httpx.MockTransport(
+        _cloud_genshin_handler(
+            wallet_calls, [httpx.Response(429, headers={"Retry-After": "1"})]
+        )
+    )
+    provider = sf.cloud.CloudGenshinProvider(transport=handler)
+    provider._sleep = sleep
+    account = _cloud_genshin_account(sf)
+    with pytest.raises(sf.state.SignError) as excinfo:
+        asyncio.run(
+            provider.sign(
+                sf.providers.ProviderContext(
+                    provider="cloud_genshin",
+                    account=account,
+                    target=provider.build_targets(account)[0],
+                )
+            )
+        )
+    assert excinfo.value.code == sf.state.ERR_CAPTCHA
+    assert excinfo.value.retryable is True
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert wallet_calls[0] == 3
+    assert waits == [1.0, 1.0]
+
+
+def test_kuro_rate_limit_retries_with_retry_after(sf):
+    calls: list[httpx.Request] = []
+    waits, sleep = _recording_sleep()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        return httpx.Response(200, json={"code": "200", "data": {}})
+
+    provider = sf.kuro.KuroProvider(sleep=sleep)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._request(
+                client, "GET", "https://api.kurobbs.com/test", headers={"token": "t"}
+            )
+
+    payload = asyncio.run(run())
+    assert payload["code"] == "200"
+    assert len(calls) == 2
+    assert waits == [1.0]
+
+
+def test_kuro_rate_limit_exhausted_maps_to_captcha_error(sf):
+    calls: list[httpx.Request] = []
+    waits, sleep = _recording_sleep()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    provider = sf.kuro.KuroProvider(transport=httpx.MockTransport(handler), sleep=sleep)
+    account = sf.accounts.AccountRecord(
+        uid="u-kuro", name="库街区玩家", KuroToken="kuro-token-123"
+    )
+    ctx = sf.providers.ProviderContext(
+        provider="kuro",
+        account=account,
+        target=provider.build_targets(account)[0],
+    )
+    with pytest.raises(sf.state.SignError) as excinfo:
+        asyncio.run(provider.sign(ctx))
+    assert excinfo.value.code == sf.state.ERR_CAPTCHA
+    assert excinfo.value.retryable is True
+    assert "频率限制" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert len(calls) == 3
+    assert waits == [1.0, 1.0]
+
+
+def test_taygedo_rate_limit_retries_and_refreshes_ds(sf):
+    calls: list[httpx.Request] = []
+    waits, sleep = _recording_sleep()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        return httpx.Response(200, json={"code": 0, "data": {}})
+
+    provider = sf.taygedo.TaygedoProvider(sleep=sleep)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._send(
+                client,
+                "GET",
+                "https://bbs-api.tajiduo.com/test",
+                headers={"ds": "stale-ds", "uid": "10001"},
+                timeout=5.0,
+            )
+
+    response = asyncio.run(run())
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert waits == [1.0]
+    assert calls[0].headers["ds"] == "stale-ds"
+    assert calls[1].headers["ds"] and calls[1].headers["ds"] != "stale-ds"
+    assert calls[1].headers["uid"] == "10001"
+
+
+def test_taygedo_http_429_exhausted_reports_rate_limit(sf):
+    calls: list[httpx.Request] = []
+    waits, sleep = _recording_sleep()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    provider = sf.taygedo.TaygedoProvider(sleep=sleep)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._send(
+                client,
+                "POST",
+                "https://bbs-api.tajiduo.com/test",
+                headers={"authorization": "acc", "uid": "10001"},
+                data={"a": "b"},
+                timeout=5.0,
+            )
+
+    response = asyncio.run(run())
+    assert response.status_code == 429
+    assert len(calls) == 3
+    assert waits == [1.0, 1.0]
+    with pytest.raises(sf.taygedo._RiskError) as excinfo:
+        sf.taygedo._read_json(response, "塔吉多测试")
+    assert "频繁" in str(excinfo.value) and "429" in str(excinfo.value)

@@ -36,7 +36,12 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    async_client,
+    rate_limit_delay,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.taygedo")
@@ -191,6 +196,8 @@ def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
     # 不能把它当成普通解析错误吞掉，否则上层会误判成“未绑定角色/无数据”。
     if response.status_code in (401, 402, 403):
         raise _AuthError(f"{stage}鉴权失败（HTTP {response.status_code}）")
+    if response.status_code == 429:
+        raise _RiskError(f"{stage}请求过于频繁（HTTP 429），重试后仍未恢复，请稍后再试")
     try:
         data = response.json()
     except ValueError as exc:
@@ -288,6 +295,32 @@ class TaygedoProvider:
         self._timeout = timeout
         self._sleep = sleep
         self._proxy = proxy
+
+    async def _send(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """发送请求；HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试。"""
+
+        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+            request_kwargs = kwargs
+            headers = kwargs.get("headers")
+            if attempt and isinstance(headers, dict) and headers.get("ds"):
+                # ds 含时间戳，重试前重新生成，避免退避等待后签名过期。
+                request_kwargs = {**kwargs, "headers": {**headers, "ds": _make_ds()}}
+            response = await client.request(method, url, **request_kwargs)
+            if response.status_code != 429:
+                return response
+            if attempt >= RATE_LIMIT_MAX_RETRIES:
+                return response
+            wait = rate_limit_delay(response, attempt)
+            if wait > RATE_LIMIT_MAX_WAIT:
+                return response
+            await self._sleep(wait)
+        return response
 
     @property
     def game_options(self) -> list[dict[str, str]]:
@@ -445,7 +478,7 @@ class TaygedoProvider:
         device_id = str(credential.get("deviceId") or credential.get("cloudDeviceId") or "").strip()
         if not device_id:
             device_id = _stable_device(refresh_token)
-        response = await client.post(
+        response = await self._send(client, "POST",
             REFRESH_URL,
             headers={
                 "accept": "application/json, text/plain, */*",
@@ -526,7 +559,7 @@ class TaygedoProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 SEND_SMS_CODE_URL,
                 data=data,
                 headers=self._sms_headers(),
@@ -566,7 +599,7 @@ class TaygedoProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 CHECK_SMS_CODE_URL,
                 data=data,
                 headers=self._sms_headers(),
@@ -609,7 +642,7 @@ class TaygedoProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 SMS_LOGIN_URL,
                 data=data,
                 headers=self._sms_headers(),
@@ -659,7 +692,7 @@ class TaygedoProvider:
         async def _request(
             headers: dict[str, str],
         ) -> tuple[httpx.Response, dict[str, Any]]:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 USER_CENTER_LOGIN_URL, headers=headers, data=form
             )
             payload = _read_json(response, "塔吉多用户中心登录")
@@ -768,7 +801,7 @@ class TaygedoProvider:
         issues: list[str] = []
         response: httpx.Response | None = None
         try:
-            response = await client.get(
+            response = await self._send(client, "GET",
                 GAME_RECORD_CARDS_URL,
                 params={"uid": uid},
                 headers=_native_headers(access_token, uid, device_id),
@@ -790,7 +823,7 @@ class TaygedoProvider:
         for game_id in GAME_IDS:
             response = None
             try:
-                response = await client.get(
+                response = await self._send(client, "GET",
                     GAME_ROLES_URL,
                     params={"gameId": game_id},
                     headers=_native_headers(access_token, uid, device_id, app_version=APP_VERSION),
@@ -834,7 +867,7 @@ class TaygedoProvider:
         name = COMMUNITY_NAMES.get(community_id, community_id)
         key = f"{PLATFORM}:community:{community_id}"
         try:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 APP_SIGNIN_URL,
                 headers={
                     **_native_headers(access_token, uid, device_id),
@@ -996,7 +1029,7 @@ class TaygedoProvider:
     async def _coin_task_remaining(
         self, client: httpx.AsyncClient, headers: dict[str, str]
     ) -> dict[str, int]:
-        response = await client.get(
+        response = await self._send(client, "GET",
             USER_TASKS_URL,
             params={"gid": "1"},
             headers=headers,
@@ -1037,7 +1070,7 @@ class TaygedoProvider:
     async def _bbs_coin_signin(
         self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
     ) -> None:
-        response = await client.post(
+        response = await self._send(client, "POST",
             APP_SIGNIN_URL,
             headers={
                 **_native_headers(access_token, uid, device_id),
@@ -1058,7 +1091,7 @@ class TaygedoProvider:
         self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
     ) -> list[dict[str, Any]]:
         headers = _native_headers(access_token, uid, device_id)
-        response = await client.get(
+        response = await self._send(client, "GET",
             RECOMMEND_POSTS_URL,
             params={"communityId": "2", "count": "20", "page": "1"},
             headers=headers,
@@ -1100,7 +1133,7 @@ class TaygedoProvider:
     async def _post_full(
         self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
     ) -> dict[str, Any]:
-        response = await client.get(
+        response = await self._send(client, "GET",
             POST_FULL_URL,
             params={"postId": post_id},
             headers=headers,
@@ -1131,7 +1164,7 @@ class TaygedoProvider:
     async def _like_post(
         self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
     ) -> None:
-        response = await client.post(
+        response = await self._send(client, "POST",
             POST_LIKE_URL,
             headers={
                 **headers,
@@ -1151,7 +1184,7 @@ class TaygedoProvider:
     async def _share_post(
         self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
     ) -> None:
-        response = await client.post(
+        response = await self._send(client, "POST",
             POST_SHARE_URL,
             headers={
                 **headers,
@@ -1172,7 +1205,7 @@ class TaygedoProvider:
         self, client: httpx.AsyncClient, access_token: str
     ) -> str:
         try:
-            response = await client.get(
+            response = await self._send(client, "GET",
                 COIN_TASK_STATE_URL,
                 headers=_h5_headers(access_token),
                 timeout=self._timeout,
@@ -1213,7 +1246,7 @@ class TaygedoProvider:
         display = f"{game_name}·{role_name}"
         headers = _h5_headers(access_token)
         try:
-            state_resp = await client.get(
+            state_resp = await self._send(client, "GET",
                 GAME_STATE_URL, params={"gameId": game_id}, headers=headers, timeout=self._timeout
             )
             state_data = _read_json(state_resp, f"{display}签到状态")
@@ -1223,7 +1256,7 @@ class TaygedoProvider:
             days = _to_optional_int(state.get("days"))
             reward_map: dict[str, Any] = {}
             try:
-                rewards_resp = await client.get(
+                rewards_resp = await self._send(client, "GET",
                     GAME_REWARDS_URL, params={"gameId": game_id}, headers=headers, timeout=self._timeout
                 )
                 rewards_data = _read_json(rewards_resp, f"{display}签到奖励")
@@ -1238,7 +1271,7 @@ class TaygedoProvider:
                 status = RESULT_ALREADY
                 day_index = (days - 1) if days is not None else 0
             else:
-                response = await client.post(
+                response = await self._send(client, "POST",
                     GAME_SIGN_URL,
                     headers={**headers, "content-type": "application/x-www-form-urlencoded"},
                     data={"gameId": game_id, "roleId": role_id},
@@ -1298,7 +1331,7 @@ class TaygedoProvider:
         params["sign"] = _md5_join(params, CLOUD_APP_KEY)
         key = f"{PLATFORM}:cloud"
         try:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 CLOUD_USER_INFO_URL,
                 headers={
                     "content-type": "application/x-www-form-urlencoded",

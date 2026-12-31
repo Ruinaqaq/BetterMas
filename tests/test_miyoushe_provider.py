@@ -1074,3 +1074,176 @@ def test_miyoushe_webstatic_referer_for_bh3_and_refresh_once(sfmys):
     assert seen["referer"].startswith("https://webstatic.mihoyo.com/bbs/event/signin/bh3/")
     assert seen["origin"] == "https://webstatic.mihoyo.com"
     assert "act.mihoyo.com" not in seen["referer"]
+
+
+# ── 米游币讨论区（社区签到）：HTTP 429 是限流不是人机验证 ────────────────────
+
+
+def _coin_flow_handler(sfmys, *, missions):
+    """构造只跑米游币讨论区任务的 Mock 处理器，/getMissions 响应由 missions 控制。"""
+
+    state = {"missions_calls": 0, "state_calls": 0, "sign_calls": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json({"retcode": 0, "message": "OK", "data": {"list": []}})
+        if path == "/apihub/wapi/getMissions":
+            state["missions_calls"] += 1
+            return missions(state["missions_calls"], request)
+        if path == "/apihub/wapi/getUserMissionsState":
+            state["state_calls"] += 1
+            first = state["state_calls"] == 1
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "states": [
+                            {
+                                "mission_key": "continuous_sign",
+                                "happened_times": "0" if first else "3",
+                                "is_get_award": not first,
+                            }
+                        ],
+                        "already_received_points": 10 if first else 30,
+                    },
+                }
+            )
+        if path == "/apihub/app/api/signIn":
+            state["sign_calls"] += 1
+            return _json({"retcode": 0, "message": "OK", "data": {}})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    return handler, state
+
+
+def _closed_games_account(sfmys):
+    mys = sfmys.miyoushe
+    return _account(
+        sfmys,
+        "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001",
+        game_switches={f"miyoushe:{gid}": False for gid in mys.GAME_ORDER},
+    )
+
+
+def test_miyoushe_bbs_rate_limit_retries_without_blocking_coin(sfmys):
+    missions_ok = _json(
+        {
+            "retcode": 0,
+            "message": "OK",
+            "data": {
+                "missions": [{"mission_key": "continuous_sign", "threshold": "3"}]
+            },
+        }
+    )
+
+    def missions(call: int, _request: httpx.Request) -> httpx.Response:
+        if call == 1:
+            return _json(
+                {"retcode": -1, "message": "请求过于频繁"}, status=429, headers={"Retry-After": "1"}
+            )
+        return missions_ok
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    waits: list[float] = []
+
+    async def record_sleep(seconds):
+        waits.append(float(seconds))
+
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_SUCCESS
+    assert coin.reward == "新增 20 米游币"
+    assert state["missions_calls"] == 2
+    assert state["sign_calls"] == 3
+    assert waits and waits[0] == 1.0  # 按 Retry-After=1s 等待后重试
+    assert blocked == []
+    assert not account.coin_blocked_on
+
+
+def test_miyoushe_bbs_rate_limit_exhausted_is_failed_not_verification(sfmys):
+    def missions(_call: int, _request: httpx.Request) -> httpx.Response:
+        return _json(
+            {"retcode": -1, "message": "请求过于频繁"}, status=429, headers={"Retry-After": "1"}
+        )
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    waits: list[float] = []
+
+    async def record_sleep(seconds):
+        waits.append(float(seconds))
+
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_FAILED
+    assert "限流" in coin.reason and "429" in coin.reason
+    assert state["missions_calls"] == 3  # 首次 + 2 次重试
+    assert waits[:2] == [1.0, 1.0]
+    assert blocked == []
+    assert not account.coin_blocked_on
+
+
+def test_miyoushe_bbs_long_retry_after_gives_up_without_waiting(sfmys):
+    def missions(_call: int, _request: httpx.Request) -> httpx.Response:
+        return _json(
+            {"retcode": -1, "message": "请求过于频繁"}, status=429, headers={"Retry-After": "60"}
+        )
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    waits: list[float] = []
+
+    async def record_sleep(seconds):
+        waits.append(float(seconds))
+
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_FAILED
+    assert "限流" in coin.reason
+    assert state["missions_calls"] == 1
+    assert waits == []
+    assert blocked == []
+    assert not account.coin_blocked_on
+
+
+def test_miyoushe_bbs_aigis_header_marks_verification(sfmys):
+    def missions(_call: int, _request: httpx.Request) -> httpx.Response:
+        return _json(
+            {"retcode": 0, "message": "OK", "data": {}},
+            headers={"x-rpc-aigis": '{"session_id":"s1","data":"{}"}'},
+        )
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_RISK
+    assert blocked and account.coin_blocked_on == blocked[0]
+    assert state["missions_calls"] == 1
