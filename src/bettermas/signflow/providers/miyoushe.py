@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Mapping
 
 import httpx
@@ -118,6 +119,11 @@ BBS_UA = "okhttp/4.9.3"
 SIGN_GIDS = ("2", "5", "6", "8")
 MAX_TASK_COUNT = 20
 
+# 限流语义：与蛋挞启动器（FufuLauncher）米游社签到保持一致，限流不等于风控。
+RATE_LIMIT_RETCODE = -500004
+MAX_RATE_LIMIT_RETRIES = 2
+RATE_LIMIT_MAX_WAIT = 30.0
+
 _COIN_TASK_KEY = "continuous_sign"
 
 
@@ -134,6 +140,13 @@ class GameSpec:
 
 def _act_headers(origin: str = "https://act.mihoyo.com") -> dict[str, str]:
     return {"Origin": origin, "Referer": f"{origin}/"}
+
+
+def _webstatic_signin_headers(path: str) -> dict[str, str]:
+    """崩坏3 / 崩坏学园2 / 未定事件簿的签到活动挂在 webstatic 域下，需匹配对应 Referer/Origin。"""
+
+    origin = "https://webstatic.mihoyo.com"
+    return {"Origin": origin, "Referer": f"{origin}{path}"}
 
 
 GAMES: dict[str, GameSpec] = {
@@ -166,19 +179,25 @@ GAMES: dict[str, GameSpec] = {
         id="bh2_cn",
         name="崩坏学园2",
         act_id="e202203291431091",
-        extra_headers=_act_headers(),
+        extra_headers=_webstatic_signin_headers(
+            "/bbs/event/signin/bh2/index.html?act_id=e202203291431091"
+        ),
     ),
     "bh3_cn": GameSpec(
         id="bh3_cn",
         name="崩坏3",
         act_id="e202306201626331",
-        extra_headers=_act_headers(),
+        extra_headers=_webstatic_signin_headers(
+            "/bbs/event/signin/bh3/index.html?act_id=e202306201626331"
+        ),
     ),
     "nxx_cn": GameSpec(
         id="nxx_cn",
         name="未定事件簿",
         act_id="e202202251749321",
-        extra_headers=_act_headers(),
+        extra_headers=_webstatic_signin_headers(
+            "/bbs/event/signin/nxx/index.html?act_id=e202202251749321"
+        ),
     ),
     "hyg_cn": GameSpec(
         id="hyg_cn",
@@ -224,6 +243,14 @@ _AUTH_ALIASES = {
 
 class _RiskResponse(Exception):
     """接口返回空响应 / 非 JSON / 403 等疑似风控信号。"""
+
+
+class _RateLimited(_RiskResponse):
+    """接口限流（HTTP 429）：等待 Retry-After / 退避后可以重试，不等同于风控。"""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class _AuthExpired(Exception):
@@ -360,6 +387,73 @@ def merge_cookie_update(original: str, refreshed: str) -> str:
     return build_cookie(merged)
 
 
+class _RequestPacer:
+    """单次签到运行内的请求节流器（对齐蛋挞启动器 MiyousheRequestPacer 的策略）。
+
+    - 每个请求之间至少间隔 0.5–1.0 秒随机抖动，所有游戏请求共用同一个节流窗口；
+    - 命中限流时通过 :meth:`defer` 设置全局冷却（Retry-After 或指数退避）；
+    - 需要等待超过 30 秒时直接放弃本次请求，避免长时间阻塞签到。
+    """
+
+    def __init__(self, sleep: Callable[[float], Awaitable[Any]]) -> None:
+        self._sleep = sleep
+        self._next_at = 0.0
+        self._cooldown_until = 0.0
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> bool:
+        async with self._lock:
+            now = time.monotonic()
+            target = max(self._next_at, self._cooldown_until)
+            delay = target - now
+            if delay > RATE_LIMIT_MAX_WAIT:
+                return False
+            if delay > 0:
+                await self._sleep(delay)
+            self._next_at = time.monotonic() + random.uniform(0.5, 1.0)
+            return True
+
+    def defer(self, seconds: float) -> bool:
+        seconds = max(0.0, float(seconds))
+        if seconds > RATE_LIMIT_MAX_WAIT:
+            return False
+        until = time.monotonic() + seconds
+        if until > self._cooldown_until:
+            self._cooldown_until = until
+        return True
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """解析 Retry-After（秒数或 HTTP 日期），解析失败返回 None。"""
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def _coerce_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass(slots=True)
 class MiyousheSession:
     cookies: dict[str, str]
@@ -367,6 +461,8 @@ class MiyousheSession:
     uid: str
     device_id: str
     device_fp: str = ""
+    # 同一次签到运行内只允许刷新一次凭据（单飞），避免多角色连续触发刷新接口。
+    refresh_attempted: bool = False
 
     @property
     def stoken(self) -> str:
@@ -549,6 +645,7 @@ class MiyousheProvider:
 
         try:
             async with self._client() as client:
+                pacer = _RequestPacer(self._sleep)
                 if not state.cookie_token and not state.stoken:
                     raise SignError(
                         "米游社凭据缺少认证字段（cookie_token 或 stoken+mid）",
@@ -570,7 +667,7 @@ class MiyousheProvider:
                             retryable=False,
                         )
 
-                roles = await self._roles_with_refresh(client, ctx, state)
+                roles = await self._roles_with_refresh(client, ctx, state, pacer=pacer)
                 if not roles:
                     # 没有绑定角色时仍应执行米游币签到（若已开启），不要提前返回。
                     results: list[GameResult] = [
@@ -615,15 +712,15 @@ class MiyousheProvider:
                     game = GAMES[str(role["game_biz"])]
                     try:
                         results.append(
-                            await self._game_with_refresh(client, ctx, state, game, role)
+                            await self._game_with_refresh(client, ctx, state, game, role, pacer=pacer)
                         )
-                    except _RiskResponse:
+                    except _RiskResponse as exc:
                         results.append(
                             GameResult(
                                 key=_role_key(game.id, str(role.get("game_uid") or "")),
                                 name=game.name,
                                 status=RESULT_RISK,
-                                reason="账号被风控，签到接口返回异常",
+                                reason=str(exc) or "账号被风控，签到接口返回异常",
                             )
                         )
 
@@ -708,7 +805,12 @@ class MiyousheProvider:
                 code=ERR_NETWORK,
                 retryable=True,
             )
-        if response.status_code in (403, 429):
+        if response.status_code == 429:
+            raise _RateLimited(
+                "米游社接口限流（HTTP 429）",
+                _parse_retry_after(response.headers.get("Retry-After")),
+            )
+        if response.status_code == 403:
             raise _RiskResponse(f"米游社接口拒绝请求（HTTP {response.status_code}）")
         text = response.text.strip()
         if not text:
@@ -720,6 +822,56 @@ class MiyousheProvider:
         if not isinstance(payload, dict):
             raise _RiskResponse("接口返回格式异常")
         return payload, response
+
+    async def _paced_request(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | Callable[[], dict[str, str]],
+        cookies: Mapping[str, str],
+        content: str | None = None,
+        pacer: _RequestPacer | None,
+    ) -> tuple[dict[str, Any], httpx.Response]:
+        """带请求节流与限流退避重试的游戏接口请求。
+
+        - HTTP 429 优先等待 Retry-After，其次使用 2/4 秒指数退避 + 0–0.5 秒抖动；
+        - retcode=-500004 同样视为限流，指数退避后重试；
+        - 最多重试 2 次，等待超过 30 秒则直接放弃（与蛋挞启动器策略一致）。
+        """
+
+        retries = 0
+        while True:
+            if pacer is not None and not await pacer.wait():
+                raise _RiskResponse("米游社请求过于频繁，冷却等待超过 30 秒")
+            request_headers = headers() if callable(headers) else dict(headers)
+            try:
+                payload, response = await self._request_json(
+                    client,
+                    method,
+                    url,
+                    headers=request_headers,
+                    cookies=cookies,
+                    content=content,
+                )
+            except _RateLimited as exc:
+                wait = exc.retry_after
+                if wait is None:
+                    wait = float(2 << retries) + random.uniform(0, 0.5)
+                if retries >= MAX_RATE_LIMIT_RETRIES or pacer is None or not pacer.defer(wait):
+                    raise _RiskResponse(
+                        f"米游社接口限流（HTTP 429），重试 {retries} 次后仍未恢复"
+                    ) from exc
+                retries += 1
+                continue
+            if _retcode(payload) == RATE_LIMIT_RETCODE:
+                wait = float(2 << retries) + random.uniform(0, 0.5)
+                if retries >= MAX_RATE_LIMIT_RETRIES or pacer is None or not pacer.defer(wait):
+                    raise _RiskResponse("米游社接口限流（retcode=-500004），重试后仍未恢复")
+                retries += 1
+                continue
+            return payload, response
 
     # ── 凭据刷新与持久化 ──
 
@@ -745,8 +897,14 @@ class MiyousheProvider:
         ctx: ProviderContext,
         state: MiyousheSession,
     ) -> bool:
-        """尝试用 stoken / cookie_token_v2 / ltoken 刷新 cookie_token。"""
+        """尝试用 stoken / cookie_token_v2 / ltoken 刷新 cookie_token。
 
+        同一次签到运行内只尝试一次（单飞），后续角色再遇到登录失效直接按凭据失效处理。
+        """
+
+        if state.refresh_attempted:
+            return False
+        state.refresh_attempted = True
         cookies = dict(state.cookies)
         stoken = str(cookies.get("stoken") or "")
         mid = str(cookies.get("mid") or "")
@@ -1183,16 +1341,22 @@ class MiyousheProvider:
         self,
         client: httpx.AsyncClient,
         state: MiyousheSession,
+        *,
+        pacer: _RequestPacer | None = None,
     ) -> list[dict[str, Any]]:
-        headers = base_headers()
-        headers["DS"] = generate_ds()
-        headers["x-rpc-device_id"] = state.device_id
-        payload, _ = await self._request_json(
+        def build_headers() -> dict[str, str]:
+            headers = base_headers()
+            headers["DS"] = generate_ds()
+            headers["x-rpc-device_id"] = state.device_id
+            return headers
+
+        payload, _ = await self._paced_request(
             client,
             "GET",
             ROLES_URL,
-            headers=headers,
+            headers=build_headers,
             cookies=state.cookies,
+            pacer=pacer,
         )
         code = _retcode(payload)
         if code == 1034:
@@ -1240,13 +1404,15 @@ class MiyousheProvider:
         client: httpx.AsyncClient,
         ctx: ProviderContext,
         state: MiyousheSession,
+        *,
+        pacer: _RequestPacer | None = None,
     ) -> list[dict[str, Any]]:
         try:
-            return await self._fetch_roles(client, state)
+            return await self._fetch_roles(client, state, pacer=pacer)
         except _AuthExpired:
             if await self._refresh_state(client, ctx, state):
                 try:
-                    return await self._fetch_roles(client, state)
+                    return await self._fetch_roles(client, state, pacer=pacer)
                 except _AuthExpired:
                     pass
             raise SignError(
@@ -1264,13 +1430,15 @@ class MiyousheProvider:
         state: MiyousheSession,
         game: GameSpec,
         role: Mapping[str, Any],
+        *,
+        pacer: _RequestPacer | None = None,
     ) -> GameResult:
         try:
-            return await self._sign_game(client, state, game, role)
+            return await self._sign_game(client, state, game, role, pacer=pacer)
         except _AuthExpired:
             if await self._refresh_state(client, ctx, state):
                 try:
-                    return await self._sign_game(client, state, game, role)
+                    return await self._sign_game(client, state, game, role, pacer=pacer)
                 except _AuthExpired:
                     pass
             raise SignError(
@@ -1285,35 +1453,55 @@ class MiyousheProvider:
         state: MiyousheSession,
         game: GameSpec,
         role: Mapping[str, Any],
+        *,
+        pacer: _RequestPacer | None = None,
     ) -> GameResult:
         region = str(role.get("region") or "")
         game_uid = str(role.get("game_uid") or "")
         key = _role_key(game.id, game_uid)
 
-        info = await self._fetch_sign_info(client, state, game, region, game_uid)
-        if info is not None and bool(info.get("is_sign")):
-            sign_day = _parse_sign_day(info.get("total_sign_day"))
-            reward = await self._fetch_reward(client, state, game, sign_day) if sign_day else ""
-            return GameResult(
-                key=key,
-                name=game.name,
-                status=RESULT_ALREADY,
-                reward=reward,
-            )
+        info = await self._fetch_sign_info(client, state, game, region, game_uid, pacer=pacer)
+        if info is not None:
+            # 首次绑定角色无法通过活动接口签到，需要用户先去米游社 App 手动绑定。
+            if bool(info.get("first_bind")):
+                return GameResult(
+                    key=key,
+                    name=game.name,
+                    status=RESULT_FAILED,
+                    reason="该角色尚未在米游社完成首次绑定，请先在米游社 App 手动绑定后再签到",
+                )
+            if bool(info.get("is_sign")):
+                sign_day = _parse_sign_day(info.get("total_sign_day"))
+                reward = (
+                    await self._fetch_reward(client, state, game, sign_day, pacer=pacer)
+                    if sign_day
+                    else ""
+                )
+                return GameResult(
+                    key=key,
+                    name=game.name,
+                    status=RESULT_ALREADY,
+                    reward=reward,
+                )
 
         body_obj = {"act_id": game.act_id, "region": region, "uid": game_uid}
         body = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
-        headers = base_headers()
-        headers["DS"] = generate_ds(body=body)
-        headers["x-rpc-device_id"] = state.device_id
-        headers.update(game.extra_headers)
-        payload, _ = await self._request_json(
+
+        def build_sign_headers() -> dict[str, str]:
+            headers = base_headers()
+            headers["DS"] = generate_ds(body=body)
+            headers["x-rpc-device_id"] = state.device_id
+            headers.update(game.extra_headers)
+            return headers
+
+        payload, _ = await self._paced_request(
             client,
             "POST",
             game.sign_url,
-            headers=headers,
+            headers=build_sign_headers,
             cookies=state.cookies,
             content=body,
+            pacer=pacer,
         )
 
         code = _retcode(payload)
@@ -1321,15 +1509,47 @@ class MiyousheProvider:
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
 
         if code == 0:
+            # 接口 retcode=0 但业务 success 非 0：通常要求完成游戏内验证码/安全验证。
+            success_flag = _coerce_int(data.get("success"))
+            if success_flag not in (None, 0):
+                return GameResult(
+                    key=key,
+                    name=game.name,
+                    status=RESULT_RISK,
+                    reason="签到接口要求完成游戏内安全验证，请稍后在游戏内或米游社手动完成",
+                )
             reward = ""
             award = data.get("award") if isinstance(data.get("award"), dict) else {}
             name = str(award.get("name") or "")
             if name:
                 count = award.get("cnt", 1)
                 reward = f"{name}x{count}"
-            if not reward and info is not None:
-                new_day = _parse_sign_day(info.get("total_sign_day")) + 1
-                reward = await self._fetch_reward(client, state, game, new_day)
+
+            # 签到后二次复核：静默风控或接口假成功时 is_sign 仍会是 false。
+            confirmed = await self._fetch_sign_info(
+                client, state, game, region, game_uid, pacer=pacer
+            )
+            confirmed_signed = (
+                confirmed.get("is_sign") if confirmed is not None else None
+            )
+            if not (
+                confirmed_signed is True or _coerce_int(confirmed_signed) == 1
+            ):
+                return GameResult(
+                    key=key,
+                    name=game.name,
+                    status=RESULT_FAILED,
+                    reason="签到接口返回成功，但复核签到状态未确认成功，请稍后在米游社确认",
+                )
+            if not reward:
+                new_day = _parse_sign_day(confirmed.get("total_sign_day"))
+                if new_day <= 0 and info is not None:
+                    new_day = _parse_sign_day(info.get("total_sign_day")) + 1
+                reward = (
+                    await self._fetch_reward(client, state, game, new_day, pacer=pacer)
+                    if new_day > 0
+                    else ""
+                )
             return GameResult(
                 key=key,
                 name=game.name,
@@ -1373,18 +1593,25 @@ class MiyousheProvider:
         game: GameSpec,
         region: str,
         game_uid: str,
+        *,
+        pacer: _RequestPacer | None = None,
     ) -> dict[str, Any] | None:
         query = f"lang=zh-cn&act_id={game.act_id}&region={region}&uid={game_uid}"
-        headers = base_headers()
-        headers["DS"] = generate_ds(query=query)
-        headers["x-rpc-device_id"] = state.device_id
-        headers.update(game.extra_headers)
-        payload, _ = await self._request_json(
+
+        def build_headers() -> dict[str, str]:
+            headers = base_headers()
+            headers["DS"] = generate_ds(query=query)
+            headers["x-rpc-device_id"] = state.device_id
+            headers.update(game.extra_headers)
+            return headers
+
+        payload, _ = await self._paced_request(
             client,
             "GET",
             f"{game.info_url}?{query}",
-            headers=headers,
+            headers=build_headers,
             cookies=state.cookies,
+            pacer=pacer,
         )
         code = _retcode(payload)
         if code == -100 or _looks_auth_error(code, _message(payload)):
@@ -1402,21 +1629,28 @@ class MiyousheProvider:
         state: MiyousheSession,
         game: GameSpec,
         sign_day: int,
+        *,
+        pacer: _RequestPacer | None = None,
     ) -> str:
         if sign_day < 1:
             return ""
         query = f"lang=zh-cn&act_id={game.act_id}"
-        headers = base_headers()
-        headers["DS"] = generate_ds(query=query)
-        headers["x-rpc-device_id"] = state.device_id
-        headers.update(game.extra_headers)
+
+        def build_headers() -> dict[str, str]:
+            headers = base_headers()
+            headers["DS"] = generate_ds(query=query)
+            headers["x-rpc-device_id"] = state.device_id
+            headers.update(game.extra_headers)
+            return headers
+
         try:
-            payload, _ = await self._request_json(
+            payload, _ = await self._paced_request(
                 client,
                 "GET",
                 f"{game.home_url}?{query}",
-                headers=headers,
+                headers=build_headers,
                 cookies=state.cookies,
+                pacer=pacer,
             )
         except Exception:  # noqa: BLE001 - 奖励解析失败不影响签到结果
             return ""
