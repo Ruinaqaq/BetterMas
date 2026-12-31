@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -46,6 +47,41 @@ def rate_limit_delay(response: httpx.Response, attempt: int) -> float:
     if retry_after is not None:
         return retry_after
     return float(2 << attempt) + random.uniform(0, 0.5)
+
+
+def swap_user_agent(headers: Mapping[str, str], user_agent: str) -> dict[str, str]:
+    """返回替换了 User-Agent 的新请求头（大小写不敏感去重，原字典不变）。"""
+
+    updated = {key: value for key, value in headers.items() if key.lower() != "user-agent"}
+    updated["User-Agent"] = user_agent
+    return updated
+
+
+def looks_like_ua_block(response: httpx.Response) -> bool:
+    """响应是否疑似被 User-Agent / WAF 拦截。
+
+    仅用于决定“换一套 UA 档案再试一次”，因此只认典型拦截特征：
+    HTTP 429 明确是频率限制，不算 UA 拦截；HTTP 403 仅在返回非 JSON 页面时
+    算拦截（空响应或 JSON 403 交给调用方按鉴权/业务错误处理）；5xx 与服务端
+    异常一律视为可切换 UA 重试；2xx 返回空壳或非 JSON（通常是 HTML 验证页）也算拦截。
+    """
+
+    if response.status_code == 429:
+        return False
+    text = (response.text or "").strip()
+    if response.status_code == 403:
+        return bool(text) and not text.startswith("{")
+    if response.status_code >= 500:
+        return True
+    if response.status_code >= 400:
+        return False
+    if not text:
+        return True
+    try:
+        response.json()
+    except ValueError:
+        return True
+    return False
 
 
 class SmsCaptchaRequired(ValueError):

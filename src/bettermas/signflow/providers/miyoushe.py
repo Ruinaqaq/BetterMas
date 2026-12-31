@@ -48,7 +48,12 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import SmsCaptchaRequired, resolve_proxy
+from ._common import (
+    SmsCaptchaRequired,
+    looks_like_ua_block,
+    resolve_proxy,
+    swap_user_agent,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.miyoushe")
@@ -116,6 +121,31 @@ BBS_API = "https://bbs-api.miyoushe.com"
 BBS_SALT = "9c7b896d7483e9070b27c55f1959c4d5"
 BBS_APP_VERSION = "2.117.0"
 BBS_UA = "okhttp/4.9.3"
+BBS_FALLBACK_UA = "okhttp/4.12.0"
+APP_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 12; Unspecified Device) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Version/4.0 Chrome/103.0.5060.129 Mobile Safari/537.36 "
+    "miHoYoBBS/2.99.1"
+)
+APP_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 13; 2211133C) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Version/4.0 Chrome/116.0.5845.163 Mobile Safari/537.36 "
+    "miHoYoBBS/2.99.1"
+)
+# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
+UA_FALLBACKS: dict[str, str] = {
+    APP_USER_AGENT: APP_FALLBACK_USER_AGENT,
+    BBS_UA: BBS_FALLBACK_UA,
+}
+
+
+def _fallback_user_agent(headers: Mapping[str, str]) -> str:
+    for key, value in headers.items():
+        if key.lower() == "user-agent":
+            return UA_FALLBACKS.get(str(value).strip(), "")
+    return ""
 SIGN_GIDS = ("2", "5", "6", "8")
 MAX_TASK_COUNT = 20
 
@@ -277,12 +307,7 @@ def base_headers() -> dict[str, str]:
         "Accept": "application/json, text/plain, */*",
         "Origin": "https://webstatic.mihoyo.com",
         "x-rpc-app_version": "2.99.1",
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 12; Unspecified Device) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Version/4.0 Chrome/103.0.5060.129 Mobile Safari/537.36 "
-            "miHoYoBBS/2.99.1"
-        ),
+        "User-Agent": APP_USER_AGENT,
         "x-rpc-client_type": "5",
         "Referer": "https://act.mihoyo.com/",
         "Accept-Encoding": "gzip, deflate",
@@ -785,20 +810,34 @@ class MiyousheProvider:
         request_headers = dict(headers)
         if cookies:
             request_headers["Cookie"] = build_cookie(cookies)
-        try:
-            response = await client.request(
-                method,
-                url,
-                headers=request_headers,
-                content=content,
-                timeout=self._timeout,
-            )
-        except httpx.HTTPError as exc:
-            raise SignError(
-                f"米游社网络请求失败：{exc.__class__.__name__}",
-                code=ERR_NETWORK,
-                retryable=True,
-            ) from exc
+        header_candidates = [request_headers]
+        fallback_ua = _fallback_user_agent(request_headers)
+        if fallback_ua:
+            header_candidates.append(swap_user_agent(request_headers, fallback_ua))
+        response: httpx.Response | None = None
+        for index, candidate_headers in enumerate(header_candidates):
+            try:
+                response = await client.request(
+                    method,
+                    url,
+                    headers=candidate_headers,
+                    content=content,
+                    timeout=self._timeout,
+                )
+            except httpx.HTTPError as exc:
+                raise SignError(
+                    f"米游社网络请求失败：{exc.__class__.__name__}",
+                    code=ERR_NETWORK,
+                    retryable=True,
+                ) from exc
+            if index + 1 < len(header_candidates) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: 米游社接口响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    response.status_code,
+                )
+                continue
+            break
+        assert response is not None
         if response.status_code >= 500:
             raise SignError(
                 f"米游社服务暂不可用（HTTP {response.status_code}）",
@@ -1760,7 +1799,7 @@ class MiyousheProvider:
             raw = f"salt={BBS_SALT}&t={stamp}&r={nonce}"
         return f"{stamp},{nonce},{hashlib.md5(raw.encode('utf-8')).hexdigest()}"
 
-    def _bbs_headers(self, state: MiyousheSession, body: str) -> dict[str, str]:
+    def _bbs_headers(self, state: MiyousheSession, body: str, *, user_agent: str = BBS_UA) -> dict[str, str]:
         cookie = build_cookie(
             {key: value for key, value in state.cookies.items() if key != "login_ticket"}
         )
@@ -1768,7 +1807,7 @@ class MiyousheProvider:
             "Accept": "application/json, text/plain, */*",
             "Accept-Encoding": "gzip",
             "Content-Type": "application/json; charset=UTF-8",
-            "User-Agent": BBS_UA,
+            "User-Agent": user_agent,
             "x-rpc-app_version": BBS_APP_VERSION,
             "x-rpc-client_type": "2",
             "x-rpc-device_id": state.device_id,
@@ -1799,31 +1838,41 @@ class MiyousheProvider:
         body = "" if payload is None else json.dumps(dict(payload), separators=(",", ":"))
         method = "POST" if payload is not None else "GET"
         url = f"{BBS_API}{path}"
-        retries = 0
-        while True:
-            try:
-                response = await client.request(
-                    method,
-                    url,
-                    headers=self._bbs_headers(state, body),
-                    content=body or None,
-                    timeout=self._timeout,
+        response: httpx.Response | None = None
+        for ua_index, user_agent in enumerate((BBS_UA, BBS_FALLBACK_UA)):
+            retries = 0
+            while True:
+                try:
+                    response = await client.request(
+                        method,
+                        url,
+                        headers=self._bbs_headers(state, body, user_agent=user_agent),
+                        content=body or None,
+                        timeout=self._timeout,
+                    )
+                except httpx.HTTPError as exc:
+                    raise SignError(
+                        f"米游币网络请求失败：{exc.__class__.__name__}",
+                        code=ERR_NETWORK,
+                        retryable=True,
+                    ) from exc
+                if response.status_code != 429:
+                    break
+                wait = _parse_retry_after(response.headers.get("Retry-After"))
+                if wait is None:
+                    wait = float(2 << retries) + random.uniform(0, 0.5)
+                if retries >= MAX_RATE_LIMIT_RETRIES or wait > RATE_LIMIT_MAX_WAIT:
+                    raise _CoinFailed("米游币接口限流（HTTP 429），重试后仍未恢复，请稍后再试")
+                retries += 1
+                await self._sleep(wait)
+            if ua_index == 0 and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: 米游币接口响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    response.status_code,
                 )
-            except httpx.HTTPError as exc:
-                raise SignError(
-                    f"米游币网络请求失败：{exc.__class__.__name__}",
-                    code=ERR_NETWORK,
-                    retryable=True,
-                ) from exc
-            if response.status_code != 429:
-                break
-            wait = _parse_retry_after(response.headers.get("Retry-After"))
-            if wait is None:
-                wait = float(2 << retries) + random.uniform(0, 0.5)
-            if retries >= MAX_RATE_LIMIT_RETRIES or wait > RATE_LIMIT_MAX_WAIT:
-                raise _CoinFailed("米游币接口限流（HTTP 429），重试后仍未恢复，请稍后再试")
-            retries += 1
-            await self._sleep(wait)
+                continue
+            break
+        assert response is not None
         # 与蛋挞启动器社区签到一致：HTTP 429 属于频率限制（已在上方退避重试），
         # 只有 HTTP 403、响应头 x-rpc-aigis 或 retcode 1028/1034 才需要人工完成验证。
         if response.status_code == 403 or (

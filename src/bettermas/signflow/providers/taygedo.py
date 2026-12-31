@@ -40,7 +40,9 @@ from ._common import (
     RATE_LIMIT_MAX_RETRIES,
     RATE_LIMIT_MAX_WAIT,
     async_client,
+    looks_like_ua_block,
     rate_limit_delay,
+    swap_user_agent,
 )
 from .base import ProviderContext
 
@@ -87,6 +89,31 @@ COMMUNITY_NAMES = {"1": "幻塔", "2": "异环"}
 APP_VERSION = "1.1.0"
 NATIVE_VERSION = "1.2.5"
 APP_USER_AGENT = "okhttp/4.12.0"
+APP_FALLBACK_USER_AGENT = "okhttp/3.14.9"
+H5_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
+)
+H5_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
+)
+# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
+UA_FALLBACKS: dict[str, str] = {
+    APP_USER_AGENT: APP_FALLBACK_USER_AGENT,
+    H5_USER_AGENT: H5_FALLBACK_USER_AGENT,
+}
+
+
+def _fallback_user_agent(headers: Any) -> str:
+    if not isinstance(headers, dict):
+        return ""
+    for key, value in headers.items():
+        if key.lower() == "user-agent":
+            return UA_FALLBACKS.get(str(value).strip(), "")
+    return ""
+
+
 LOGIN_DS_SECRET = "pUds3dfMkl"
 
 CLOUD_APP_ID = "10597"
@@ -272,10 +299,7 @@ def _h5_headers(access_token: str) -> dict[str, str]:
         "authorization": access_token,
         "origin": "https://webstatic.tajiduo.com",
         "referer": "https://webstatic.tajiduo.com/",
-        "user-agent": (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
-        ),
+        "user-agent": H5_USER_AGENT,
     }
 
 
@@ -303,23 +327,46 @@ class TaygedoProvider:
         url: str,
         **kwargs: Any,
     ) -> httpx.Response:
-        """发送请求；HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试。"""
+        """发送请求。
 
-        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
-            request_kwargs = kwargs
-            headers = kwargs.get("headers")
-            if attempt and isinstance(headers, dict) and headers.get("ds"):
-                # ds 含时间戳，重试前重新生成，避免退避等待后签名过期。
-                request_kwargs = {**kwargs, "headers": {**headers, "ds": _make_ds()}}
-            response = await client.request(method, url, **request_kwargs)
-            if response.status_code != 429:
-                return response
-            if attempt >= RATE_LIMIT_MAX_RETRIES:
-                return response
-            wait = rate_limit_delay(response, attempt)
-            if wait > RATE_LIMIT_MAX_WAIT:
-                return response
-            await self._sleep(wait)
+        - HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试并在重试前刷新 ds；
+        - 响应疑似被 UA / WAF 拦截（403 HTML、5xx、2xx 非 JSON/空壳）时，
+          切到备用 UA 再试一次，避免一次风控页直接判成鉴权失败。
+        """
+
+        headers = kwargs.get("headers")
+        attempts: list[dict[str, Any]] = [kwargs]
+        fallback_ua = _fallback_user_agent(headers)
+        if fallback_ua:
+            attempts.append({**kwargs, "headers": swap_user_agent(headers, fallback_ua)})
+        response: httpx.Response | None = None
+        for index, attempt_kwargs in enumerate(attempts):
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                request_kwargs = attempt_kwargs
+                current_headers = attempt_kwargs.get("headers")
+                if attempt and isinstance(current_headers, dict) and current_headers.get("ds"):
+                    # ds 含时间戳，重试前重新生成，避免退避等待后签名过期。
+                    request_kwargs = {
+                        **attempt_kwargs,
+                        "headers": {**current_headers, "ds": _make_ds()},
+                    }
+                response = await client.request(method, url, **request_kwargs)
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    break
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    break
+                await self._sleep(wait)
+            if index + 1 < len(attempts) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: 塔吉多请求响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    response.status_code,
+                )
+                continue
+            return response
+        assert response is not None
         return response
 
     @property
@@ -532,6 +579,7 @@ class TaygedoProvider:
         return {
             "platform": "android",
             "Content-Type": "application/x-www-form-urlencoded",
+            "user-agent": APP_USER_AGENT,
         }
 
     async def send_login_sms(self, phone: str, device: str) -> str:

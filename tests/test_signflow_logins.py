@@ -1911,6 +1911,96 @@ def test_taygedo_http_429_exhausted_reports_rate_limit(sf):
     assert "频繁" in str(excinfo.value) and "429" in str(excinfo.value)
 
 
+def test_cloud_genshin_api_sends_ua_and_falls_back_on_block(sf):
+    wallet_calls = [0]
+    seen: list[httpx.Request] = []
+    base_handler = _cloud_genshin_handler(
+        wallet_calls,
+        [httpx.Response(403, text="<html>blocked by waf</html>"), (100, 60)],
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return base_handler(request)
+
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    account = _cloud_genshin_account(sf)
+    outcome = asyncio.run(
+        provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_genshin",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+    )
+    assert outcome.results[0].status == sf.state.RESULT_SUCCESS
+    primary_ua, fallback_ua = provider._api_user_agents()
+    wallet_requests = [r for r in seen if r.url.path.endswith("/wallet/wallet/get")]
+    assert len(wallet_requests) >= 2
+    assert wallet_requests[0].headers["user-agent"] == primary_ua
+    assert wallet_requests[0].headers.get("referer")
+    assert wallet_requests[1].headers["user-agent"] == fallback_ua
+    # 后续接口仍显式携带 UA，不再退回 httpx 默认 UA
+    assert all(r.headers.get("user-agent") for r in seen)
+
+
+def test_kuro_request_switches_ua_on_waf_page(sf):
+    waits, sleep = _recording_sleep()
+    provider = sf.kuro.KuroProvider(sleep=sleep)
+    for template, primary, fallback in (
+        (sf.kuro.BBS_HEADERS, sf.kuro.BBS_UA, sf.kuro.BBS_FALLBACK_UA),
+        (sf.kuro.GAME_HEADERS, sf.kuro.GAME_USER_AGENT, sf.kuro.GAME_FALLBACK_USER_AGENT),
+    ):
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            if len(calls) == 1:
+                return httpx.Response(403, text="<html>blocked by waf</html>")
+            return httpx.Response(200, json={"code": "200", "data": {}})
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await provider._request(
+                    client, "GET", "https://api.kurobbs.com/test", headers=dict(template)
+                )
+
+        payload = asyncio.run(run())
+        assert payload["code"] == "200"
+        assert len(calls) == 2
+        assert calls[0].headers["user-agent"] == primary
+        assert calls[1].headers["user-agent"] == fallback
+
+
+def test_taygedo_ua_fallback_and_sms_headers(sf):
+    calls: list[httpx.Request] = []
+    provider = sf.taygedo.TaygedoProvider(sleep=_recording_sleep()[1])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(403, text="<html>blocked by waf</html>")
+        return httpx.Response(200, json={"code": 0, "data": {}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._send(
+                client,
+                "GET",
+                "https://bbs-api.tajiduo.com/test",
+                headers=sf.taygedo._native_headers("acc", "10001", "dev-1"),
+                timeout=5.0,
+            )
+
+    response = asyncio.run(run())
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert calls[0].headers["user-agent"] == sf.taygedo.APP_USER_AGENT
+    assert calls[1].headers["user-agent"] == sf.taygedo.APP_FALLBACK_USER_AGENT
+    assert provider._sms_headers()["user-agent"] == sf.taygedo.APP_USER_AGENT
+
+
 # ── 森空岛 / 明日方舟：HTTP 429 限流退避（不误切 UA 档案） ─────────────────────
 
 

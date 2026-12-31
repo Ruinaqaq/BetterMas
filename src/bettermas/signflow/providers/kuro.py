@@ -33,7 +33,9 @@ from ._common import (
     RATE_LIMIT_MAX_RETRIES,
     RATE_LIMIT_MAX_WAIT,
     async_client,
+    looks_like_ua_block,
     rate_limit_delay,
+    swap_user_agent,
 )
 from .base import ProviderContext
 
@@ -60,10 +62,36 @@ SMS_LOGIN_URL = "https://api.kurobbs.com/user/sdkLogin"
 KURO_CAPTCHA_ID = "3f7e2d848ce0cb7e7d019d621e556ce2"
 SMS_PHONE_PATTERN = r"^1[3-9]\d{9}$"
 
+BBS_UA = "okhttp/3.11.0"
+BBS_FALLBACK_UA = "okhttp/4.12.0"
+GAME_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 13; 2211133C Build/TKQ1.220905.001; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.131 "
+    "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
+)
+GAME_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 14; 23013RK75C Build/UKQ1.230804.001; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 "
+    "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
+)
+# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
+UA_FALLBACKS: dict[str, str] = {
+    BBS_UA: BBS_FALLBACK_UA,
+    GAME_USER_AGENT: GAME_FALLBACK_USER_AGENT,
+}
+
+
+def _fallback_user_agent(headers: dict[str, str]) -> str:
+    for key, value in headers.items():
+        if key.lower() == "user-agent":
+            return UA_FALLBACKS.get(str(value).strip(), "")
+    return ""
+
+
 BBS_HEADERS = {
     "Accept": "*/*",
     "Accept-Language": "zh-CN,zh-Hans;q=0.9",
-    "User-Agent": "okhttp/3.11.0",
+    "User-Agent": BBS_UA,
     "Host": "api.kurobbs.com",
     "Connection": "keep-alive",
     "Content-Type": "application/x-www-form-urlencoded",
@@ -84,11 +112,7 @@ GAME_HEADERS = {
     "Sec-Fetch-Site": "same-site",
     "Sec-Fetch-Mode": "cors",
     "Sec-Fetch-Dest": "empty",
-    "User-Agent": (
-        "Mozilla/5.0 (Linux; Android 13; 2211133C Build/TKQ1.220905.001; wv) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.131 "
-        "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
-    ),
+    "User-Agent": GAME_USER_AGENT,
 }
 LOGIN_HEADERS = {**BBS_HEADERS, "version": "2.2.0", "versioncode": "2200"}
 RISK_MARKERS = ("风控", "安全验证", "短信验证", "需要验证", "频繁", "captcha", "security", "risk")
@@ -294,10 +318,11 @@ class KuroProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._login_post(
+                client,
                 SMS_CODE_URL,
-                headers=headers,
-                data={
+                headers,
+                {
                     "mobile": phone_value,
                     "geeTestData": json.dumps(payload_for_geetest, ensure_ascii=False),
                 },
@@ -322,10 +347,11 @@ class KuroProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._login_post(
+                client,
                 SMS_LOGIN_URL,
-                headers=headers,
-                data={
+                headers,
+                {
                     "mobile": phone_value,
                     "code": code_value,
                     "devCode": str(device),
@@ -369,6 +395,28 @@ class KuroProvider:
             )
         return payload
 
+    async def _login_post(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        headers: dict[str, str],
+        data: dict[str, Any],
+    ) -> httpx.Response:
+        """登录类请求：保持固定头，疑似被 UA 拦截时切备用 UA 再试一次。"""
+
+        attempts = [headers]
+        fallback_ua = _fallback_user_agent(headers)
+        if fallback_ua:
+            attempts.append(swap_user_agent(headers, fallback_ua))
+        response: httpx.Response | None = None
+        for index, attempt_headers in enumerate(attempts):
+            response = await client.post(url, headers=attempt_headers, data=data)
+            if index + 1 < len(attempts) and looks_like_ua_block(response):
+                continue
+            break
+        assert response is not None
+        return response
+
     async def _request(
         self,
         client: httpx.AsyncClient,
@@ -381,27 +429,41 @@ class KuroProvider:
         accepted_codes: tuple[str, ...] = (),
         stage: str = "库街区请求",
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"headers": headers, "timeout": self._timeout}
-        if data is not None:
-            kwargs["data"] = data
-        elif method.upper() == "POST":
-            kwargs["content"] = ""
-        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
-            response = await client.request(method, url, **kwargs)
-            if response.status_code != 429:
-                break
-            if attempt >= RATE_LIMIT_MAX_RETRIES:
-                raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），重试后仍未恢复，请稍后再试")
-            wait = rate_limit_delay(response, attempt)
-            if wait > RATE_LIMIT_MAX_WAIT:
-                raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
-            await self._sleep(wait)
-        # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
-        # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
-        if response.status_code == 401 or (
-            response.status_code == 403 and not (response.text or "").strip()
-        ):
-            raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
+        header_candidates = [headers]
+        fallback_ua = _fallback_user_agent(headers)
+        if fallback_ua:
+            header_candidates.append(swap_user_agent(headers, fallback_ua))
+        response: httpx.Response | None = None
+        for ua_index, attempt_headers in enumerate(header_candidates):
+            kwargs: dict[str, Any] = {"headers": attempt_headers, "timeout": self._timeout}
+            if data is not None:
+                kwargs["data"] = data
+            elif method.upper() == "POST":
+                kwargs["content"] = ""
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                response = await client.request(method, url, **kwargs)
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），重试后仍未恢复，请稍后再试")
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    raise _KuroRiskError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+                await self._sleep(wait)
+            # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
+            # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
+            if response.status_code == 401 or (
+                response.status_code == 403 and not (response.text or "").strip()
+            ):
+                raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
+            if ua_index + 1 < len(header_candidates) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: 库街区请求响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    response.status_code,
+                )
+                continue
+            break
+        assert response is not None
         try:
             payload = response.json()
         except ValueError as exc:

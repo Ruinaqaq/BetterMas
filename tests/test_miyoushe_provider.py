@@ -1247,3 +1247,70 @@ def test_miyoushe_bbs_aigis_header_marks_verification(sfmys):
     assert coin.status == sfmys.state.RESULT_RISK
     assert blocked and account.coin_blocked_on == blocked[0]
     assert state["missions_calls"] == 1
+
+
+def test_miyoushe_request_json_switches_ua_on_waf_page(sfmys):
+    mys = sfmys.miyoushe
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(403, text="<html>blocked by waf</html>")
+        return _json({"retcode": 0, "message": "OK", "data": {}})
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+
+    async def run():
+        async with provider._client() as client:
+            return await provider._request_json(
+                client,
+                "GET",
+                "https://api-takumi.mihoyo.com/event/luna/info",
+                headers=mys.base_headers(),
+            )
+
+    payload, _ = __import__("asyncio").run(run())
+    assert payload["retcode"] == 0
+    assert len(calls) == 2
+    assert calls[0].headers["user-agent"] == mys.APP_USER_AGENT
+    assert calls[1].headers["user-agent"] == mys.APP_FALLBACK_USER_AGENT
+
+
+def test_miyoushe_bbs_request_switches_ua_on_waf_page(sfmys):
+    mys = sfmys.miyoushe
+    seen_uas: list[str] = []
+    ok = _json(
+        {
+            "retcode": 0,
+            "message": "OK",
+            "data": {
+                "missions": [{"mission_key": "continuous_sign", "threshold": "3"}]
+            },
+        }
+    )
+
+    def missions(call: int, request: httpx.Request) -> httpx.Response:
+        seen_uas.append(request.headers.get("user-agent", ""))
+        if call == 1:
+            return httpx.Response(403, text="<html>blocked by waf</html>")
+        return ok
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_SUCCESS
+    assert seen_uas[:2] == [mys.BBS_UA, mys.BBS_FALLBACK_UA]
+    assert state["missions_calls"] == 2
+    assert blocked == []

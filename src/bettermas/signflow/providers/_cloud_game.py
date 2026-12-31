@@ -33,7 +33,9 @@ from ._common import (
     RATE_LIMIT_MAX_RETRIES,
     RATE_LIMIT_MAX_WAIT,
     async_client,
+    looks_like_ua_block,
     rate_limit_delay,
+    swap_user_agent,
 )
 from .base import ProviderContext
 
@@ -42,6 +44,11 @@ logger = logging.getLogger("bettermas.signflow.providers.cloud_game")
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+)
+# 备用 UA 档案：与蛋挞启动器云游戏签到一致的 Chrome 99 UA，主 UA 被 WAF 拦截时切换重试。
+CLOUD_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/99.0.4844.84 Safari/537.36"
 )
 # 与蛋挞启动器云游戏签到一致：钱包入账可能比确认通知落后数秒，
 # 未检测到新增时长且剩余免费时长较少时，等待 3–6 秒再复查一次钱包。
@@ -300,8 +307,19 @@ class CloudGameProviderBase:
     async def _sleep(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
 
+    def _api_user_agents(self) -> tuple[str, ...]:
+        primary = str(self.USER_AGENT or DEFAULT_USER_AGENT)
+        if CLOUD_FALLBACK_USER_AGENT == primary:
+            return (primary,)
+        return (primary, CLOUD_FALLBACK_USER_AGENT)
+
     def _api_headers(self, credential: str, raw: str) -> dict[str, str]:
-        return {"x-rpc-combo_token": credential}
+        return {
+            "Accept": "*/*",
+            "User-Agent": str(self.USER_AGENT or DEFAULT_USER_AGENT),
+            "Referer": self.REFERER or "https://app.mihoyo.com",
+            "x-rpc-combo_token": credential,
+        }
 
     async def _prepare_credential(
         self, client: httpx.AsyncClient, raw: str
@@ -337,11 +355,18 @@ class CloudGameProviderBase:
         }
         if self.WEB_EXTRA_HEADERS:
             headers.update(self.WEB_EXTRA_HEADERS)
-        response = await client.post(
-            self.WEB_LOGIN_URL,
-            headers=headers,
-            json={"app_id": self.APP_ID, "channel_id": self.CHANNEL_ID},
-        )
+        response = None
+        ua_candidates = self._api_user_agents()
+        for index, user_agent in enumerate(ua_candidates):
+            response = await client.post(
+                self.WEB_LOGIN_URL,
+                headers={**headers, "User-Agent": user_agent},
+                json={"app_id": self.APP_ID, "channel_id": self.CHANNEL_ID},
+            )
+            if index + 1 < len(ua_candidates) and looks_like_ua_block(response):
+                logger.info("bettermas.signflow: %s Web 登录疑似被 UA 拦截，切换备用 UA 重试", self.LABEL)
+                continue
+            break
         payload = json_or_raise(response, f"{self.LABEL} Web 登录")
         if str(payload.get("retcode")).strip() in self.AUTH_EXPIRED:
             raise _AuthError(f"米游社凭据已失效，无法登录{self.LABEL}")
@@ -437,37 +462,48 @@ class CloudGameProviderBase:
         *,
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
-            response = await client.request(
-                method, url, headers=headers, json=json_body, timeout=self._timeout
-            )
-            if response.status_code != 429:
-                break
-            if attempt >= RATE_LIMIT_MAX_RETRIES:
-                raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），重试后仍未恢复，请稍后再试")
-            wait = rate_limit_delay(response, attempt)
-            if wait > RATE_LIMIT_MAX_WAIT:
-                raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试")
-            await self._sleep(wait)
-        if response.headers.get("x-rpc-aigis") not in (None, "", "{}"):
-            raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试")
-        text = response.text.strip()
-        if not text:
-            raise _RiskError(f"{self.LABEL}接口返回空响应，疑似被风控")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise _RiskError(f"{self.LABEL}接口返回非 JSON 内容，疑似被风控") from exc
-        if not isinstance(payload, dict):
-            raise ValueError(f"{self.LABEL}接口返回数据格式无效")
-        retcode = str(payload.get("retcode")).strip()
-        if retcode in self.AUTH_EXPIRED:
-            raise _AuthError(f"{self.LABEL} combo token 已失效，请重新获取")
-        if retcode in self.RISK_CODES:
-            raise _RiskError(f"{self.LABEL}接口触发风控（错误码 {payload.get('retcode', '未知')}）")
-        if retcode not in ("0", "None"):
-            raise _BusinessError(f"{self.LABEL}接口失败（错误码 {payload.get('retcode', '未知')}）")
-        return payload
+        ua_candidates = self._api_user_agents()
+        for ua_index, user_agent in enumerate(ua_candidates):
+            request_headers = swap_user_agent(headers, user_agent)
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                response = await client.request(
+                    method, url, headers=request_headers, json=json_body, timeout=self._timeout
+                )
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），重试后仍未恢复，请稍后再试")
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    raise _RiskError(f"{self.LABEL}接口触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+                await self._sleep(wait)
+            if response.headers.get("x-rpc-aigis") not in (None, "", "{}"):
+                raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试")
+            if ua_index + 1 < len(ua_candidates) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: %s 接口响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    self.LABEL,
+                    response.status_code,
+                )
+                continue
+            text = response.text.strip()
+            if not text:
+                raise _RiskError(f"{self.LABEL}接口返回空响应，疑似被风控")
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise _RiskError(f"{self.LABEL}接口返回非 JSON 内容，疑似被风控") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"{self.LABEL}接口返回数据格式无效")
+            retcode = str(payload.get("retcode")).strip()
+            if retcode in self.AUTH_EXPIRED:
+                raise _AuthError(f"{self.LABEL} combo token 已失效，请重新获取")
+            if retcode in self.RISK_CODES:
+                raise _RiskError(f"{self.LABEL}接口触发风控（错误码 {payload.get('retcode', '未知')}）")
+            if retcode not in ("0", "None"):
+                raise _BusinessError(f"{self.LABEL}接口失败（错误码 {payload.get('retcode', '未知')}）")
+            return payload
+        raise _RiskError(f"{self.LABEL}接口请求失败")
 
 
 __all__ = [
