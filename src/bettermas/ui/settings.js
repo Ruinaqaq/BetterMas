@@ -57,6 +57,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
     }
   }
 
+  function prefersReducedMotion() {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      )
+    } catch (error) {
+      return false
+    }
+  }
+
   const FOCUS_SETTING_KEYS = ['autoLogin', 'resolution', 'ime', 'activity', 'log', 'signflow', 'recorder', 'qqbot']
 
   function readFocusSettingKey() {
@@ -3603,6 +3615,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function triggerShake() {
         if (shakeTimer) clearTimeout(shakeTimer)
         shaking.value = false
+        if (prefersReducedMotion()) return
         requestAnimationFrame(() => {
           shaking.value = true
           shakeTimer = setTimeout(() => {
@@ -3919,6 +3932,15 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           toTransform,
           done,
         } = config
+        if (prefersReducedMotion()) {
+          clearCollapseMotionStyles(el)
+          if (kind === 'enter') done()
+          else {
+            delete el.dataset.motion
+            done()
+          }
+          return
+        }
         el.dataset.motion = kind
         el.style.height = `${Math.max(0, Math.round(fromHeight))}px`
         el.style.opacity = String(fromOpacity)
@@ -4485,6 +4507,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
 
         const onWheel = event => {
+          if (prefersReducedMotion()) return
           if (event.defaultPrevented || event.ctrlKey || event.metaKey) return
           if (event.shiftKey) return
           if (!isOwnedWheelTarget(event.target)) return
@@ -4551,6 +4574,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let disposeScrollReveal = null
       function installScrollReveal() {
         if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+        if (prefersReducedMotion()) return () => {}
         if (typeof IntersectionObserver !== 'function') return () => {}
         if (typeof Element === 'undefined' || typeof Element.prototype.animate !== 'function') return () => {}
 
@@ -4580,6 +4604,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             el.style.opacity = ''
             el.style.transform = ''
             el.style.willChange = ''
+          }
+          if (prefersReducedMotion()) {
+            clearInline()
+            return
           }
           try {
             const animation = el.animate(
@@ -4617,6 +4645,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         )
 
         const observeCards = () => {
+          if (prefersReducedMotion()) return
           document.querySelectorAll(CARD_SELECTOR).forEach(card => {
             if (animated.has(card) || observed.has(card)) return
             observed.add(card)
@@ -4706,17 +4735,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         } catch {
           card.scrollIntoView()
         }
-
-        await new Promise(resolve => {
-          focusExpandResolve = resolve
-          focusExpandTimer = window.setTimeout(() => {
-            focusExpandTimer = null
-            focusExpandResolve = null
-            resolve()
-          }, 600)
-        })
-        if (disposed || !card.isConnected) return
-        focusExpandingKey.value = key
+        const reduceMotion = prefersReducedMotion()
+        if (!reduceMotion) {
+          await new Promise(resolve => {
+            focusExpandResolve = resolve
+            focusExpandTimer = window.setTimeout(() => {
+              focusExpandTimer = null
+              focusExpandResolve = null
+              resolve()
+            }, 600)
+          })
+          if (disposed || !card.isConnected) return
+          focusExpandingKey.value = key
+        }
         if (key === 'autoLogin') {
           expanded.value = true
         } else if (key === 'qqbot') {
@@ -4727,6 +4758,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         await nextTick()
         if (disposed || !card.isConnected) return
+        if (reduceMotion) return
         card.classList.remove('is-focus-flash')
         void card.offsetWidth
         card.classList.add('is-focus-flash')
