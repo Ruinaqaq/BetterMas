@@ -81,6 +81,10 @@ def parse_cookie(raw: str) -> dict[str, str]:
 
 
 def json_or_raise(response: httpx.Response, stage: str) -> dict[str, Any]:
+    if response.status_code == 429:
+        raise _RateLimitError(f"{stage}触发限流（HTTP 429），请稍后再试")
+    if response.status_code >= 500:
+        raise _ServerError(f"{stage}服务异常（HTTP {response.status_code}），请稍后再试")
     try:
         payload = response.json()
     except ValueError as exc:
@@ -124,6 +128,10 @@ class _RiskError(ValueError):
 
 class _RateLimitError(ValueError):
     """HTTP 429 限流耗尽：属于可重试的平台失败，不等同于风控验证码。"""
+
+
+class _ServerError(ValueError):
+    """HTTP 5xx、空响应或非风控非 JSON 响应：属于可重试的瞬时故障。"""
 
 
 def _wallet_gained(
@@ -321,6 +329,8 @@ class CloudGameProviderBase:
             raise
         except _RateLimitError as exc:
             raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
+        except _ServerError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _RiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except _AuthError as exc:
@@ -391,15 +401,30 @@ class CloudGameProviderBase:
         response = None
         ua_candidates = self._api_user_agents()
         for index, user_agent in enumerate(ua_candidates):
-            response = await client.post(
-                self.WEB_LOGIN_URL,
-                headers={**headers, "User-Agent": user_agent},
-                json={"app_id": self.APP_ID, "channel_id": self.CHANNEL_ID},
-            )
+            request_headers = {**headers, "User-Agent": user_agent}
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                response = await client.post(
+                    self.WEB_LOGIN_URL,
+                    headers=request_headers,
+                    json={"app_id": self.APP_ID, "channel_id": self.CHANNEL_ID},
+                )
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    raise _RateLimitError(
+                        f"{self.LABEL} Web 登录触发限流（HTTP 429），重试后仍未恢复，请稍后再试"
+                    )
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    raise _RateLimitError(
+                        f"{self.LABEL} Web 登录触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试"
+                    )
+                await self._sleep(wait)
             if index + 1 < len(ua_candidates) and looks_like_ua_block(response):
                 logger.info("bettermas.signflow: %s Web 登录疑似被 UA 拦截，切换备用 UA 重试", self.LABEL)
                 continue
             break
+        assert response is not None
         payload = json_or_raise(response, f"{self.LABEL} Web 登录")
         if str(payload.get("retcode")).strip() in self.AUTH_EXPIRED:
             raise _AuthError(f"米游社凭据已失效，无法登录{self.LABEL}")
@@ -519,15 +544,37 @@ class CloudGameProviderBase:
                     response.status_code,
                 )
                 continue
+            if response.status_code >= 500:
+                raise _ServerError(
+                    f"{self.LABEL}接口服务异常（HTTP {response.status_code}），请稍后再试"
+                )
             text = response.text.strip()
             if not text:
-                raise _RiskError(f"{self.LABEL}接口返回空响应，疑似被风控")
+                raise _ServerError(
+                    f"{self.LABEL}接口返回空响应（HTTP {response.status_code}），请稍后再试"
+                )
             try:
                 payload = response.json()
             except ValueError as exc:
-                raise _RiskError(f"{self.LABEL}接口返回非 JSON 内容，疑似被风控") from exc
+                lowered = text.lower()
+                if any(
+                    marker in lowered
+                    for marker in (
+                        "captcha",
+                        "geetest",
+                        "验证码",
+                        "人机验证",
+                        "风控",
+                        "安全验证",
+                        "challenge",
+                    )
+                ):
+                    raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试") from exc
+                raise _ServerError(
+                    f"{self.LABEL}接口返回非 JSON 响应（HTTP {response.status_code}），请稍后再试"
+                ) from exc
             if not isinstance(payload, dict):
-                raise ValueError(f"{self.LABEL}接口返回数据格式无效")
+                raise _ServerError(f"{self.LABEL}接口返回数据格式无效")
             retcode = str(payload.get("retcode")).strip()
             if retcode in self.AUTH_EXPIRED:
                 raise _AuthError(f"{self.LABEL} combo token 已失效，请重新获取")

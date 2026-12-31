@@ -22,6 +22,7 @@ from .providers.skland import (
     PLAYER_INFO_URL,
     SIGNED_PROFILES,
     _AuthExpired,
+    _RateLimitError,
     _UaState,
     _cred_by_code,
     _device_id,
@@ -197,6 +198,9 @@ class ArknightsService:
         if not relogin and credential["cred"] and credential["token"]:
             try:
                 return await self._refresh(client, device, credential), False
+            except _RateLimitError:
+                # 续期限流是临时平台故障，不是凭据失效；继续上抛为可重试失败。
+                raise
             except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
                 pass
         if credential["oauthToken"]:

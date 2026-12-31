@@ -1100,6 +1100,9 @@ class SklandProvider:
         if not relogin and credential["cred"] and credential["token"]:
             try:
                 return await self._refresh(client, credential), False
+            except _RateLimitError:
+                # 续期限流是临时平台故障，不是凭据失效；继续上抛为可重试失败。
+                raise
             except Exception:  # noqa: BLE001 - 续期失败时退回用 OAuth Token 重签
                 logger.info("bettermas.signflow: 森空岛 signToken 续期失败，尝试重新换取 cred")
         if credential["oauthToken"]:

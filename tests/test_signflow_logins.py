@@ -2381,3 +2381,220 @@ def test_skland_sms_send_does_not_retry_with_fallback_ua_on_5xx(sf, monkeypatch)
     with pytest.raises(ValueError):
         asyncio.run(provider.send_login_sms("13800138000", "device-1"))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "rate_limit_response",
+    [
+        httpx.Response(
+            429,
+            headers={"Retry-After": "1"},
+            json={"retcode": -1, "message": "too many requests"},
+        ),
+        httpx.Response(
+            429,
+            headers={"Retry-After": "1"},
+            text="<html>too many requests</html>",
+        ),
+    ],
+    ids=["json-429", "html-429"],
+)
+def test_cloud_genshin_web_login_rate_limit_retries_then_succeeds(
+    sf, rate_limit_response
+):
+    web_login_calls = 0
+    wallet_calls = [0]
+    waits, sleep = _recording_sleep()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal web_login_calls
+        path = request.url.path
+        if path.endswith("/combo/granter/login/webLogin"):
+            web_login_calls += 1
+            if web_login_calls == 1:
+                return rate_limit_response
+            return httpx.Response(
+                200,
+                json={
+                    "retcode": 0,
+                    "data": {"combo_token": "ct-cookie", "open_id": "open-cookie"},
+                },
+            )
+        if path.endswith("/wallet/wallet/get"):
+            wallet_calls[0] += 1
+            return _wallet_response(100 if wallet_calls[0] == 1 else 160, 0)
+        if path.endswith("/gamer/api/listNotifications"):
+            return httpx.Response(
+                200, json={"retcode": 0, "message": "OK", "data": {"list": []}}
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    provider._sleep = sleep
+    account = sf.accounts.AccountRecord(
+        uid="u-cloud-cookie",
+        name="云玩家",
+        MiyousheToken="cookie_token=abc; ltuid=42",
+    )
+    outcome = asyncio.run(
+        provider.sign(
+            sf.providers.ProviderContext(
+                provider="cloud_genshin",
+                account=account,
+                target=provider.build_targets(account)[0],
+            )
+        )
+    )
+    result = outcome.results[0]
+    assert result.status == sf.state.RESULT_SUCCESS
+    assert result.reward == "新增 1 小时"
+    assert web_login_calls == 2
+    assert waits == [1.0]
+
+
+@pytest.mark.parametrize(
+    "rate_limit_response",
+    [
+        httpx.Response(
+            429,
+            headers={"Retry-After": "1"},
+            json={"retcode": -1, "message": "too many requests"},
+        ),
+        httpx.Response(
+            429,
+            headers={"Retry-After": "1"},
+            text="<html>too many requests</html>",
+        ),
+    ],
+    ids=["json-429", "html-429"],
+)
+def test_cloud_genshin_web_login_rate_limit_exhausted_is_retryable_platform_error(
+    sf, rate_limit_response
+):
+    web_login_calls = 0
+    waits, sleep = _recording_sleep()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal web_login_calls
+        web_login_calls += 1
+        return rate_limit_response
+
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    provider._sleep = sleep
+    account = sf.accounts.AccountRecord(
+        uid="u-cloud-cookie-limit",
+        name="云玩家",
+        MiyousheToken="cookie_token=abc; ltuid=42",
+    )
+    with pytest.raises(sf.state.SignError) as excinfo:
+        asyncio.run(
+            provider.sign(
+                sf.providers.ProviderContext(
+                    provider="cloud_genshin",
+                    account=account,
+                    target=provider.build_targets(account)[0],
+                )
+            )
+        )
+    assert excinfo.value.code == sf.state.ERR_PLATFORM
+    assert excinfo.value.retryable is True
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert web_login_calls == 3
+    assert waits == [1.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    "error_response",
+    [
+        httpx.Response(500, text="<html>internal server error</html>"),
+        httpx.Response(200, text="<html>maintenance</html>"),
+        httpx.Response(200, text=""),
+    ],
+    ids=["500-html", "200-html", "200-empty"],
+)
+def test_cloud_genshin_server_or_non_json_response_is_retryable_platform_error(
+    sf, error_response
+):
+    wallet_calls = [0]
+    seen: list[httpx.Request] = []
+    base_handler = _cloud_genshin_handler(wallet_calls, [error_response])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return base_handler(request)
+
+    provider = sf.cloud.CloudGenshinProvider(transport=httpx.MockTransport(handler))
+    account = _cloud_genshin_account(sf)
+    with pytest.raises(sf.state.SignError) as excinfo:
+        asyncio.run(
+            provider.sign(
+                sf.providers.ProviderContext(
+                    provider="cloud_genshin",
+                    account=account,
+                    target=provider.build_targets(account)[0],
+                )
+            )
+        )
+    # 瞬时 5xx/空响应/非风控非 JSON 响应应为可重试平台错误，不能占用次日验证码等待周期
+    assert excinfo.value.code == sf.state.ERR_PLATFORM
+    assert excinfo.value.retryable is True
+    assert excinfo.value.code != sf.state.ERR_CAPTCHA
+    wallet_requests = [r for r in seen if r.url.path.endswith("/wallet/wallet/get")]
+    assert len(wallet_requests) == 2
+    assert (
+        wallet_requests[0].headers.get("user-agent")
+        != wallet_requests[1].headers.get("user-agent")
+    )
+
+
+def test_skland_sign_cred_only_refresh_rate_limit_is_retryable_platform_error(
+    sf, monkeypatch
+):
+    paths: list[str] = []
+
+    async def fake_device_id(_client, *, force=False):
+        return "Bdevice-skland"
+
+    monkeypatch.setattr(sf.skland, "_device_id", fake_device_id)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        paths.append(path)
+        if request.method == "HEAD":
+            return httpx.Response(
+                200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"}
+            )
+        if path == "/api/v1/game/player/binding":
+            return httpx.Response(
+                200, json={"code": 10000, "message": "请求异常", "data": None}
+            )
+        if path == "/api/v1/auth/refresh":
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        if path == "/user/oauth2/v2/grant":
+            raise AssertionError("cred-only 凭据不应尝试 OAuth 重签")
+        return httpx.Response(404)
+
+    provider = sf.skland.SklandProvider(
+        transport=httpx.MockTransport(handler), sleep=lambda _seconds: None
+    )
+    account = sf.accounts.AccountRecord(
+        uid="u-skland-cred-only",
+        name="Vicky718",
+        SklandToken=json.dumps(
+            {"cred": "cred-1", "token": "old-sign-token", "userId": "uid-1"}
+        ),
+        game_switches={"skland:endfield": False},
+    )
+    ctx = sf.providers.ProviderContext(
+        provider="skland",
+        account=account,
+        target=provider.build_targets(account)[0],
+    )
+    with pytest.raises(sf.state.SignError) as excinfo:
+        asyncio.run(provider.sign(ctx))
+    assert excinfo.value.code == sf.state.ERR_PLATFORM
+    assert excinfo.value.retryable is True
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert paths.count("/api/v1/game/player/binding") == 1
+    assert paths.count("/api/v1/auth/refresh") == 1
+    assert "/user/oauth2/v2/grant" not in paths

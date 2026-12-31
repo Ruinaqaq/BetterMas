@@ -514,6 +514,54 @@ def test_arknights_service_reissues_cred_after_refresh_then_10002(sf, tmp_path, 
     assert json.loads(updated)["cred"] == "fresh-cred"
 
 
+def test_arknights_service_cred_only_refresh_rate_limit_is_not_auth_failure(
+    sf, tmp_path, monkeypatch
+):
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        paths.append(path)
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"})
+        if path.endswith("/binding"):
+            return httpx.Response(
+                200, json={"code": 10000, "message": "请求异常", "data": None}
+            )
+        if path == "/api/v1/auth/refresh":
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        if path == "/user/oauth2/v2/grant":
+            raise AssertionError("cred-only 凭据不应尝试 OAuth 重签")
+        return httpx.Response(404)
+
+    async def fake_device(client):
+        return "B-test-device"
+
+    async def fake_sync(client):
+        return None
+
+    monkeypatch.setattr(sf.arknights, "_device_id", fake_device)
+    monkeypatch.setattr(sf.arknights, "_sync_server_time", fake_sync)
+    monkeypatch.setattr(sf.skland, "_server_clock", None)
+
+    service = sf.service.SignFlowService(tmp_path, codec=_FakeCodec())
+    raw = json.dumps({"cred": "cred1", "token": "tok1", "userId": "uid-1"})
+    service.accounts.upsert(
+        sf.accounts.AccountRecord(uid="u1", name="账号一", SklandToken=raw),
+        persist=False,
+    )
+    arknights = sf.arknights.ArknightsService(
+        service, transport=httpx.MockTransport(handler), sleep=lambda _seconds: None
+    )
+    cache = arknights._account_cache("u1", raw)
+    with pytest.raises(sf.skland._RateLimitError) as excinfo:
+        asyncio.run(arknights._fetch("u1", raw, cache))
+    assert not isinstance(excinfo.value, sf.skland._AuthExpired)
+    assert "429" in str(excinfo.value)
+    assert paths.count("/api/v1/auth/refresh") == 1
+    assert "/user/oauth2/v2/grant" not in paths
+
+
 def test_arknights_service_signed_get_rate_limit_retries(sf):
     calls: list[httpx.Request] = []
     waits: list[float] = []
