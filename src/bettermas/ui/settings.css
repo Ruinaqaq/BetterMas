@@ -521,16 +521,6 @@ html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
   font-size: 12px;
 }
 
-.bettermas-sf-editor-token-login {
-  position: relative;
-  width: 104px;
-  height: 32px;
-}
-
-.bettermas-sf-editor-token-login .bettermas-sf-editor-token-qr.ant-btn {
-  width: 100%;
-}
-
 .bettermas-sf-editor-token-switch {
   position: absolute;
   right: 0;
@@ -736,8 +726,7 @@ html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
   }
 
   .bettermas-sf-editor-token-qr.ant-btn,
-  .bettermas-sf-editor-token-qr-slot,
-  .bettermas-sf-editor-token-login {
+  .bettermas-sf-editor-token-qr-slot {
     width: 96px;
   }
 
@@ -3101,6 +3090,31 @@ html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
     outline: none;
   }
 
+  .bettermas-sf-token--invalid {
+    border-color: var(--ant-color-error-border, #ffa39e);
+    background: var(--ant-color-error-bg, #fff1f0);
+    color: var(--ant-color-error, #cf1322);
+  }
+
+  .bettermas-sf-account-warning--credential {
+    border-color: var(--ant-color-error-border, #ffa39e);
+    background: var(--ant-color-error-bg, #fff1f0);
+    color: var(--ant-color-error, #cf1322);
+  }
+
+  .bettermas-sf-pwd {
+    display: flex;
+    flex-direction: column;
+    gap: var(--bm-space-4);
+  }
+
+  .bettermas-sf-pwd-desc {
+    margin: 0;
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+  }
+
   .bettermas-sf-token-label {
     font-weight: 500;
   }
@@ -3473,6 +3487,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 
 .bettermas-sf-editor-modal .bettermas-sf-editor-actions .ant-btn:not(.ant-btn-primary),
 .bettermas-sf-sms-modal .bettermas-sf-sms-actions .ant-btn:not(.ant-btn-primary),
+.bettermas-sf-pwd-modal .bettermas-sf-sms-actions .ant-btn:not(.ant-btn-primary),
 .bettermas-modal .ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous) {
   border-color: transparent !important;
   background: transparent !important;
@@ -3482,6 +3497,7 @@ body .bettermas-inline-control.bettermas-inline-control--invalid > .ant-input-af
 
 .bettermas-sf-editor-modal .bettermas-sf-editor-actions .ant-btn:not(.ant-btn-primary):not(:disabled):hover,
 .bettermas-sf-sms-modal .bettermas-sf-sms-actions .ant-btn:not(.ant-btn-primary):not(:disabled):hover,
+.bettermas-sf-pwd-modal .bettermas-sf-sms-actions .ant-btn:not(.ant-btn-primary):not(:disabled):hover,
 .bettermas-modal .ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(:disabled):hover {
   background: var(--ant-color-fill-tertiary, #f5f5f5) !important;
   color: var(--ant-color-text, #262626) !important;
@@ -5951,7 +5967,7 @@ html.dark .bettermas-sf-editor-section {
   white-space: nowrap;
   pointer-events: none;
   user-select: none;
-  transform: translateY(calc(24px - 50%)) scale(1);
+  transform: translateY(calc(var(--bm-float-height) / 2 - 50%)) scale(1);
   transform-origin: left center;
   transition:
     transform var(--bm-float-dur) var(--bm-float-ease),
@@ -6051,6 +6067,46 @@ html.dark .bettermas-sf-editor-section {
 
 .bettermas-sf-editor-token {
   grid-template-columns: minmax(0, 1fr) 104px;
+}
+
+/* 桌面端宿主给弹窗正文加了 overflow-y:auto，正文首行若是浮动标签输入框，
+   上浮到边框上的标签会被滚动容器裁掉；给正文留出上浮空间并等量收紧标题间距。 */
+.bettermas-sf-sms-modal .ant-modal-body {
+  padding-top: 6px;
+}
+
+.bettermas-sf-sms-modal .ant-modal-header {
+  margin-bottom: calc(var(--bm-space-4) - 6px);
+}
+
+/* 塔吉多账号密码登录弹窗：与短信/扫码弹窗共用同一套视觉样式 */
+.bettermas-sf-pwd-desc {
+  margin: 0;
+  color: var(--ant-color-text-secondary, #595959);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+}
+
+/* 账号凭据行：输入框与「验证码登录」按钮统一为 40px 紧凑高度并上下对齐 */
+.bettermas-sf-editor-token {
+  align-items: end;
+  --bm-float-height: 40px;
+}
+
+.bettermas-sf-editor-token .bettermas-float-field > .ant-input-affix-wrapper > .ant-input {
+  height: 100%;
+  min-height: 0;
+}
+
+.bettermas-sf-editor-token-qr.ant-btn {
+  height: 40px;
+  border-radius: var(--bm-radius-sm);
+}
+
+.bettermas-sf-editor-token-qr-slot {
+  align-self: end;
+  height: 40px;
 }
 
 @media (max-width: 720px) {

@@ -500,7 +500,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         { field: 'SklandToken', labelKey: 'settings.signflow.token.skland', platform: 'skland', qrPlatform: 'skland', smsPlatform: 'skland' },
         { field: 'MiyousheToken', labelKey: 'settings.signflow.token.miyoushe', platform: 'miyoushe', qrPlatform: 'miyoushe', smsPlatform: 'miyoushe' },
         { field: 'KuroToken', labelKey: 'settings.signflow.token.kuro', platform: 'kuro', smsPlatform: 'kuro' },
-        { field: 'TaygedoToken', labelKey: 'settings.signflow.token.taygedo', platform: 'taygedo', smsPlatform: 'taygedo' },
+        { field: 'TaygedoToken', labelKey: 'settings.signflow.token.taygedo', platform: 'taygedo', smsPlatform: 'taygedo', passwordLogin: true },
       ]
 
       const SIGNFLOW_PROVIDER_CREDENTIAL = { cloud_genshin: 'miyoushe', cloud_starrail: 'miyoushe' }
@@ -528,6 +528,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         kuroCoin: false,
         taygedoCoin: false,
         notify: true,
+        captchaAuto: true,
+        autoRefreshCredentials: true,
+        refreshingCredentials: '',
+        pwd: {
+          open: false,
+          platform: '',
+          phone: '',
+          password: '',
+          busy: false,
+          message: '',
+        },
         data: null,
         editor: null,
         editorSaving: false,
@@ -1395,6 +1406,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           kuroCoin: Boolean(signflow.kuroCoin),
           taygedoCoin: Boolean(signflow.taygedoCoin),
           notify: Boolean(signflow.notify),
+          captchaAuto: Boolean(signflow.captchaAuto),
+          autoRefreshCredentials: Boolean(signflow.autoRefreshCredentials),
         })
       }
 
@@ -1419,6 +1432,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.kuroCoin = Boolean(source.kuroCoin)
         signflow.taygedoCoin = Boolean(source.taygedoCoin)
         signflow.notify = source.notify !== undefined ? Boolean(source.notify) : true
+        signflow.captchaAuto = source.captchaAuto !== undefined ? Boolean(source.captchaAuto) : true
+        signflow.autoRefreshCredentials =
+          source.autoRefreshCredentials !== undefined
+            ? Boolean(source.autoRefreshCredentials)
+            : true
         behaviorBaseline.signflow = signflowSnapshot()
         behaviorLeaveAlert.signflow = false
         behaviorAutoError.signflow = ''
@@ -1480,18 +1498,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         behaviorSaving.signflow = true
         behaviorAutoError.signflow = ''
         try {
-          const saved = await panel.saveConfig(
-            [
-              { group: 'SignFlow', field: 'Enabled', value: Boolean(signflow.enabled) },
-              { group: 'SignFlow', field: 'AutoOnStartup', value: Boolean(signflow.autoOnStartup) },
-              { group: 'SignFlow', field: 'AutoOnScriptRun', value: Boolean(signflow.autoOnScriptRun) },
-              { group: 'SignFlow', field: 'MiyousheCoin', value: Boolean(signflow.miyousheCoin) },
-              { group: 'SignFlow', field: 'KuroCoin', value: Boolean(signflow.kuroCoin) },
-              { group: 'SignFlow', field: 'TaygedoCoin', value: Boolean(signflow.taygedoCoin) },
-              { group: 'SignFlow', field: 'Notify', value: Boolean(signflow.notify) },
-            ],
-            'commit'
-          )
+          const updates = [
+            { group: 'SignFlow', field: 'Enabled', value: Boolean(signflow.enabled) },
+            { group: 'SignFlow', field: 'AutoOnStartup', value: Boolean(signflow.autoOnStartup) },
+            { group: 'SignFlow', field: 'AutoOnScriptRun', value: Boolean(signflow.autoOnScriptRun) },
+            { group: 'SignFlow', field: 'MiyousheCoin', value: Boolean(signflow.miyousheCoin) },
+            { group: 'SignFlow', field: 'KuroCoin', value: Boolean(signflow.kuroCoin) },
+            { group: 'SignFlow', field: 'TaygedoCoin', value: Boolean(signflow.taygedoCoin) },
+            { group: 'SignFlow', field: 'Notify', value: Boolean(signflow.notify) },
+            { group: 'SignFlow', field: 'CaptchaAuto', value: Boolean(signflow.captchaAuto) },
+            {
+              group: 'SignFlow',
+              field: 'AutoRefreshCredentials',
+              value: Boolean(signflow.autoRefreshCredentials),
+            },
+          ]
+          const saved = await panel.saveConfig(updates, 'commit')
           dismissHostMessage()
           if (!saved?.ok) {
             throw new Error(saved?.message || t('settings.behavior.saveFailed'))
@@ -1509,6 +1531,99 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           return false
         } finally {
           behaviorSaving.signflow = false
+        }
+      }
+
+      async function refreshSignflowCredentials(account) {
+        const uid = String(account?.uid || '')
+        if (!uid || signflow.refreshingCredentials) return
+        signflow.refreshingCredentials = uid
+        try {
+          const result = await panel.request('POST', '/signflow/credentials/refresh', { uid })
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(result?.data?.message || t('settings.signflow.operationFailed'))
+          }
+          if (result.data?.data) applySignflowView(result.data.data)
+          showVerifyToast(
+            'ok',
+            String(result.data?.message || t('settings.signflow.credentialStatusRefreshed'))
+          )
+        } catch (exception) {
+          showVerifyToast(
+            'fail',
+            String(exception?.message || exception || t('settings.signflow.operationFailed'))
+          )
+        } finally {
+          signflow.refreshingCredentials = ''
+        }
+      }
+
+      function openSignflowPasswordLogin(platform = 'taygedo') {
+        captureModalTrigger('pwd')
+        signflow.pwd.open = true
+        signflow.pwd.platform = String(platform || 'taygedo')
+        signflow.pwd.phone = ''
+        signflow.pwd.password = ''
+        signflow.pwd.busy = false
+        signflow.pwd.message = ''
+      }
+
+      function closeSignflowPasswordLogin() {
+        if (signflow.pwd.busy) return
+        signflow.pwd.open = false
+        signflow.pwd.password = ''
+        signflow.pwd.message = ''
+      }
+
+      async function submitSignflowPasswordLogin() {
+        if (signflow.pwd.busy) return
+        const phone = String(signflow.pwd.phone || '').trim()
+        const password = String(signflow.pwd.password || '')
+        if (!phone) {
+          signflow.pwd.message = t('settings.signflow.passwordAccountRequired')
+          return
+        }
+        if (!password) {
+          signflow.pwd.message = t('settings.signflow.passwordRequired')
+          return
+        }
+        signflow.pwd.busy = true
+        signflow.pwd.message = ''
+        try {
+          const editorState = signflow.editor
+          const uid = editorState?.mode === 'edit' ? String(editorState.uid || '') : ''
+          const result = await panel.request('POST', '/signflow/login/password', {
+            platform: String(signflow.pwd.platform || 'taygedo'),
+            phone,
+            password,
+            uid,
+          })
+          const data = result?.data?.data
+          if (!result?.ok || result.data?.code !== 200 || !data) {
+            throw new Error(result?.data?.message || t('settings.signflow.passwordLoginFailed'))
+          }
+          if (data.account && editorState) {
+            if (!editorState.existingTokens) editorState.existingTokens = {}
+            editorState.existingTokens.TaygedoToken = true
+            if (editorState.tokens) editorState.tokens.TaygedoToken = ''
+            // 其他平台字段/开关可能因账号刷新而变化，后台拉取一次最新状态
+            void loadSignflow(true, true)
+          } else if (data.credentialId && editorState) {
+            if (!editorState.pendingTokens) editorState.pendingTokens = {}
+            if (!editorState.existingTokens) editorState.existingTokens = {}
+            editorState.pendingTokens.TaygedoToken = data.credentialId
+            delete editorState.existingTokens.TaygedoToken
+            if (editorState.tokens) editorState.tokens.TaygedoToken = ''
+          }
+          signflow.pwd.busy = false
+          signflow.pwd.open = false
+          signflow.pwd.password = ''
+          showVerifyToast('ok', t('settings.signflow.passwordLoginSuccess'))
+        } catch (exception) {
+          signflow.pwd.busy = false
+          signflow.pwd.message = String(
+            exception?.message || exception || t('settings.signflow.passwordLoginFailed')
+          )
         }
       }
 
@@ -1694,6 +1809,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let signflowEditorTrigger = null
       let signflowQrTrigger = null
       let signflowSmsTrigger = null
+      let signflowPwdTrigger = null
       let signflowSmsCaptchaTrigger = null
 
       function restoreElementFocus(target) {
@@ -1722,12 +1838,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           editor: 'bettermas-sf-editor-modal',
           qr: 'bettermas-sf-qr-modal',
           sms: 'bettermas-sf-sms-modal',
+          pwd: 'bettermas-sf-pwd-modal',
           captcha: 'bettermas-sf-captcha-modal',
         }[kind]
         if (scopeClass && el.closest(`.${scopeClass}`)) return
         if (kind === 'editor') signflowEditorTrigger = el
         else if (kind === 'qr') signflowQrTrigger = el
         else if (kind === 'sms') signflowSmsTrigger = el
+        else if (kind === 'pwd') signflowPwdTrigger = el
         else if (kind === 'captcha') signflowSmsCaptchaTrigger = el
       }
 
@@ -1739,10 +1857,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ? signflowQrTrigger
               : kind === 'sms'
                 ? signflowSmsTrigger
-                : signflowSmsCaptchaTrigger
+                : kind === 'pwd'
+                  ? signflowPwdTrigger
+                  : signflowSmsCaptchaTrigger
         if (kind === 'editor') signflowEditorTrigger = null
         else if (kind === 'qr') signflowQrTrigger = null
         else if (kind === 'sms') signflowSmsTrigger = null
+        else if (kind === 'pwd') signflowPwdTrigger = null
         else if (kind === 'captcha') signflowSmsCaptchaTrigger = null
         restoreElementFocus(trigger)
       }
@@ -1835,6 +1956,34 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         void closeSignflowSms(true)
         void startSignflowQr(item.qrPlatform)
         if (trigger) signflowQrTrigger = trigger
+      }
+
+      function switchSignflowSmsToPassword() {
+        const platform = signflow.sms.platform
+        const item = SIGNFLOW_TOKEN_FIELDS.find(
+          entry => entry.smsPlatform === platform && entry.passwordLogin
+        )
+        if (!item) return
+        if (signflow.sms.sending || signflow.sms.loggingIn) return
+        const trigger = signflowSmsTrigger
+        signflowSmsTrigger = null
+        void closeSignflowSms(true)
+        openSignflowPasswordLogin(item.smsPlatform)
+        signflowPwdTrigger = trigger
+      }
+
+      function switchSignflowPasswordToSms() {
+        if (signflow.pwd.busy) return
+        const platform = signflow.pwd.platform || 'taygedo'
+        const item = SIGNFLOW_TOKEN_FIELDS.find(
+          entry => entry.smsPlatform === platform && entry.passwordLogin
+        )
+        if (!item) return
+        const trigger = signflowPwdTrigger
+        signflowPwdTrigger = null
+        closeSignflowPasswordLogin()
+        openSignflowSms(item.smsPlatform)
+        signflowSmsTrigger = trigger
       }
 
       function startSignflowSmsCooldown(seconds = 60) {
@@ -1964,7 +2113,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.sms.sending = true
         try {
           if (!(await ensureSignflowSmsSession())) return
-          if (signflow.sms.platform === 'kuro') {
+          if (signflow.sms.platform === 'kuro' && !signflow.captchaAuto) {
             openSignflowSmsCaptcha({
               mode: 'geetest4',
               captchaId: signflow.sms.captchaId,
@@ -1992,12 +2141,21 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }
           const payload = result.data?.data || {}
           if (payload.needCaptcha) {
+            if (payload.message) showSignflowSmsMessage(String(payload.message))
             openSignflowSmsCaptcha(payload.captcha && typeof payload.captcha === 'object' ? payload.captcha : null)
             return
           }
           signflow.sms.sent = true
           startSignflowSmsCooldown(Number(payload.cooldown) || 60)
-          showSignflowSmsMessage(String(payload.message || t('settings.signflow.smsSent')), 'ok')
+          const autoCaptcha =
+            payload.autoCaptcha && typeof payload.autoCaptcha === 'object' ? payload.autoCaptcha : null
+          const sentMessage = String(payload.message || t('settings.signflow.smsSent'))
+          showSignflowSmsMessage(
+            autoCaptcha?.solved
+              ? `${sentMessage}（${t('settings.signflow.autoCaptchaSolved')}）`
+              : sentMessage,
+            'ok'
+          )
           focusSignflowSmsCodeBox(0)
         } catch (exception) {
           showSignflowSmsMessage(exception?.message || exception || t('settings.signflow.smsFailed'))
@@ -2717,6 +2875,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.kuroCoin = signflowValues.KuroCoin === true
         signflow.taygedoCoin = signflowValues.TaygedoCoin === true
         signflow.notify = signflowValues.Notify !== false
+        signflow.captchaAuto = signflowValues.CaptchaAuto !== false
+        signflow.autoRefreshCredentials =
+          signflowValues.AutoRefreshCredentials !== false
         const qqbotValues = values.QQBot || {}
         qqBot.taskControl = qqbotValues.TaskControl === true
         qqBot.pluginManage = qqbotValues.PluginManage === true
@@ -3788,6 +3949,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           kuroCoin: signflow.kuroCoin,
           taygedoCoin: signflow.taygedoCoin,
           notify: signflow.notify,
+          captchaAuto: signflow.captchaAuto,
+          autoRefreshCredentials: signflow.autoRefreshCredentials,
         }
       }
 
@@ -3835,6 +3998,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         signflow.kuroCoin = snapshot.kuroCoin
         signflow.taygedoCoin = snapshot.taygedoCoin
         signflow.notify = snapshot.notify
+        if (snapshot.captchaAuto !== undefined) signflow.captchaAuto = snapshot.captchaAuto
+        if (snapshot.autoRefreshCredentials !== undefined) {
+          signflow.autoRefreshCredentials = snapshot.autoRefreshCredentials
+        }
       }
 
       function runOptimisticBehaviorToggle(key, field, applyChange) {
@@ -8535,6 +8702,32 @@ if (visibleRows.length) {
               error: behaviorSwitchError('signflow', 'notify'),
             }
           ),
+          switchRow(
+            'settings.signflow.captchaAuto',
+            'settings.signflow.captchaAutoDesc',
+            Boolean(signflow.captchaAuto),
+            optimisticBehaviorHandler('signflow', 'captchaAuto', value => {
+              signflow.captchaAuto = value
+            }),
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'captchaAuto'),
+              error: behaviorSwitchError('signflow', 'captchaAuto'),
+            }
+          ),
+          switchRow(
+            'settings.signflow.autoRefreshCredentials',
+            'settings.signflow.autoRefreshCredentialsDesc',
+            Boolean(signflow.autoRefreshCredentials),
+            optimisticBehaviorHandler('signflow', 'autoRefreshCredentials', value => {
+              signflow.autoRefreshCredentials = value
+            }),
+            behaviorSwitchBusy('signflow'),
+            {
+              pending: behaviorSwitchPending('signflow', 'autoRefreshCredentials'),
+              error: behaviorSwitchError('signflow', 'autoRefreshCredentials'),
+            }
+          ),
           ])
 
         let nextDueText = t('settings.signflow.nextDueNone')
@@ -8638,6 +8831,14 @@ if (visibleRows.length) {
               : {}
           const tokens = account.tokens && typeof account.tokens === 'object' ? account.tokens : {}
           const configuredFields = SIGNFLOW_TOKEN_FIELDS.filter(item => Boolean(tokens[item.field]))
+          const credentialStatusAll = Array.isArray(data.credentialStatus) ? data.credentialStatus : []
+          const statusEntry =
+            credentialStatusAll.find(entry => String(entry?.uid || '') === uid) || null
+          const statusItems = statusEntry && Array.isArray(statusEntry.items) ? statusEntry.items : []
+          const statusConfigured = statusItems.filter(item => item && item.configured)
+          const statusInvalid = statusConfigured.filter(item => !item.valid)
+          const statusRefreshable = Number(statusEntry?.summary?.refreshable || 0)
+          const refreshingCredentials = signflow.refreshingCredentials === uid
           const coinBlockedText = account.coinBlockedOn
             ? t('settings.signflow.coinBlocked', { date: String(account.coinBlockedOn) })
             : ''
@@ -8673,6 +8874,15 @@ if (visibleRows.length) {
                     configuredFields.map(item => renderTokenTag(account, item, switches))
                   )
                 : null,
+              statusInvalid.length
+                ? h('div', { class: 'bettermas-sf-account-warning bettermas-sf-account-warning--credential' }, [
+                    h('span', {}, t('settings.signflow.credentialStatusInvalidSummary', {
+                      detail: statusInvalid
+                        .map(item => `${item.platformLabel}：${item.message || ''}`)
+                        .join('；'),
+                    })),
+                  ])
+                : null,
               credentialErrors.length
                 ? h('div', { class: 'bettermas-sf-account-warning' }, [
                     h('span', {}, credentialErrorText),
@@ -8704,6 +8914,20 @@ if (visibleRows.length) {
                 'aria-label': `${t('settings.signflow.enabled')}: ${displayName}`,
                 onChange: value => void toggleSignflowAccount(account, value),
               }),
+              h(
+                antd.Button,
+                {
+                  size: 'small',
+                  loading: refreshingCredentials,
+                  disabled: busy || refreshingCredentials || statusRefreshable <= 0,
+                  title:
+                    statusRefreshable > 0
+                      ? t('settings.signflow.credentialStatusRefreshHint')
+                      : t('settings.signflow.credentialStatusRefreshUnavailable'),
+                  onClick: () => void refreshSignflowCredentials(account),
+                },
+                { default: () => t('settings.signflow.credentialStatusRefresh') }
+              ),
               h(
                 antd.Button,
                 {
@@ -9301,6 +9525,9 @@ if (visibleRows.length) {
         const smsSwitchItem = SIGNFLOW_TOKEN_FIELDS.find(
           item => item.smsPlatform === smsState.platform && item.qrPlatform
         )
+        const smsPasswordSwitchItem = SIGNFLOW_TOKEN_FIELDS.find(
+          item => item.smsPlatform === smsState.platform && item.passwordLogin
+        )
         const smsModal = h(
           antd.Modal,
           {
@@ -9466,6 +9693,19 @@ if (visibleRows.length) {
                           onClick: switchSignflowSmsToQr,
                         },
                         { default: () => t('settings.signflow.switchToQr') }
+                      )
+                    : null,
+                  smsPasswordSwitchItem
+                    ? h(
+                        antd.Button,
+                        {
+                          type: 'link',
+                          class: 'bettermas-sf-mode-switch',
+                          icon: h(icons.SwapOutlined),
+                          disabled: smsState.sending || smsState.loggingIn,
+                          onClick: switchSignflowSmsToPassword,
+                        },
+                        { default: () => t('settings.signflow.switchToPassword') }
                       )
                     : null,
                   h(
@@ -9664,6 +9904,106 @@ if (visibleRows.length) {
           ]),
         ])
 
+        const pwdModal = h(
+          antd.Modal,
+          {
+            open: Boolean(signflow.pwd.open),
+            title: t('settings.signflow.passwordLoginTitle'),
+            footer: null,
+            width: 440,
+            centered: true,
+            destroyOnClose: true,
+            wrapClassName: 'bettermas-sf-sms-modal bettermas-sf-pwd-modal bettermas-modal',
+            maskClosable: !signflow.pwd.busy,
+            keyboard: !signflow.pwd.busy,
+            afterClose: () => restoreModalFocus('pwd'),
+            onCancel: () => closeSignflowPasswordLogin(),
+          },
+          {
+            default: () =>
+              h('div', { class: 'bettermas-sf-sms bettermas-sf-pwd' }, [
+                h(
+                  'div',
+                  { class: 'bettermas-sf-pwd-desc' },
+                  t('settings.signflow.passwordLoginDesc')
+                ),
+                h('div', { class: 'bettermas-float-field' }, [
+                  h(antd.Input, {
+                    id: 'bettermas-signflow-pwd-account',
+                    value: signflow.pwd.phone,
+                    placeholder: ' ',
+                    disabled: signflow.pwd.busy,
+                    autocomplete: 'off',
+                    maxlength: 32,
+                    'onUpdate:value': value => {
+                      signflow.pwd.phone = value
+                    },
+                    onPressEnter: () => void submitSignflowPasswordLogin(),
+                  }),
+                  floatLabel(
+                    'settings.signflow.passwordAccountPlaceholder',
+                    null,
+                    null,
+                    'bettermas-signflow-pwd-account'
+                  ),
+                ]),
+                h('div', { class: 'bettermas-float-field' }, [
+                  h(antd.Input.Password, {
+                    id: 'bettermas-signflow-pwd-password',
+                    value: signflow.pwd.password,
+                    placeholder: ' ',
+                    disabled: signflow.pwd.busy,
+                    autocomplete: 'off',
+                    'onUpdate:value': value => {
+                      signflow.pwd.password = value
+                    },
+                    onPressEnter: () => void submitSignflowPasswordLogin(),
+                  }),
+                  floatLabel(
+                    'settings.signflow.passwordPlaceholder',
+                    null,
+                    null,
+                    'bettermas-signflow-pwd-password'
+                  ),
+                ]),
+                signflow.pwd.message
+                  ? h(
+                      'div',
+                      { class: 'bettermas-sf-sms-message bettermas-sf-sms-message--error', role: 'alert' },
+                      signflow.pwd.message
+                    )
+                  : null,
+                h('div', { class: 'bettermas-sf-sms-actions bettermas-sf-pwd-actions' }, [
+                  h(
+                    antd.Button,
+                    {
+                      type: 'link',
+                      class: 'bettermas-sf-mode-switch',
+                      icon: h(icons.SwapOutlined),
+                      disabled: signflow.pwd.busy,
+                      onClick: switchSignflowPasswordToSms,
+                    },
+                    { default: () => t('settings.signflow.switchToSms') }
+                  ),
+                  h(
+                    antd.Button,
+                    { disabled: signflow.pwd.busy, onClick: closeSignflowPasswordLogin },
+                    { default: () => t('settings.signflow.cancel') }
+                  ),
+                  h(
+                    antd.Button,
+                    {
+                      type: 'primary',
+                      loading: signflow.pwd.busy,
+                      onClick: () => void submitSignflowPasswordLogin(),
+                    },
+                    { default: () => t('settings.signflow.passwordSubmit') }
+                  ),
+                ]),
+              ]),
+          }
+        )
+
         const actionBar = h('div', { class: 'bettermas-action-bar bettermas-action-bar--end' }, [
           autoSaveStatus('signflow'),
         ])
@@ -9675,6 +10015,7 @@ if (visibleRows.length) {
             accountsPanel,
             actionBar,
             editorModal,
+            pwdModal,
             qrModal,
             smsModal,
             smsCaptchaModal,
