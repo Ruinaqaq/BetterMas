@@ -613,7 +613,7 @@ def test_taygedo_coin_state_risk_returns_optional_risk(sf):
                 }
             )
         if path == "/apihub/api/getUserCoinTaskState":
-            return _json({"code": 429, "msg": "请求过于频繁，请稍后再试"})
+            return _json({"code": 1, "msg": "触发风控，请稍后再试"})
         raise AssertionError(f"unexpected request {request.method} {request.url}")
 
     provider = tg.TaygedoProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
@@ -635,3 +635,50 @@ def test_taygedo_coin_state_risk_returns_optional_risk(sf):
     assert rows["塔塔币获取"].status == sf.state.RESULT_RISK
     assert rows["塔塔币获取"].optional is True
     assert "风控" in rows["塔塔币获取"].reason
+
+
+def test_taygedo_coin_rate_limit_returns_optional_failed(sf):
+    tg = sf.taygedo
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/apihub/api/getGameRecordCard":
+            return _json({"code": 0, "data": []})
+        if path == "/usercenter/api/v2/getGameRoles":
+            return _json({"code": 0, "data": []})
+        if path == "/apihub/api/getUserTasks":
+            return _json(
+                {
+                    "code": 0,
+                    "data": {
+                        "task_list1": [
+                            {"code": "signin_c", "completeTimes": 1, "limitTimes": 1},
+                            {"code": "browse_post_c", "completeTimes": 5, "limitTimes": 5},
+                            {"code": "like_post_c", "completeTimes": 5, "limitTimes": 5},
+                            {"code": "share", "completeTimes": 1, "limitTimes": 1},
+                        ]
+                    },
+                }
+            )
+        if path == "/apihub/api/getUserCoinTaskState":
+            return _json({"code": 429, "msg": "请求过于频繁，请稍后再试"})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    provider = tg.TaygedoProvider(transport=httpx.MockTransport(handler), sleep=_noop_sleep)
+    token = json.dumps(
+        {"accessToken": "acc", "refreshToken": "ref", "uid": "10001", "deviceId": "dev-1"},
+        separators=(",", ":"),
+    )
+    account = sf.accounts.AccountRecord(
+        uid="acc-tg-coin-rate-limit",
+        name="塔吉多账号",
+        TaygedoToken=token,
+        game_switches={"taygedo:1256": False, "taygedo:1289": False, "taygedo:cloud": False},
+    )
+    ctx = _ctx(sf, "taygedo", account)
+    ctx.taygedo_coin_enabled = True
+    outcome = asyncio.run(provider.sign(ctx))
+    rows = {row.name: row for row in outcome.results}
+    assert rows["塔塔币获取"].status == sf.state.RESULT_FAILED
+    assert rows["塔塔币获取"].optional is True
+    assert "限流" in rows["塔塔币获取"].reason

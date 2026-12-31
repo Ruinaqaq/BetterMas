@@ -15,7 +15,7 @@ import re
 import secrets
 import string
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from Crypto.Cipher import AES
@@ -36,7 +36,14 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    async_client,
+    looks_like_ua_block,
+    rate_limit_delay,
+    swap_user_agent,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.taygedo")
@@ -82,6 +89,31 @@ COMMUNITY_NAMES = {"1": "幻塔", "2": "异环"}
 APP_VERSION = "1.1.0"
 NATIVE_VERSION = "1.2.5"
 APP_USER_AGENT = "okhttp/4.12.0"
+APP_FALLBACK_USER_AGENT = "okhttp/3.14.9"
+H5_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
+)
+H5_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
+)
+# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
+UA_FALLBACKS: dict[str, str] = {
+    APP_USER_AGENT: APP_FALLBACK_USER_AGENT,
+    H5_USER_AGENT: H5_FALLBACK_USER_AGENT,
+}
+
+
+def _fallback_user_agent(headers: Any) -> str:
+    if not isinstance(headers, dict):
+        return ""
+    for key, value in headers.items():
+        if key.lower() == "user-agent":
+            return UA_FALLBACKS.get(str(value).strip(), "")
+    return ""
+
+
 LOGIN_DS_SECRET = "pUds3dfMkl"
 
 CLOUD_APP_ID = "10597"
@@ -122,6 +154,46 @@ def _aes_base64_encode(value: str) -> str:
 def _md5_join(data: dict[str, Any], secret: str) -> str:
     values = "".join(str(data[key]) for key in sorted(data))
     return hashlib.md5(f"{values}{secret}".encode("utf-8")).hexdigest()
+
+
+def _resign_laohu_sms(data: dict[str, Any], *, time_ms: bool = False) -> dict[str, Any]:
+    """重建老虎短信/登录接口的 t + sign（重试或切换 UA 前调用）。"""
+
+    payload = {key: value for key, value in data.items() if key != "sign"}
+    now = time.time() * 1000 if time_ms else time.time()
+    payload["t"] = str(int(now))
+    payload["sign"] = _laohu_sms_sign(payload)
+    return payload
+
+
+def _resign_cloud_params(params: dict[str, Any]) -> dict[str, Any]:
+    """重建云异环时长接口的 t + sign（重试或切换 UA 前调用）。"""
+
+    payload = {key: value for key, value in params.items() if key != "sign"}
+    payload["t"] = str(int(time.time()))
+    payload["sign"] = _md5_join(payload, CLOUD_APP_KEY)
+    return payload
+
+
+def _refresh_signed_kwargs(
+    kwargs: dict[str, Any],
+    resign: Callable[[dict[str, Any]], dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """重试/切换 UA 前刷新带时间戳的请求头与表单/查询签名。"""
+
+    updated = dict(kwargs)
+    headers = updated.get("headers")
+    if isinstance(headers, dict):
+        headers = dict(headers)
+        if headers.get("ds"):
+            headers["ds"] = _make_ds()
+        updated["headers"] = headers
+    if resign is not None:
+        if isinstance(updated.get("data"), dict):
+            updated["data"] = resign(updated["data"])
+        if isinstance(updated.get("params"), dict):
+            updated["params"] = resign(updated["params"])
+    return updated
 
 
 def parse_credential(raw: str) -> dict[str, Any]:
@@ -191,6 +263,8 @@ def _read_json(response: httpx.Response, stage: str) -> dict[str, Any]:
     # 不能把它当成普通解析错误吞掉，否则上层会误判成“未绑定角色/无数据”。
     if response.status_code in (401, 402, 403):
         raise _AuthError(f"{stage}鉴权失败（HTTP {response.status_code}）")
+    if response.status_code == 429:
+        raise _RateLimitError(f"{stage}请求过于频繁（HTTP 429），重试后仍未恢复，请稍后再试")
     try:
         data = response.json()
     except ValueError as exc:
@@ -209,6 +283,10 @@ class _AuthError(ValueError):
 
 class _RiskError(ValueError):
     pass
+
+
+class _RateLimitError(ValueError):
+    """接口限流耗尽：属于可重试的平台失败，不等同于风控或验证码。"""
 
 
 class _ApiError(ValueError):
@@ -233,8 +311,10 @@ def _api_error(stage: str, response: httpx.Response, data: dict[str, Any]) -> Va
     combined = " ".join(item for item in raw_messages if item)
     code = str(data.get("code", "unknown")).strip()
     lowered = combined.lower()
-    if any(marker in lowered for marker in ("频繁", "风控", "安全验证", "captcha")):
+    if any(marker in lowered for marker in ("风控", "安全验证", "captcha")):
         return _RiskError(f"{stage}触发风控：{message}")
+    if code in ("429", "-429") or "频繁" in lowered or "rate limit" in lowered:
+        return _RateLimitError(f"{stage}触发限流：{message}")
     # 上游部分接口把提示放在 message 字段（msg 为空或为默认文案），且云异环
     # 用的是“登陆失效”而非“登录失效”，这里合并两个字段一起判断，并覆盖 402 / 10004 过期码。
     if code in ("401", "4011", "402", "403", "10004", "22") or any(
@@ -265,10 +345,7 @@ def _h5_headers(access_token: str) -> dict[str, str]:
         "authorization": access_token,
         "origin": "https://webstatic.tajiduo.com",
         "referer": "https://webstatic.tajiduo.com/",
-        "user-agent": (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Tajiduo/1.2.2"
-        ),
+        "user-agent": H5_USER_AGENT,
     }
 
 
@@ -288,6 +365,60 @@ class TaygedoProvider:
         self._timeout = timeout
         self._sleep = sleep
         self._proxy = proxy
+
+    async def _send(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        url: str,
+        *,
+        allow_ua_fallback: bool = True,
+        resign: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """发送请求。
+
+        - HTTP 429 视为限流而非风控，按 Retry-After / 指数退避重试；
+        - 每次重试（含切换备用 UA 的首次请求）前重新生成 ds，以及调用方提供的
+          body/query 时间戳签名（resign），避免退避后签名过期；
+        - 响应疑似被 UA / WAF 拦截（403 HTML、5xx、2xx 非 JSON/空壳）时，
+          切到备用 UA 再试一次，避免一次风控页直接判成鉴权失败；
+          短信发送等非幂等接口可通过 ``allow_ua_fallback=False`` 禁用此重试。
+        """
+
+        headers = kwargs.get("headers")
+        attempts: list[dict[str, Any]] = [kwargs]
+        fallback_ua = _fallback_user_agent(headers) if allow_ua_fallback else ""
+        if fallback_ua:
+            attempts.append({**kwargs, "headers": swap_user_agent(headers, fallback_ua)})
+        response: httpx.Response | None = None
+        sent = False
+        for index, attempt_kwargs in enumerate(attempts):
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                request_kwargs = (
+                    _refresh_signed_kwargs(attempt_kwargs, resign)
+                    if sent
+                    else attempt_kwargs
+                )
+                response = await client.request(method, url, **request_kwargs)
+                sent = True
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    break
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    break
+                await self._sleep(wait)
+            if index + 1 < len(attempts) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: 塔吉多请求响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    response.status_code,
+                )
+                continue
+            return response
+        assert response is not None
+        return response
 
     @property
     def game_options(self) -> list[dict[str, str]]:
@@ -381,7 +512,7 @@ class TaygedoProvider:
                             results.append(
                                 await self._coin_tasks(client, access_token, uid, device_id)
                             )
-                    except (_AuthError, _RiskError) as exc:
+                    except (_AuthError, _RiskError, _RateLimitError) as exc:
                         auth_error = exc
                 if coin_enabled and not (access_token and uid) and auth_error is None:
                     results.append(
@@ -396,6 +527,8 @@ class TaygedoProvider:
                 if "cloud" in enabled and credential.get("cloudToken") and credential.get("cloudUserId"):
                     results.extend(await self._cloud(client, credential, account_name))
                 if auth_error is not None:
+                    if isinstance(auth_error, _RateLimitError):
+                        raise SignError(str(auth_error), code=ERR_PLATFORM, retryable=True)
                     if isinstance(auth_error, _RiskError):
                         raise SignError(str(auth_error), code=ERR_CAPTCHA, retryable=True)
                     if credential.get("refreshToken"):
@@ -428,6 +561,8 @@ class TaygedoProvider:
             raise
         except _AuthError as exc:
             raise SignError(str(exc), code=ERR_AUTH, retryable=False) from exc
+        except _RateLimitError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _RiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except httpx.HTTPError as exc:
@@ -445,7 +580,7 @@ class TaygedoProvider:
         device_id = str(credential.get("deviceId") or credential.get("cloudDeviceId") or "").strip()
         if not device_id:
             device_id = _stable_device(refresh_token)
-        response = await client.post(
+        response = await self._send(client, "POST",
             REFRESH_URL,
             headers={
                 "accept": "application/json, text/plain, */*",
@@ -499,6 +634,7 @@ class TaygedoProvider:
         return {
             "platform": "android",
             "Content-Type": "application/x-www-form-urlencoded",
+            "user-agent": APP_USER_AGENT,
         }
 
     async def send_login_sms(self, phone: str, device: str) -> str:
@@ -526,10 +662,12 @@ class TaygedoProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 SEND_SMS_CODE_URL,
                 data=data,
                 headers=self._sms_headers(),
+                allow_ua_fallback=False,
+                resign=_resign_laohu_sms,
             )
         payload = _read_json(response, "塔吉多发送短信验证码")
         message = str(payload.get("message") or payload.get("msg") or "").strip()
@@ -566,10 +704,12 @@ class TaygedoProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 CHECK_SMS_CODE_URL,
                 data=data,
                 headers=self._sms_headers(),
+                allow_ua_fallback=False,
+                resign=_resign_laohu_sms,
             )
         payload = _read_json(response, "塔吉多校验短信验证码")
         message = str(payload.get("message") or payload.get("msg") or "").strip()
@@ -609,10 +749,12 @@ class TaygedoProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 SMS_LOGIN_URL,
                 data=data,
                 headers=self._sms_headers(),
+                allow_ua_fallback=False,
+                resign=lambda payload: _resign_laohu_sms(payload, time_ms=True),
             )
             payload = _read_json(response, "塔吉多短信登录")
             result = payload.get("result")
@@ -659,7 +801,7 @@ class TaygedoProvider:
         async def _request(
             headers: dict[str, str],
         ) -> tuple[httpx.Response, dict[str, Any]]:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 USER_CENTER_LOGIN_URL, headers=headers, data=form
             )
             payload = _read_json(response, "塔吉多用户中心登录")
@@ -768,7 +910,7 @@ class TaygedoProvider:
         issues: list[str] = []
         response: httpx.Response | None = None
         try:
-            response = await client.get(
+            response = await self._send(client, "GET",
                 GAME_RECORD_CARDS_URL,
                 params={"uid": uid},
                 headers=_native_headers(access_token, uid, device_id),
@@ -778,7 +920,7 @@ class TaygedoProvider:
             if not _is_code(data.get("code"), 0):
                 raise _api_error("塔吉多游戏角色卡", response, data)
             roles = _normalize_roles(_extract_roles(data.get("data")))
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             issue = _role_issue("游戏角色卡", response, exc)
@@ -790,7 +932,7 @@ class TaygedoProvider:
         for game_id in GAME_IDS:
             response = None
             try:
-                response = await client.get(
+                response = await self._send(client, "GET",
                     GAME_ROLES_URL,
                     params={"gameId": game_id},
                     headers=_native_headers(access_token, uid, device_id, app_version=APP_VERSION),
@@ -799,7 +941,7 @@ class TaygedoProvider:
                 data = _read_json(response, f"塔吉多角色({game_id})")
                 if not _is_code(data.get("code"), 0):
                     err = _api_error(f"塔吉多角色({game_id})", response, data)
-                    if isinstance(err, (_AuthError, _RiskError)):
+                    if isinstance(err, (_AuthError, _RiskError, _RateLimitError)):
                         raise err
                     issue = _role_issue(f"角色查询({game_id})", response, err)
                     issues.append(issue)
@@ -814,7 +956,7 @@ class TaygedoProvider:
                         item = {**item, "gameId": game_id}
                     normalized = _normalize_roles([item])
                     roles.extend(normalized)
-            except (_AuthError, _RiskError):
+            except (_AuthError, _RiskError, _RateLimitError):
                 raise
             except Exception as exc:  # noqa: BLE001
                 issue = _role_issue(f"角色查询({game_id})", response, exc)
@@ -834,7 +976,7 @@ class TaygedoProvider:
         name = COMMUNITY_NAMES.get(community_id, community_id)
         key = f"{PLATFORM}:community:{community_id}"
         try:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 APP_SIGNIN_URL,
                 headers={
                     **_native_headers(access_token, uid, device_id),
@@ -863,7 +1005,7 @@ class TaygedoProvider:
                 reason=message or f"HTTP {response.status_code}",
                 optional=True,
             )
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return GameResult(
@@ -906,7 +1048,7 @@ class TaygedoProvider:
                     detail = await self._post_full(client, headers, post_id)
                     browsed.append({**post, **detail, "postId": post_id})
                     done["browse"] += 1
-                except (_AuthError, _RiskError):
+                except (_AuthError, _RiskError, _RateLimitError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"浏览帖子失败：{exc}")
@@ -925,7 +1067,7 @@ class TaygedoProvider:
                 try:
                     await self._like_post(client, headers, post_id)
                     done["like"] += 1
-                except (_AuthError, _RiskError):
+                except (_AuthError, _RiskError, _RateLimitError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"点赞帖子失败：{exc}")
@@ -947,7 +1089,7 @@ class TaygedoProvider:
                             client, headers, str(share_post["postId"])
                         )
                         done["share"] += 1
-                    except (_AuthError, _RiskError):
+                    except (_AuthError, _RiskError, _RateLimitError):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         errors.append(f"分享帖子失败：{exc}")
@@ -976,6 +1118,14 @@ class TaygedoProvider:
             )
         except _AuthError:
             raise
+        except _RateLimitError as exc:
+            return GameResult(
+                key=key,
+                name=name,
+                status=RESULT_FAILED,
+                reason=str(exc),
+                optional=True,
+            )
         except _RiskError as exc:
             return GameResult(
                 key=key,
@@ -996,7 +1146,7 @@ class TaygedoProvider:
     async def _coin_task_remaining(
         self, client: httpx.AsyncClient, headers: dict[str, str]
     ) -> dict[str, int]:
-        response = await client.get(
+        response = await self._send(client, "GET",
             USER_TASKS_URL,
             params={"gid": "1"},
             headers=headers,
@@ -1037,7 +1187,7 @@ class TaygedoProvider:
     async def _bbs_coin_signin(
         self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
     ) -> None:
-        response = await client.post(
+        response = await self._send(client, "POST",
             APP_SIGNIN_URL,
             headers={
                 **_native_headers(access_token, uid, device_id),
@@ -1058,7 +1208,7 @@ class TaygedoProvider:
         self, client: httpx.AsyncClient, access_token: str, uid: str, device_id: str
     ) -> list[dict[str, Any]]:
         headers = _native_headers(access_token, uid, device_id)
-        response = await client.get(
+        response = await self._send(client, "GET",
             RECOMMEND_POSTS_URL,
             params={"communityId": "2", "count": "20", "page": "1"},
             headers=headers,
@@ -1100,7 +1250,7 @@ class TaygedoProvider:
     async def _post_full(
         self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
     ) -> dict[str, Any]:
-        response = await client.get(
+        response = await self._send(client, "GET",
             POST_FULL_URL,
             params={"postId": post_id},
             headers=headers,
@@ -1131,7 +1281,7 @@ class TaygedoProvider:
     async def _like_post(
         self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
     ) -> None:
-        response = await client.post(
+        response = await self._send(client, "POST",
             POST_LIKE_URL,
             headers={
                 **headers,
@@ -1151,7 +1301,7 @@ class TaygedoProvider:
     async def _share_post(
         self, client: httpx.AsyncClient, headers: dict[str, str], post_id: str
     ) -> None:
-        response = await client.post(
+        response = await self._send(client, "POST",
             POST_SHARE_URL,
             headers={
                 **headers,
@@ -1172,7 +1322,7 @@ class TaygedoProvider:
         self, client: httpx.AsyncClient, access_token: str
     ) -> str:
         try:
-            response = await client.get(
+            response = await self._send(client, "GET",
                 COIN_TASK_STATE_URL,
                 headers=_h5_headers(access_token),
                 timeout=self._timeout,
@@ -1180,7 +1330,7 @@ class TaygedoProvider:
             data = _read_json(response, "塔吉多塔塔币状态")
             if not _is_code(data.get("code"), 0):
                 err = _api_error("塔吉多塔塔币状态", response, data)
-                if isinstance(err, (_AuthError, _RiskError)):
+                if isinstance(err, (_AuthError, _RiskError, _RateLimitError)):
                     raise err
                 return ""
             if not isinstance(data.get("data"), dict):
@@ -1196,7 +1346,7 @@ class TaygedoProvider:
                 gold = _to_optional_int(state.get(field))
                 if gold is not None:
                     return f"塔塔币 {gold}"
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception:  # noqa: BLE001
             return ""
@@ -1213,7 +1363,7 @@ class TaygedoProvider:
         display = f"{game_name}·{role_name}"
         headers = _h5_headers(access_token)
         try:
-            state_resp = await client.get(
+            state_resp = await self._send(client, "GET",
                 GAME_STATE_URL, params={"gameId": game_id}, headers=headers, timeout=self._timeout
             )
             state_data = _read_json(state_resp, f"{display}签到状态")
@@ -1223,7 +1373,7 @@ class TaygedoProvider:
             days = _to_optional_int(state.get("days"))
             reward_map: dict[str, Any] = {}
             try:
-                rewards_resp = await client.get(
+                rewards_resp = await self._send(client, "GET",
                     GAME_REWARDS_URL, params={"gameId": game_id}, headers=headers, timeout=self._timeout
                 )
                 rewards_data = _read_json(rewards_resp, f"{display}签到奖励")
@@ -1238,7 +1388,7 @@ class TaygedoProvider:
                 status = RESULT_ALREADY
                 day_index = (days - 1) if days is not None else 0
             else:
-                response = await client.post(
+                response = await self._send(client, "POST",
                     GAME_SIGN_URL,
                     headers={**headers, "content-type": "application/x-www-form-urlencoded"},
                     data={"gameId": game_id, "roleId": role_id},
@@ -1262,7 +1412,7 @@ class TaygedoProvider:
                 status=status,
                 reward=_format_rewards(reward_map, day_index),
             )
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return GameResult(key=key, name=display, status=RESULT_FAILED, reason=str(exc))
@@ -1298,7 +1448,7 @@ class TaygedoProvider:
         params["sign"] = _md5_join(params, CLOUD_APP_KEY)
         key = f"{PLATFORM}:cloud"
         try:
-            response = await client.post(
+            response = await self._send(client, "POST",
                 CLOUD_USER_INFO_URL,
                 headers={
                     "content-type": "application/x-www-form-urlencoded",
@@ -1306,6 +1456,7 @@ class TaygedoProvider:
                 },
                 data=params,
                 timeout=self._timeout,
+                resign=_resign_cloud_params,
             )
             data = _read_json(response, "云异环时长")
             result = data.get("result")
@@ -1332,7 +1483,7 @@ class TaygedoProvider:
                     reason="今日未检测到新增的云异环每日首登时长",
                 )
             ]
-        except (_AuthError, _RiskError):
+        except (_AuthError, _RiskError, _RateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return [

@@ -123,6 +123,7 @@ def test_miyoushe_full_sign_flow_and_coin(sfmys):
     requests: list[httpx.Request] = []
     state_calls = {"count": 0}
     sign_in_gids: list[str] = []
+    signed_games: set[str] = set()
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -180,11 +181,15 @@ def test_miyoushe_full_sign_flow_and_coin(sfmys):
                     }
                 )
             if act_id == mys.GAMES["hkrpg_cn"].act_id:
+                done = "hkrpg_cn" in signed_games
                 return _json(
                     {
                         "retcode": 0,
                         "message": "OK",
-                        "data": {"is_sign": False, "total_sign_day": 1},
+                        "data": {
+                            "is_sign": done,
+                            "total_sign_day": 2 if done else 1,
+                        },
                     }
                 )
             return _json({"retcode": 0, "message": "OK", "data": {}})
@@ -208,6 +213,7 @@ def test_miyoushe_full_sign_flow_and_coin(sfmys):
             assert body["act_id"] == mys.GAMES["hkrpg_cn"].act_id
             assert body["uid"] == "2002"
             assert request.headers.get("Cookie")
+            signed_games.add("hkrpg_cn")
             return _json(
                 {
                     "retcode": 0,
@@ -279,13 +285,14 @@ def test_miyoushe_full_sign_flow_and_coin(sfmys):
     assert sign_in_gids == ["2", "5", "6"]
     # 绝区零被关闭，不应访问其 info/home/sign
     assert not any("zzz" in str(req.url) for req in requests)
-    # 请求顺序：角色列表 -> 原神 info -> 原神 home -> 星穹铁道 info -> 星穹铁道 sign -> 米游币
-    assert [urlparse(str(r.url)).path for r in requests][:5] == [
+    # 请求顺序：角色列表 -> 原神 info -> 原神 home -> 星穹铁道 info -> 星穹铁道 sign -> 星穹铁道复核 info
+    assert [urlparse(str(r.url)).path for r in requests][:6] == [
         "/binding/api/getUserGameRolesByCookie",
         "/event/luna/info",
         "/event/luna/home",
         "/event/luna/info",
         "/event/luna/sign",
+        "/event/luna/info",
     ]
 
     # 全部游戏关闭 -> 返回 skipped 结果；米游币签到开启时仍会独立执行
@@ -362,6 +369,7 @@ def test_miyoushe_game_sign_refreshes_on_expired_session(sfmys):
     mys = sfmys.miyoushe
     requests: list[httpx.Request] = []
     sign_calls = {"count": 0}
+    signed = {"done": False}
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -388,7 +396,10 @@ def test_miyoushe_game_sign_refreshes_on_expired_session(sfmys):
                 {
                     "retcode": 0,
                     "message": "OK",
-                    "data": {"is_sign": False, "total_sign_day": 1},
+                    "data": {
+                        "is_sign": signed["done"],
+                        "total_sign_day": 2 if signed["done"] else 1,
+                    },
                 }
             )
         if parsed.path == "/event/luna/sign":
@@ -396,6 +407,7 @@ def test_miyoushe_game_sign_refreshes_on_expired_session(sfmys):
             if sign_calls["count"] == 1:
                 return _json({"retcode": -100, "message": "登录失效，请重新登录"})
             assert "cookie_token=ct-refreshed" in request.headers.get("Cookie", "")
+            signed["done"] = True
             return _json(
                 {
                     "retcode": 0,
@@ -778,3 +790,557 @@ def test_resolve_proxy_handles_string_empty_and_explicit_values(sfmys, monkeypat
 
     monkeypatch.setitem(sys.modules, "auto_mas_core", None)
     assert sfmys.common.resolve_proxy() is None
+
+
+# ── 吸收蛋挞启动器（FufuLauncher）签到精华后的健壮性测试 ─────────────────────
+
+
+def _role_payload(game_biz: str, game_uid: str, region: str = "cn_gf01") -> dict:
+    return {
+        "retcode": 0,
+        "message": "OK",
+        "data": {
+            "list": [
+                {
+                    "game_biz": game_biz,
+                    "region": region,
+                    "game_uid": game_uid,
+                    "nickname": "墨巧云",
+                }
+            ]
+        },
+    }
+
+
+def test_miyoushe_rate_limit_retries_with_retry_after_and_backoff(sfmys):
+    """HTTP 429 按 Retry-After 等待、-500004 指数退避重试，均不应误判为账号风控。"""
+
+    mys = sfmys.miyoushe
+    sleeps: list[float] = []
+
+    async def record_sleep(seconds):
+        sleeps.append(float(seconds))
+
+    state = {"info_calls": 0, "sign_calls": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json(_role_payload("hk4e_cn", "1001"))
+        if path == "/event/luna/info":
+            state["info_calls"] += 1
+            if state["info_calls"] == 1:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "1"},
+                    json={"retcode": -1, "message": "too many requests"},
+                )
+            done = state["info_calls"] >= 3
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "is_sign": done,
+                        "total_sign_day": 2 if done else 1,
+                    },
+                }
+            )
+        if path == "/event/luna/sign":
+            state["sign_calls"] += 1
+            if state["sign_calls"] == 1:
+                return _json({"retcode": -500004, "message": "请求过于频繁"})
+            return _json({"retcode": 0, "message": "OK", "data": {}})
+        if path == "/event/luna/home":
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "awards": [
+                            {"name": "原石", "cnt": 60},
+                            {"name": "摩拉", "cnt": 10000},
+                        ]
+                    },
+                }
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    ctx.coin_enabled = False
+    outcome = __import__("asyncio").run(provider.sign(ctx))
+    rows = outcome.results
+    assert [row.name for row in rows] == ["原神"]
+    assert rows[0].status == sfmys.state.RESULT_SUCCESS
+    assert rows[0].reward == "摩拉x10000"
+    assert state["info_calls"] == 3  # 429 + 重试成功 + 签到后复核
+    assert state["sign_calls"] == 2
+    # 429 按 Retry-After=1s 等待；-500004 按 2/4 秒指数退避 + 0–0.5s 抖动
+    assert any(0.99 <= seconds <= 1.0 for seconds in sleeps)
+    assert any(1.99 <= seconds <= 2.5 for seconds in sleeps)
+    # 请求间节流：每次请求之间至少约 0.5s 间隔
+    assert sleeps and all(seconds >= 0.4 for seconds in sleeps)
+
+
+def test_miyoushe_rate_limit_exhausted_marks_role_failed(sfmys):
+    mys = sfmys.miyoushe
+    info_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json(_role_payload("hk4e_cn", "1001"))
+        if path == "/event/luna/info":
+            info_calls["count"] += 1
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "1"},
+                json={"retcode": -1, "message": "too many requests"},
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    ctx.coin_enabled = False
+    outcome = __import__("asyncio").run(provider.sign(ctx))
+    rows = outcome.results
+    assert [row.name for row in rows] == ["原神"]
+    # 限流重试耗尽是普通可重试失败，不能标成风控（否则引擎会等次日验证码周期）
+    assert rows[0].status == sfmys.state.RESULT_FAILED
+    assert "限流" in rows[0].reason and "429" in rows[0].reason
+    assert info_calls["count"] == 3  # 首次 + 最多 2 次重试
+
+
+def test_miyoushe_role_discovery_rate_limit_exhausted_is_retryable_platform(sfmys):
+    mys = sfmys.miyoushe
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            calls["count"] += 1
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "1"},
+                json={"retcode": -1, "message": "too many requests"},
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    with pytest.raises(sfmys.state.SignError) as excinfo:
+        __import__("asyncio").run(provider.sign(ctx))
+    assert excinfo.value.code == sfmys.state.ERR_PLATFORM
+    assert excinfo.value.retryable is True
+    assert "限流" in str(excinfo.value) and "429" in str(excinfo.value)
+    assert calls["count"] == 3
+
+
+def test_miyoushe_sign_not_confirmed_is_failure(sfmys):
+    """签到接口返回 retcode=0 但复核 is_sign 仍为 false 时，不能当作成功。"""
+
+    mys = sfmys.miyoushe
+    info_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json(_role_payload("hk4e_cn", "1001"))
+        if path == "/event/luna/info":
+            info_calls["count"] += 1
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"is_sign": False, "total_sign_day": 1},
+                }
+            )
+        if path == "/event/luna/sign":
+            return _json({"retcode": 0, "message": "OK", "data": {"success": 0}})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    ctx.coin_enabled = False
+    outcome = __import__("asyncio").run(provider.sign(ctx))
+    rows = outcome.results
+    assert rows[0].status == sfmys.state.RESULT_FAILED
+    assert "复核" in rows[0].reason
+    assert info_calls["count"] == 2
+
+
+def test_miyoushe_first_bind_reports_actionable_failure(sfmys):
+    mys = sfmys.miyoushe
+    sign_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json(_role_payload("hk4e_cn", "1001"))
+        if path == "/event/luna/info":
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"is_sign": False, "first_bind": True, "total_sign_day": 0},
+                }
+            )
+        if path == "/event/luna/sign":
+            sign_calls["count"] += 1
+            return _json({"retcode": 0, "message": "OK", "data": {}})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    ctx.coin_enabled = False
+    outcome = __import__("asyncio").run(provider.sign(ctx))
+    rows = outcome.results
+    assert rows[0].status == sfmys.state.RESULT_FAILED
+    assert "首次绑定" in rows[0].reason
+    assert sign_calls["count"] == 0
+
+
+def test_miyoushe_game_captcha_success_flag_marks_risk(sfmys):
+    mys = sfmys.miyoushe
+    info_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json(_role_payload("hk4e_cn", "1001"))
+        if path == "/event/luna/info":
+            info_calls["count"] += 1
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"is_sign": False, "total_sign_day": 1},
+                }
+            )
+        if path == "/event/luna/sign":
+            return _json({"retcode": 0, "message": "OK", "data": {"success": 1}})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    ctx = _ctx(sfmys, _account(sfmys, "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001"))
+    ctx.coin_enabled = False
+    outcome = __import__("asyncio").run(provider.sign(ctx))
+    rows = outcome.results
+    assert rows[0].status == sfmys.state.RESULT_RISK
+    assert "安全验证" in rows[0].reason
+    assert info_calls["count"] == 1
+
+
+def test_miyoushe_webstatic_referer_for_bh3_and_refresh_once(sfmys):
+    """崩坏3 使用 webstatic 活动页 Referer/Origin；一次运行内遇到多次登录失效只刷新一次。"""
+
+    mys = sfmys.miyoushe
+    seen: dict[str, str] = {}
+    info_calls = {"count": 0}
+    refresh_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json(_role_payload("bh3_cn", "5005", region="prod_gf_cn"))
+        if path == "/event/luna/info":
+            info_calls["count"] += 1
+            seen.update({key.lower(): value for key, value in request.headers.items()})
+            return _json({"retcode": -100, "message": "登录失效，请重新登录"})
+        if path == "/auth/api/getCookieAccountInfoBySToken":
+            refresh_calls["count"] += 1
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {"cookie_token": "ct-refreshed", "uid": "10001"},
+                }
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    account = _account(
+        sfmys,
+        "cookie_token=ct-old; stoken=stoken123; mid=mid1; stuid=10001",
+    )
+    updates: list[tuple[str, str]] = []
+    ctx = _ctx(sfmys, account, updates)
+    ctx.coin_enabled = False
+    with pytest.raises(sfmys.state.SignError) as excinfo:
+        __import__("asyncio").run(provider.sign(ctx))
+    assert excinfo.value.code == sfmys.state.ERR_AUTH
+    assert info_calls["count"] == 2  # 首次 -100 -> 刷新后重试仍 -100 -> 不再重复刷新
+    assert refresh_calls["count"] == 1
+    assert updates and "cookie_token=ct-refreshed" in updates[0][1]
+    assert seen["referer"].startswith("https://webstatic.mihoyo.com/bbs/event/signin/bh3/")
+    assert seen["origin"] == "https://webstatic.mihoyo.com"
+    assert "act.mihoyo.com" not in seen["referer"]
+
+
+# ── 米游币讨论区（社区签到）：HTTP 429 是限流不是人机验证 ────────────────────
+
+
+def _coin_flow_handler(sfmys, *, missions):
+    """构造只跑米游币讨论区任务的 Mock 处理器，/getMissions 响应由 missions 控制。"""
+
+    state = {"missions_calls": 0, "state_calls": 0, "sign_calls": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = urlparse(str(request.url)).path
+        if path == "/binding/api/getUserGameRolesByCookie":
+            return _json({"retcode": 0, "message": "OK", "data": {"list": []}})
+        if path == "/apihub/wapi/getMissions":
+            state["missions_calls"] += 1
+            return missions(state["missions_calls"], request)
+        if path == "/apihub/wapi/getUserMissionsState":
+            state["state_calls"] += 1
+            first = state["state_calls"] == 1
+            return _json(
+                {
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "states": [
+                            {
+                                "mission_key": "continuous_sign",
+                                "happened_times": "0" if first else "3",
+                                "is_get_award": not first,
+                            }
+                        ],
+                        "already_received_points": 10 if first else 30,
+                    },
+                }
+            )
+        if path == "/apihub/app/api/signIn":
+            state["sign_calls"] += 1
+            return _json({"retcode": 0, "message": "OK", "data": {}})
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    return handler, state
+
+
+def _closed_games_account(sfmys):
+    mys = sfmys.miyoushe
+    return _account(
+        sfmys,
+        "cookie_token=ct; stoken=v2_token; mid=mid1; stuid=10001",
+        game_switches={f"miyoushe:{gid}": False for gid in mys.GAME_ORDER},
+    )
+
+
+def test_miyoushe_bbs_rate_limit_retries_without_blocking_coin(sfmys):
+    missions_ok = _json(
+        {
+            "retcode": 0,
+            "message": "OK",
+            "data": {
+                "missions": [{"mission_key": "continuous_sign", "threshold": "3"}]
+            },
+        }
+    )
+
+    def missions(call: int, _request: httpx.Request) -> httpx.Response:
+        if call == 1:
+            return _json(
+                {"retcode": -1, "message": "请求过于频繁"}, status=429, headers={"Retry-After": "1"}
+            )
+        return missions_ok
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    waits: list[float] = []
+
+    async def record_sleep(seconds):
+        waits.append(float(seconds))
+
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_SUCCESS
+    assert coin.reward == "新增 20 米游币"
+    assert state["missions_calls"] == 2
+    assert state["sign_calls"] == 3
+    assert waits and waits[0] == 1.0  # 按 Retry-After=1s 等待后重试
+    assert blocked == []
+    assert not account.coin_blocked_on
+
+
+def test_miyoushe_bbs_rate_limit_exhausted_is_failed_not_verification(sfmys):
+    def missions(_call: int, _request: httpx.Request) -> httpx.Response:
+        return _json(
+            {"retcode": -1, "message": "请求过于频繁"}, status=429, headers={"Retry-After": "1"}
+        )
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    waits: list[float] = []
+
+    async def record_sleep(seconds):
+        waits.append(float(seconds))
+
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_FAILED
+    assert "限流" in coin.reason and "429" in coin.reason
+    assert state["missions_calls"] == 3  # 首次 + 2 次重试
+    assert waits[:2] == [1.0, 1.0]
+    assert blocked == []
+    assert not account.coin_blocked_on
+
+
+def test_miyoushe_bbs_long_retry_after_gives_up_without_waiting(sfmys):
+    def missions(_call: int, _request: httpx.Request) -> httpx.Response:
+        return _json(
+            {"retcode": -1, "message": "请求过于频繁"}, status=429, headers={"Retry-After": "60"}
+        )
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    waits: list[float] = []
+
+    async def record_sleep(seconds):
+        waits.append(float(seconds))
+
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=record_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_FAILED
+    assert "限流" in coin.reason
+    assert state["missions_calls"] == 1
+    assert waits == []
+    assert blocked == []
+    assert not account.coin_blocked_on
+
+
+def test_miyoushe_bbs_aigis_header_marks_verification(sfmys):
+    def missions(_call: int, _request: httpx.Request) -> httpx.Response:
+        return _json(
+            {"retcode": 0, "message": "OK", "data": {}},
+            headers={"x-rpc-aigis": '{"session_id":"s1","data":"{}"}'},
+        )
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    provider = sfmys.miyoushe.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_RISK
+    assert blocked and account.coin_blocked_on == blocked[0]
+    assert state["missions_calls"] == 1
+
+
+def test_miyoushe_request_json_switches_ua_on_waf_page(sfmys):
+    mys = sfmys.miyoushe
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(403, text="<html>blocked by waf</html>")
+        return _json({"retcode": 0, "message": "OK", "data": {}})
+
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+
+    async def run():
+        async with provider._client() as client:
+            return await provider._request_json(
+                client,
+                "GET",
+                "https://api-takumi.mihoyo.com/event/luna/info",
+                headers=mys.base_headers(),
+            )
+
+    payload, _ = __import__("asyncio").run(run())
+    assert payload["retcode"] == 0
+    assert len(calls) == 2
+    assert calls[0].headers["user-agent"] == mys.APP_USER_AGENT
+    assert calls[1].headers["user-agent"] == mys.APP_FALLBACK_USER_AGENT
+
+
+def test_miyoushe_bbs_request_switches_ua_on_waf_page(sfmys):
+    mys = sfmys.miyoushe
+    seen_uas: list[str] = []
+    ok = _json(
+        {
+            "retcode": 0,
+            "message": "OK",
+            "data": {
+                "missions": [{"mission_key": "continuous_sign", "threshold": "3"}]
+            },
+        }
+    )
+
+    def missions(call: int, request: httpx.Request) -> httpx.Response:
+        seen_uas.append(request.headers.get("user-agent", ""))
+        if call == 1:
+            return httpx.Response(403, text="<html>blocked by waf</html>")
+        return ok
+
+    handler, state = _coin_flow_handler(sfmys, missions=missions)
+    provider = mys.MiyousheProvider(
+        transport=httpx.MockTransport(handler),
+        delay_range=(0.0, 0.0),
+        sleep=_noop_sleep,
+    )
+    account = _closed_games_account(sfmys)
+    blocked: list[str] = []
+    outcome = __import__("asyncio").run(provider.sign(_ctx(sfmys, account, [], blocked)))
+    coin = next(row for row in outcome.results if row.name == "米游币签到")
+    assert coin.status == sfmys.state.RESULT_SUCCESS
+    assert seen_uas[:2] == [mys.BBS_UA, mys.BBS_FALLBACK_UA]
+    assert state["missions_calls"] == 2
+    assert blocked == []

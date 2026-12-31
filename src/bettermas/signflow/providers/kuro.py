@@ -29,7 +29,14 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    async_client,
+    looks_like_ua_block,
+    rate_limit_delay,
+    swap_user_agent,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.kuro")
@@ -55,10 +62,36 @@ SMS_LOGIN_URL = "https://api.kurobbs.com/user/sdkLogin"
 KURO_CAPTCHA_ID = "3f7e2d848ce0cb7e7d019d621e556ce2"
 SMS_PHONE_PATTERN = r"^1[3-9]\d{9}$"
 
+BBS_UA = "okhttp/3.11.0"
+BBS_FALLBACK_UA = "okhttp/4.12.0"
+GAME_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 13; 2211133C Build/TKQ1.220905.001; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.131 "
+    "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
+)
+GAME_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 14; 23013RK75C Build/UKQ1.230804.001; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 "
+    "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
+)
+# UA 风控兜底：主 UA 被 WAF/HTML 验证页拦截时，切到同客户端家族的备用 UA 重试一次。
+UA_FALLBACKS: dict[str, str] = {
+    BBS_UA: BBS_FALLBACK_UA,
+    GAME_USER_AGENT: GAME_FALLBACK_USER_AGENT,
+}
+
+
+def _fallback_user_agent(headers: dict[str, str]) -> str:
+    for key, value in headers.items():
+        if key.lower() == "user-agent":
+            return UA_FALLBACKS.get(str(value).strip(), "")
+    return ""
+
+
 BBS_HEADERS = {
     "Accept": "*/*",
     "Accept-Language": "zh-CN,zh-Hans;q=0.9",
-    "User-Agent": "okhttp/3.11.0",
+    "User-Agent": BBS_UA,
     "Host": "api.kurobbs.com",
     "Connection": "keep-alive",
     "Content-Type": "application/x-www-form-urlencoded",
@@ -79,11 +112,7 @@ GAME_HEADERS = {
     "Sec-Fetch-Site": "same-site",
     "Sec-Fetch-Mode": "cors",
     "Sec-Fetch-Dest": "empty",
-    "User-Agent": (
-        "Mozilla/5.0 (Linux; Android 13; 2211133C Build/TKQ1.220905.001; wv) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.131 "
-        "Mobile Safari/537.36 Kuro/1.0.9 KuroGameBox/1.0.9"
-    ),
+    "User-Agent": GAME_USER_AGENT,
 }
 LOGIN_HEADERS = {**BBS_HEADERS, "version": "2.2.0", "versioncode": "2200"}
 RISK_MARKERS = ("风控", "安全验证", "短信验证", "需要验证", "频繁", "captcha", "security", "risk")
@@ -128,6 +157,10 @@ class _KuroAuthError(Exception):
 
 class _KuroRiskError(Exception):
     pass
+
+
+class _KuroRateLimitError(Exception):
+    """HTTP 429 限流重试耗尽：可重试的平台失败，不等同于风控或验证码。"""
 
 
 class KuroProvider:
@@ -239,6 +272,8 @@ class KuroProvider:
                 return Outcome(results=results)
         except _KuroAuthError as exc:
             raise SignError(str(exc), code=ERR_AUTH, retryable=False) from exc
+        except _KuroRateLimitError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _KuroRiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except httpx.HTTPError as exc:
@@ -289,13 +324,15 @@ class KuroProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._login_post(
+                client,
                 SMS_CODE_URL,
-                headers=headers,
-                data={
+                headers,
+                {
                     "mobile": phone_value,
                     "geeTestData": json.dumps(payload_for_geetest, ensure_ascii=False),
                 },
+                allow_ua_fallback=False,
             )
         self._check_login_response(response, "发送短信验证码")
         return "验证码已发送"
@@ -317,15 +354,17 @@ class KuroProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.post(
+            response = await self._login_post(
+                client,
                 SMS_LOGIN_URL,
-                headers=headers,
-                data={
+                headers,
+                {
                     "mobile": phone_value,
                     "code": code_value,
                     "devCode": str(device),
                     "gameList": "",
                 },
+                allow_ua_fallback=False,
             )
         payload = self._check_login_response(response, "短信验证码登录")
         data = payload.get("data")
@@ -364,6 +403,34 @@ class KuroProvider:
             )
         return payload
 
+    async def _login_post(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        headers: dict[str, str],
+        data: dict[str, Any],
+        *,
+        allow_ua_fallback: bool = True,
+    ) -> httpx.Response:
+        """登录类请求：保持固定头，疑似被 UA 拦截时切备用 UA 再试一次。
+
+        短信发送等非幂等接口必须传入 ``allow_ua_fallback=False``：5xx/空响应可能
+        表示上游已经处理了请求，自动重试会造成重复发短信/重复登录。
+        """
+
+        attempts = [headers]
+        fallback_ua = _fallback_user_agent(headers) if allow_ua_fallback else ""
+        if fallback_ua:
+            attempts.append(swap_user_agent(headers, fallback_ua))
+        response: httpx.Response | None = None
+        for index, attempt_headers in enumerate(attempts):
+            response = await client.post(url, headers=attempt_headers, data=data)
+            if index + 1 < len(attempts) and looks_like_ua_block(response):
+                continue
+            break
+        assert response is not None
+        return response
+
     async def _request(
         self,
         client: httpx.AsyncClient,
@@ -376,20 +443,41 @@ class KuroProvider:
         accepted_codes: tuple[str, ...] = (),
         stage: str = "库街区请求",
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"headers": headers, "timeout": self._timeout}
-        if data is not None:
-            kwargs["data"] = data
-        elif method.upper() == "POST":
-            kwargs["content"] = ""
-        response = await client.request(method, url, **kwargs)
-        # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
-        # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
-        if response.status_code == 401 or (
-            response.status_code == 403 and not (response.text or "").strip()
-        ):
-            raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
-        if response.status_code == 429:
-            raise _KuroRiskError("库街区请求触发频率限制或风控（HTTP 429）")
+        header_candidates = [headers]
+        fallback_ua = _fallback_user_agent(headers)
+        if fallback_ua:
+            header_candidates.append(swap_user_agent(headers, fallback_ua))
+        response: httpx.Response | None = None
+        for ua_index, attempt_headers in enumerate(header_candidates):
+            kwargs: dict[str, Any] = {"headers": attempt_headers, "timeout": self._timeout}
+            if data is not None:
+                kwargs["data"] = data
+            elif method.upper() == "POST":
+                kwargs["content"] = ""
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                response = await client.request(method, url, **kwargs)
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    raise _KuroRateLimitError("库街区请求触发频率限制（HTTP 429），重试后仍未恢复，请稍后再试")
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    raise _KuroRateLimitError("库街区请求触发频率限制（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+                await self._sleep(wait)
+            # HTTP 401 或 403 空响应（网关/风控直接拦截、无 JSON）不能当成普通解析错误吞掉，
+            # 否则余额/奖励等可选查询会把鉴权失效静默成空文本。
+            if response.status_code == 401 or (
+                response.status_code == 403 and not (response.text or "").strip()
+            ):
+                raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
+            if ua_index + 1 < len(header_candidates) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: 库街区请求响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    response.status_code,
+                )
+                continue
+            break
+        assert response is not None
         try:
             payload = response.json()
         except ValueError as exc:
@@ -404,10 +492,8 @@ class KuroProvider:
         code = str(payload.get("code", "")).strip()
         message = str(payload.get("msg") or payload.get("message") or "").strip()
         lowered = message.lower()
-        if response.status_code in (403, 429) and (
-            response.status_code == 429 or any(m in lowered for m in RISK_MARKERS)
-        ):
-            raise _KuroRiskError(f"库街区请求触发频率限制或风控（HTTP {response.status_code}）")
+        if response.status_code == 403 and any(m in lowered for m in RISK_MARKERS):
+            raise _KuroRiskError("库街区请求触发风控或安全验证（HTTP 403）")
         if response.status_code in (401, 403):
             raise _KuroAuthError("库街区 Token 已失效，请重新获取 Token")
         if not response.is_success:
@@ -478,7 +564,7 @@ class KuroProvider:
                             "roleName": str(item.get("roleName") or item.get("role_name") or ""),
                         }
                     )
-            except (_KuroAuthError, _KuroRiskError):
+            except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                 raise
             except Exception as exc:  # noqa: BLE001
                 roles.append({"gameId": game_id, "queryError": str(exc)})
@@ -514,7 +600,7 @@ class KuroProvider:
                 allow_already_signed=True,
                 stage=f"{game_name}签到",
             )
-        except (_KuroAuthError, _KuroRiskError) as exc:
+        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError) as exc:
             # 认证 / 风控直接向上抛出，由引擎标记登录失效或等待周期结束
             raise type(exc)(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -590,7 +676,7 @@ class KuroProvider:
                 allow_already_signed=True,
                 stage="库街区社区打卡",
             )
-        except (_KuroAuthError, _KuroRiskError):
+        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
             raise
         except Exception as exc:  # noqa: BLE001
             return GameResult(
@@ -668,7 +754,7 @@ class KuroProvider:
                                     client, headers, page_index=page
                                 )
                             )
-                        except (_KuroAuthError, _KuroRiskError):
+                        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                             raise
                         except Exception as exc:  # noqa: BLE001
                             errors.append(f"{COIN_TASK_LABELS[kind]}任务失败：{exc}")
@@ -690,7 +776,7 @@ class KuroProvider:
                         action_code = await self._coin_action(
                             client, headers, kind, post
                         )
-                    except (_KuroAuthError, _KuroRiskError):
+                    except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         errors.append(f"{COIN_TASK_LABELS[kind]}任务失败：{exc}")
@@ -700,7 +786,7 @@ class KuroProvider:
                     await self._sleep(3.0 if kind in ("read", "share") else 1.0)
                     try:
                         current = (await self._task_progress(client, headers)).get(kind)
-                    except (_KuroAuthError, _KuroRiskError):
+                    except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
                         raise
                     except Exception as exc:  # noqa: BLE001
                         errors.append(f"{COIN_TASK_LABELS[kind]}进度查询失败：{exc}")
@@ -733,6 +819,14 @@ class KuroProvider:
             )
         except _KuroAuthError:
             raise
+        except _KuroRateLimitError as exc:
+            return GameResult(
+                key=key,
+                name=name,
+                status=RESULT_FAILED,
+                reason=str(exc),
+                optional=True,
+            )
         except _KuroRiskError as exc:
             return GameResult(
                 key=key,
@@ -907,7 +1001,7 @@ class KuroProvider:
                 headers=headers,
                 stage="查询库洛币余额",
             )
-        except (_KuroAuthError, _KuroRiskError):
+        except (_KuroAuthError, _KuroRiskError, _KuroRateLimitError):
             raise
         except Exception:  # noqa: BLE001
             return ""

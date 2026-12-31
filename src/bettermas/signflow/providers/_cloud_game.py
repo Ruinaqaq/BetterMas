@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import random
 from typing import Any
 
 import httpx
@@ -28,7 +29,14 @@ from ..state import (
     SignError,
     Target,
 )
-from ._common import async_client
+from ._common import (
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT,
+    async_client,
+    looks_like_ua_block,
+    rate_limit_delay,
+    swap_user_agent,
+)
 from .base import ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.providers.cloud_game")
@@ -37,6 +45,15 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 )
+# 备用 UA 档案：与蛋挞启动器云游戏签到一致的 Chrome 99 UA，主 UA 被 WAF 拦截时切换重试。
+CLOUD_FALLBACK_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/99.0.4844.84 Safari/537.36"
+)
+# 与蛋挞启动器云游戏签到一致：钱包入账可能比确认通知落后数秒，
+# 未检测到新增时长且剩余免费时长较少时，等待 3–6 秒再复查一次钱包。
+CLOUD_SETTLE_RECHECK_DELAY = (3.0, 6.0)
+CLOUD_SETTLE_RECHECK_MAX_FREE_TIME = 600
 
 
 def format_duration(minutes: int) -> str:
@@ -64,6 +81,10 @@ def parse_cookie(raw: str) -> dict[str, str]:
 
 
 def json_or_raise(response: httpx.Response, stage: str) -> dict[str, Any]:
+    if response.status_code == 429:
+        raise _RateLimitError(f"{stage}触发限流（HTTP 429），请稍后再试")
+    if response.status_code >= 500:
+        raise _ServerError(f"{stage}服务异常（HTTP {response.status_code}），请稍后再试")
     try:
         payload = response.json()
     except ValueError as exc:
@@ -103,6 +124,39 @@ class _BusinessError(ValueError):
 
 class _RiskError(ValueError):
     pass
+
+
+class _RateLimitError(ValueError):
+    """HTTP 429 限流耗尽：属于可重试的平台失败，不等同于风控验证码。"""
+
+
+class _ServerError(ValueError):
+    """HTTP 5xx、空响应或非风控非 JSON 响应：属于可重试的瞬时故障。"""
+
+
+def _wallet_gained(
+    before: int,
+    before_gain: int,
+    after: int,
+    after_gain: int,
+) -> int:
+    """计算本次实际新增的免费时长（分钟）。
+
+    钱包可能首次查询就已返回 send_freetime（入账已完成），也可能在后续查询中
+    才返回；同时 free_time 存在 600 分钟上限，send_freetime 可能大于实际入账，
+    因此需要用余额增量与上限余量做约束，避免漏判首次入账或虚报溢出时长。
+    """
+
+    cap = CLOUD_SETTLE_RECHECK_MAX_FREE_TIME
+    delta = max(0, after - before)
+    later = max(0, after_gain)
+    if later:
+        later = min(later, max(0, cap - before))
+    earlier = 0
+    if before_gain > 0:
+        base_before = max(0, before - before_gain)
+        earlier = min(before_gain, max(0, cap - base_before))
+    return max(delta, later, earlier)
 
 
 class CloudGameProviderBase:
@@ -215,7 +269,7 @@ class CloudGameProviderBase:
                     )
                 headers = self._api_headers(credential, raw)
                 try:
-                    before = await self._query_free_time(client, headers)
+                    before, before_gain = await self._query_wallet(client, headers)
                     ids = await self._list_notifications(client, headers)
                     for index, notification_id in enumerate(ids):
                         await self._ack(client, headers, notification_id)
@@ -223,7 +277,19 @@ class CloudGameProviderBase:
                             await self._sleep(1.0)
                     if ids:
                         await self._sleep(1.0)
-                    after = await self._query_free_time(client, headers)
+                    after, send_gain = await self._query_wallet(client, headers)
+                    gained = _wallet_gained(before, before_gain, after, send_gain)
+                    if (
+                        not gained
+                        and before < CLOUD_SETTLE_RECHECK_MAX_FREE_TIME
+                    ):
+                        await self._sleep(random.uniform(*CLOUD_SETTLE_RECHECK_DELAY))
+                        recheck, recheck_send_gain = await self._query_wallet(
+                            client, headers
+                        )
+                        gained = _wallet_gained(
+                            before, before_gain, recheck, recheck_send_gain
+                        )
                 except _BusinessError as exc:
                     if from_cookie:
                         return Outcome(
@@ -237,7 +303,6 @@ class CloudGameProviderBase:
                             ]
                         )
                     raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
-                gained = max(0, after - before)
                 if gained:
                     return Outcome(
                         results=[
@@ -262,6 +327,10 @@ class CloudGameProviderBase:
                 )
         except SignError:
             raise
+        except _RateLimitError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
+        except _ServerError as exc:
+            raise SignError(str(exc), code=ERR_PLATFORM, retryable=True) from exc
         except _RiskError as exc:
             raise SignError(str(exc), code=ERR_CAPTCHA, retryable=True) from exc
         except _AuthError as exc:
@@ -281,8 +350,19 @@ class CloudGameProviderBase:
     async def _sleep(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
 
+    def _api_user_agents(self) -> tuple[str, ...]:
+        primary = str(self.USER_AGENT or DEFAULT_USER_AGENT)
+        if CLOUD_FALLBACK_USER_AGENT == primary:
+            return (primary,)
+        return (primary, CLOUD_FALLBACK_USER_AGENT)
+
     def _api_headers(self, credential: str, raw: str) -> dict[str, str]:
-        return {"x-rpc-combo_token": credential}
+        return {
+            "Accept": "*/*",
+            "User-Agent": str(self.USER_AGENT or DEFAULT_USER_AGENT),
+            "Referer": self.REFERER or "https://app.mihoyo.com",
+            "x-rpc-combo_token": credential,
+        }
 
     async def _prepare_credential(
         self, client: httpx.AsyncClient, raw: str
@@ -318,11 +398,33 @@ class CloudGameProviderBase:
         }
         if self.WEB_EXTRA_HEADERS:
             headers.update(self.WEB_EXTRA_HEADERS)
-        response = await client.post(
-            self.WEB_LOGIN_URL,
-            headers=headers,
-            json={"app_id": self.APP_ID, "channel_id": self.CHANNEL_ID},
-        )
+        response = None
+        ua_candidates = self._api_user_agents()
+        for index, user_agent in enumerate(ua_candidates):
+            request_headers = {**headers, "User-Agent": user_agent}
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                response = await client.post(
+                    self.WEB_LOGIN_URL,
+                    headers=request_headers,
+                    json={"app_id": self.APP_ID, "channel_id": self.CHANNEL_ID},
+                )
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    raise _RateLimitError(
+                        f"{self.LABEL} Web 登录触发限流（HTTP 429），重试后仍未恢复，请稍后再试"
+                    )
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    raise _RateLimitError(
+                        f"{self.LABEL} Web 登录触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试"
+                    )
+                await self._sleep(wait)
+            if index + 1 < len(ua_candidates) and looks_like_ua_block(response):
+                logger.info("bettermas.signflow: %s Web 登录疑似被 UA 拦截，切换备用 UA 重试", self.LABEL)
+                continue
+            break
+        assert response is not None
         payload = json_or_raise(response, f"{self.LABEL} Web 登录")
         if str(payload.get("retcode")).strip() in self.AUTH_EXPIRED:
             raise _AuthError(f"米游社凭据已失效，无法登录{self.LABEL}")
@@ -365,14 +467,28 @@ class CloudGameProviderBase:
     async def _query_free_time(
         self, client: httpx.AsyncClient, headers: dict[str, str]
     ) -> int:
+        free_time, _ = await self._query_wallet(client, headers)
+        return free_time
+
+    async def _query_wallet(
+        self, client: httpx.AsyncClient, headers: dict[str, str]
+    ) -> tuple[int, int]:
+        """查询钱包，返回 (剩余免费时长, 本次入账时长 send_freetime)。"""
+
         payload = await self._request(client, "GET", self.WALLET_URL, headers)
         data = payload.get("data")
         free_time = data.get("free_time") if isinstance(data, dict) else None
-        value = free_time.get("free_time") if isinstance(free_time, dict) else None
+        raw_free = free_time.get("free_time") if isinstance(free_time, dict) else None
         try:
-            return self._quantity(value)
+            remaining = self._quantity(raw_free)
         except ValueError as exc:
             raise ValueError(f"{self.LABEL}钱包 free_time 字段格式无效") from exc
+        raw_gain = free_time.get("send_freetime") if isinstance(free_time, dict) else None
+        try:
+            gained = 0 if raw_gain is None else self._quantity(raw_gain)
+        except ValueError:
+            gained = 0
+        return remaining, gained
 
     async def _list_notifications(
         self, client: httpx.AsyncClient, headers: dict[str, str]
@@ -404,30 +520,70 @@ class CloudGameProviderBase:
         *,
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        response = await client.request(
-            method, url, headers=headers, json=json_body, timeout=self._timeout
-        )
-        if response.status_code == 429:
-            raise _RiskError(f"{self.LABEL}接口触发限流，请稍后再试")
-        if response.headers.get("x-rpc-aigis") not in (None, "", "{}"):
-            raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试")
-        text = response.text.strip()
-        if not text:
-            raise _RiskError(f"{self.LABEL}接口返回空响应，疑似被风控")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise _RiskError(f"{self.LABEL}接口返回非 JSON 内容，疑似被风控") from exc
-        if not isinstance(payload, dict):
-            raise ValueError(f"{self.LABEL}接口返回数据格式无效")
-        retcode = str(payload.get("retcode")).strip()
-        if retcode in self.AUTH_EXPIRED:
-            raise _AuthError(f"{self.LABEL} combo token 已失效，请重新获取")
-        if retcode in self.RISK_CODES:
-            raise _RiskError(f"{self.LABEL}接口触发风控（错误码 {payload.get('retcode', '未知')}）")
-        if retcode not in ("0", "None"):
-            raise _BusinessError(f"{self.LABEL}接口失败（错误码 {payload.get('retcode', '未知')}）")
-        return payload
+        ua_candidates = self._api_user_agents()
+        for ua_index, user_agent in enumerate(ua_candidates):
+            request_headers = swap_user_agent(headers, user_agent)
+            for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+                response = await client.request(
+                    method, url, headers=request_headers, json=json_body, timeout=self._timeout
+                )
+                if response.status_code != 429:
+                    break
+                if attempt >= RATE_LIMIT_MAX_RETRIES:
+                    raise _RateLimitError(f"{self.LABEL}接口触发限流（HTTP 429），重试后仍未恢复，请稍后再试")
+                wait = rate_limit_delay(response, attempt)
+                if wait > RATE_LIMIT_MAX_WAIT:
+                    raise _RateLimitError(f"{self.LABEL}接口触发限流（HTTP 429），冷却等待超过 30 秒，请稍后再试")
+                await self._sleep(wait)
+            if response.headers.get("x-rpc-aigis") not in (None, "", "{}"):
+                raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试")
+            if ua_index + 1 < len(ua_candidates) and looks_like_ua_block(response):
+                logger.info(
+                    "bettermas.signflow: %s 接口响应疑似被 UA 拦截（HTTP %s），切换备用 UA 重试",
+                    self.LABEL,
+                    response.status_code,
+                )
+                continue
+            if response.status_code >= 500:
+                raise _ServerError(
+                    f"{self.LABEL}接口服务异常（HTTP {response.status_code}），请稍后再试"
+                )
+            text = response.text.strip()
+            if not text:
+                raise _ServerError(
+                    f"{self.LABEL}接口返回空响应（HTTP {response.status_code}），请稍后再试"
+                )
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                lowered = text.lower()
+                if any(
+                    marker in lowered
+                    for marker in (
+                        "captcha",
+                        "geetest",
+                        "验证码",
+                        "人机验证",
+                        "风控",
+                        "安全验证",
+                        "challenge",
+                    )
+                ):
+                    raise _RiskError(f"{self.LABEL}接口触发人机验证，请稍后再试") from exc
+                raise _ServerError(
+                    f"{self.LABEL}接口返回非 JSON 响应（HTTP {response.status_code}），请稍后再试"
+                ) from exc
+            if not isinstance(payload, dict):
+                raise _ServerError(f"{self.LABEL}接口返回数据格式无效")
+            retcode = str(payload.get("retcode")).strip()
+            if retcode in self.AUTH_EXPIRED:
+                raise _AuthError(f"{self.LABEL} combo token 已失效，请重新获取")
+            if retcode in self.RISK_CODES:
+                raise _RiskError(f"{self.LABEL}接口触发风控（错误码 {payload.get('retcode', '未知')}）")
+            if retcode not in ("0", "None"):
+                raise _BusinessError(f"{self.LABEL}接口失败（错误码 {payload.get('retcode', '未知')}）")
+            return payload
+        raise _RiskError(f"{self.LABEL}接口请求失败")
 
 
 __all__ = [
