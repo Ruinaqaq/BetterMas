@@ -6570,3 +6570,101 @@ html.dark .bettermas-sf-editor-section {
   .bettermas-settings-page .bettermas-qqbot-permissions > .bettermas-switch-row.is-high-risk.is-enabled .bettermas-switch-title {
     color: var(--ant-color-error);
   }
+
+@media (prefers-reduced-motion: reduce) {
+  .mas-plugin-root[data-plugin-id='bettermas'],
+  .mas-plugin-root[data-plugin-id='bettermas'] *,
+  .mas-plugin-root[data-plugin-id='bettermas'] *::before,
+  .mas-plugin-root[data-plugin-id='bettermas'] *::after,
+  .app-page-header .bettermas-header-refresh,
+  .bettermas-verify-toast,
+  .bettermas-verify-toast *,
+  .bettermas-undo-snackbar,
+  .bettermas-undo-snackbar *,
+  .bettermas-modal,
+  .bettermas-modal *,
+  .bettermas-modal *::before,
+  .bettermas-modal *::after,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask,
+  .bettermas-popconfirm,
+  .bettermas-popconfirm *,
+  .bettermas-popconfirm *::before,
+  .bettermas-popconfirm *::after,
+  .bettermas-help-popover,
+  .bettermas-help-popover *,
+  .bettermas-help-popover *::before,
+  .bettermas-help-popover *::after,
+  .bettermas-tooltip,
+  .bettermas-tooltip *,
+  .bettermas-tooltip *::before,
+  .bettermas-tooltip *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-autosave-status--saving::before,
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-optimistic-spinner-ring,
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-skel-block,
+  .bettermas-undo-snackbar-progress::after {
+    animation: none !important;
+  }
+
+  .bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-enter,
+  .bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-enter-active,
+  .bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-leave,
+  .bettermas-tooltip.ant-tooltip.ant-zoom-big-fast-leave-active {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .bettermas-modal .ant-modal.ant-zoom-enter,
+  .bettermas-modal .ant-modal.ant-zoom-appear,
+  .bettermas-modal .ant-modal.ant-zoom-enter.ant-zoom-enter-active,
+  .bettermas-modal .ant-modal.ant-zoom-appear.ant-zoom-appear-active,
+  .bettermas-modal .ant-modal.ant-zoom-leave,
+  .bettermas-modal .ant-modal.ant-zoom-leave.ant-zoom-leave-active,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-enter,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-appear,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-enter.ant-fade-enter-active,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-appear.ant-fade-appear-active,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-leave,
+  .ant-modal-root:has(.bettermas-modal) .ant-modal-mask.ant-fade-leave.ant-fade-leave-active {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown[class*='-enter'],
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown[class*='-appear'],
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-select-dropdown[class*='-leave'],
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-help-popover[class*='-enter'],
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-help-popover[class*='-appear'],
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.bettermas-help-popover[class*='-leave'],
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-enter,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-appear,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-enter.ant-zoom-big-fast-enter-active,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-appear.ant-zoom-big-fast-appear-active,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-leave,
+  body:has(.mas-plugin-root[data-plugin-id='bettermas']) .ant-popover.ant-popconfirm.bettermas-popconfirm.ant-zoom-big-fast-leave.ant-zoom-big-fast-leave-active {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .mas-plugin-root[data-plugin-id='bettermas']
+    .bettermas-settings-page
+    .bettermas-behavior-card.is-focus-expanding
+    .bettermas-expand-content,
+  .mas-plugin-root[data-plugin-id='bettermas']
+    .bettermas-settings-page
+    .bettermas-behavior-card.is-focus-expanding
+    .bettermas-expand-content[data-motion='enter'] {
+    transition-duration: 0.01ms, 0.01ms !important;
+    transition-delay: 0ms, 0ms !important;
+  }
+}

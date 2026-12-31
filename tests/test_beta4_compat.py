@@ -854,10 +854,11 @@ def test_tools_overview_kanban_stays_clean_and_animated():
     assert "avatarText" not in js and "card.avatar" not in js
     assert "alCredential" not in js and "status.secret" not in js
     assert "tools.kanban.chip.dailyTime" not in js
-    # 工具页拖动、落位和数字徽标动效不受系统“减弱动态效果”压制。
-    assert "prefers-reduced-motion" not in js and "prefers-reduced-motion" not in css
-    assert "reduceMotion" not in js and "motion(" not in js
-    assert "duration: 220" in js and "const duration = 230" in js
+    # 工具页动效遵循系统“减弱动态效果”：CSS 压缩动画与过渡，JS 跳过 FLIP 与落位动画。
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert "prefers-reduced-motion: reduce" in js
+    assert "const duration = reduceMotion ? 0 : 230" in js
+    assert "duration: 220" in js
     # 看板卡片保留标题和标签；列头计数徽标已移除，改为列标签改名按钮与持久化。
     assert "bmt-kb-tags" in js and "bmt-kb-count" not in js and "bmt-kb-count" not in css
     assert "bmt-kb-rename" in js and "bmt-kb-col-rename-input" in css
@@ -1180,10 +1181,11 @@ def test_expand_arrow_single_rule_and_reduced_motion():
     assert (
         "transition: transform var(--bm-dur-short) var(--bm-ease-standard);" in css
     )
-    # BetterMas 设置页动效属于界面反馈：即使系统开启“减弱动态效果”也不压成 0.01ms。
-    assert "prefers-reduced-motion: reduce" not in css
-    assert "transition-duration: 0.01ms !important;" not in css
-    assert "prefers-reduced-motion" not in js
+    # 设置页动画遵循系统“减弱动态效果”：CSS 统一压缩动画与过渡，JS 跳过平滑滚动、展开高度与高亮闪烁。
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert "transition-duration: 0.01ms !important;" in css
+    assert "prefers-reduced-motion: reduce" in js
+    assert "function prefersReducedMotion()" in js
     assert "class: ['bettermas-expand-icon'" not in js
     # 展开箭头统一用同一写法：活动日历 / 自动登录 / QQ 机器人三张卡片。
     assert js.count("icon: h(icons.DownOutlined, { class: 'bettermas-expand-icon' })") == 3

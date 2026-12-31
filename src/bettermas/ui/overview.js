@@ -362,6 +362,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       return id
     }
 
+    function prefersReducedMotion() {
+      try {
+        return (
+          typeof win.matchMedia === 'function' &&
+          win.matchMedia('(prefers-reduced-motion: reduce)').matches
+        )
+      } catch (error) {
+        return false
+      }
+    }
+
     function removeOverlay(overlay) {
       if (!overlay) return
       overlay.remove()
@@ -699,6 +710,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
     function updateTilt() {
       const drag = state.drag
+      if (!drag) return
+      if (prefersReducedMotion()) {
+        drag.inner.style.setProperty('--bmt-kb-tilt', '0deg')
+        return
+      }
       const raw = clamp(drag.vx * 3.4, -4, 4)
       const magnitude = clamp(Math.abs(raw), 2.2, 4)
       const target = drag.vx < -0.04 ? -magnitude : magnitude
@@ -755,7 +771,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const last = card.getBoundingClientRect()
           const dx = first.left - last.left
           const dy = first.top - last.top
-          if ((Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) && typeof card.animate === 'function') {
+          if (
+            (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) &&
+            typeof card.animate === 'function' &&
+            !prefersReducedMotion()
+          ) {
             card.animate(
               [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }],
               { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
@@ -782,13 +802,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       container.querySelectorAll('.bmt-kb-col.is-drop-target').forEach(column => column.classList.remove('is-drop-target'))
 
       const targetRect = drag.placeholder.getBoundingClientRect()
-      const duration = 230
+      const reduceMotion = prefersReducedMotion()
+      const duration = reduceMotion ? 0 : 230
 
-      drag.overlay.style.transition = `transform ${duration}ms cubic-bezier(0.22, 0.85, 0.3, 1)`
-      drag.inner.style.transition = `transform ${duration}ms cubic-bezier(0.22, 0.85, 0.3, 1), box-shadow ${duration}ms ease`
-      drag.overlay.style.transform = `translate3d(${targetRect.left}px, ${targetRect.top}px, 0)`
-      drag.inner.style.transform = 'scale(1) rotate(0deg)'
-      drag.inner.style.boxShadow = '0 4px 10px -8px rgba(16, 24, 40, 0.25)'
+      if (reduceMotion) {
+        removeOverlay(drag.overlay)
+      } else {
+        drag.overlay.style.transition = `transform ${duration}ms cubic-bezier(0.22, 0.85, 0.3, 1)`
+        drag.inner.style.transition = `transform ${duration}ms cubic-bezier(0.22, 0.85, 0.3, 1), box-shadow ${duration}ms ease`
+        drag.overlay.style.transform = `translate3d(${targetRect.left}px, ${targetRect.top}px, 0)`
+        drag.inner.style.transform = 'scale(1) rotate(0deg)'
+        drag.inner.style.boxShadow = '0 4px 10px -8px rgba(16, 24, 40, 0.25)'
+      }
 
       later(() => {
         state.dropping = false
@@ -797,9 +822,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
         drag.card.classList.remove('is-placeholder', 'is-landing')
         drag.card.removeAttribute('aria-hidden')
-        void drag.card.offsetWidth
-        drag.card.classList.add('is-landing')
-        later(() => drag.card.classList.remove('is-landing'), 480)
+        if (!reduceMotion) {
+          void drag.card.offsetWidth
+          drag.card.classList.add('is-landing')
+          later(() => drag.card.classList.remove('is-landing'), 480)
+        }
 
         const targetTitle = drag.targetColumn.querySelector('h4').textContent.trim()
         announce(t('tools.kanban.moved', { title: drag.card.dataset.kbTitle || '', column: targetTitle }))

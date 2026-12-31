@@ -1054,3 +1054,26 @@ body.is-bmt-kb-dragging {
     display: none;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-tools-page,
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-tools-page *,
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-tools-page *::before,
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-tools-page *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-tools-page .bmt-skel-block {
+    animation: none !important;
+  }
+
+  .mas-plugin-root[data-plugin-id='bettermas'] .bettermas-tools-page .bmt-kb-overlay-inner.is-lifted {
+    transform: none;
+    box-shadow: 0 6px 14px -10px rgba(16, 17, 26, 0.2);
+  }
+}
