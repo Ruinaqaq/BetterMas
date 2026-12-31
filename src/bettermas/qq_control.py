@@ -590,6 +590,22 @@ def parse_qq_action_command(content: str) -> tuple[str, str, bool] | None:
             argument = argument[2:].strip()
     return key, argument, False
 
+_ACTION_HELP_TOKENS = frozenset({"帮助", "help", "?", "？"})
+_ACTION_LIST_TOKENS = frozenset({"list", "列表"})
+
+def _parse_action_subcommand(argument: str) -> tuple[str, str]:
+    text = str(argument or "").strip()
+    if not text:
+        return "", ""
+    parts = text.split(maxsplit=1)
+    head = parts[0].casefold()
+    rest = parts[1].strip() if len(parts) == 2 else ""
+    if not rest and head in _ACTION_HELP_TOKENS:
+        return "help", ""
+    if head in _ACTION_LIST_TOKENS:
+        return "list", rest
+    return "", text
+
 def parse_qq_choice_reply(content: str) -> int | None:
 
     match = _CHOICE_REPLY_RE.match(str(content or ""))
@@ -1292,6 +1308,29 @@ class AutoMasQQDataProvider:
             return b""
         return ("\n".join(lines) + "\n").encode("utf-8")
 
+    @staticmethod
+    def _wildcard_log_candidate(
+        directory: Path, prefix: str, suffix: str
+    ) -> Path | None:
+        try:
+            items = [item for item in directory.iterdir() if item.is_file()]
+        except OSError:
+            return None
+        prefix_folded = prefix.casefold()
+        suffix_folded = suffix.casefold()
+        exact_name = f"{prefix}{suffix}".casefold()
+        matches: list[Path] = []
+        for item in items:
+            name = item.name.casefold()
+            if name.startswith(prefix_folded) and name.endswith(suffix_folded):
+                matches.append(item)
+        if not matches:
+            return None
+        for item in matches:
+            if item.name.casefold() == exact_name:
+                return item
+        return max(matches, key=lambda item: item.name)
+
     async def _script_log_reply(
         self, Config: Any, script_name: str, target_date: date
     ) -> str | QQMediaPayload:
@@ -1340,37 +1379,31 @@ class AutoMasQQDataProvider:
 
         target_path: Path | None = None
         recent_dates: list[str] = []
+        wildcard = log_format.endswith("******")
+        prefix_format = log_format[: -len("******")] if wildcard else log_format
+        formatted_name = ""
+        if log_format:
+            try:
+                formatted_name = target_date.strftime(prefix_format)
+            except ValueError:
+                return "托管日志文件名格式无效。"
+            if not wildcard and sample.suffix and not formatted_name.lower().endswith(
+                sample.suffix.lower()
+            ):
+                formatted_name += sample.suffix
+        log_suffix = sample.suffix if sample.suffix else ".log"
         for directory in dirs:
             if not directory.is_dir():
                 continue
             if log_format:
-                if log_format.endswith("******"):
-                    prefix = target_date.strftime(log_format[: -len("******")])
-                    try:
-                        candidates = sorted(
-                            (
-                                item
-                                for item in directory.iterdir()
-                                if item.is_file() and item.name.startswith(prefix)
-                            ),
-                            key=lambda item: item.name,
-                            reverse=True,
-                        )
-                    except OSError:
-                        candidates = []
-                    if candidates:
-                        target_path = candidates[0]
+                if wildcard:
+                    target_path = self._wildcard_log_candidate(
+                        directory, formatted_name, log_suffix
+                    )
+                    if target_path is not None:
                         break
                 else:
-                    try:
-                        filename = target_date.strftime(log_format)
-                    except ValueError:
-                        return "托管日志文件名格式无效。"
-                    if sample.suffix and not filename.lower().endswith(
-                        sample.suffix.lower()
-                    ):
-                        filename += sample.suffix
-                    candidate = directory / filename
+                    candidate = directory / formatted_name
                     if candidate.is_file():
                         target_path = candidate
                         break
@@ -1380,22 +1413,26 @@ class AutoMasQQDataProvider:
                 ).date() == target_date:
                     target_path = sample
                     break
-        if target_path is None and log_format and not log_format.endswith("******"):
+        if target_path is None and log_format:
             for directory in dirs:
                 if not directory.is_dir():
                     continue
                 for offset in range(14):
                     day = date.today() - timedelta(days=offset)
                     try:
-                        day_name = day.strftime(log_format)
+                        day_name = day.strftime(prefix_format)
                     except ValueError:
-                        break
-                    if sample.suffix and not day_name.lower().endswith(
-                        sample.suffix.lower()
-                    ):
-                        day_name += sample.suffix
-                    if (directory / day_name).is_file():
-                        recent_dates.append(day.isoformat())
+                        return "托管日志文件名格式无效。"
+                    if wildcard:
+                        if self._wildcard_log_candidate(directory, day_name, log_suffix):
+                            recent_dates.append(day.isoformat())
+                    else:
+                        if sample.suffix and not day_name.lower().endswith(
+                            sample.suffix.lower()
+                        ):
+                            day_name += sample.suffix
+                        if (directory / day_name).is_file():
+                            recent_dates.append(day.isoformat())
         if target_path is None:
             message = (
                 f"未找到脚本「{display_name}」在 {target_date.isoformat()} 的日志文件。"
@@ -1752,20 +1789,14 @@ class AutoMasQQActionExecutor:
                 f"请使用：{command} <{label}完整名称>；"
                 f"可发送 {query_hint} 查看名称，或发送 {command} list 查看完整列表。"
             )
-        lowered = argument.casefold()
-        if lowered in {"帮助", "help", "?", "？"}:
+        subcommand, page_arg = _parse_action_subcommand(argument)
+        if subcommand == "help":
             return (
                 f"用法：{command} <{label}完整名称>，名称须与 AUTO-MAS 中完全一致。"
                 f"可发送 {command} list 查看全部{label}。"
             )
-        if lowered in {"list", "列表"} or lowered.startswith(("list ", "列表 ")):
-            page = argument.split(maxsplit=1)
-            page_arg = page[1].strip() if len(page) == 2 else ""
-            if page_arg:
-                return await self._run_host_command(
-                    list_action, page_arg, sender
-                )
-            return await self._run_host_command(list_action, "", sender)
+        if subcommand == "list":
+            return await self._run_host_command(list_action, page_arg, sender)
         choices = choices_getter()
         if choices is not None:
             exact = any(item["value"] == argument for item in choices)
@@ -1813,6 +1844,13 @@ class AutoMasQQActionExecutor:
         return entries
 
     async def _stop_task(self, argument: str, sender: Any = None) -> str:
+        subcommand, _rest = _parse_action_subcommand(argument)
+        if subcommand == "help":
+            return (
+                "用法：停止任务 [任务名]，名称须与 AUTO-MAS 中运行的任务一致；"
+                "不填写任务名时会列出运行中的任务供选择，"
+                "发送 停止任务 list 可查看运行中的任务。"
+            )
         manager = self._task_manager()
         entries = self._running_task_entries(manager)
         if not entries:
@@ -1832,6 +1870,12 @@ class AutoMasQQActionExecutor:
                     "meta": status or "运行中",
                 }
             )
+        if subcommand == "list":
+            lines = [f"当前有 {len(choices)} 个运行中的任务："]
+            for choice in choices:
+                lines.append(f"• {choice['label']}（{choice['meta']}）")
+            lines.append("发送 /停止任务 <任务名> 可停止指定任务。")
+            return "\n".join(lines)
         if not argument:
             header = (
                 f"当前有 {len(entries)} 个运行中的任务，"
@@ -2006,11 +2050,24 @@ class AutoMasQQActionExecutor:
             "uninstall": "卸载",
         }[action]
         argument = argument.strip()
-        if argument.casefold() in {"帮助", "help", "?", "？"}:
+        subcommand, _rest = _parse_action_subcommand(argument)
+        if subcommand == "help":
             return (
                 f"用法：{verb}插件 <插件名称>，名称须与 AUTO-MAS 中一致；"
-                "可发送 /插件 查看带名称的插件卡片。"
+                f"可发送 {verb}插件 list 查看可{verb}的插件，"
+                "或发送 /插件 查看带名称的插件卡片。"
             )
+        if subcommand == "list":
+            choices = self._plugin_choices(action)
+            if not choices:
+                return f"当前没有可{verb}的插件，请确认插件状态或发送 /插件 查看。"
+            lines = [f"可{verb}的插件（{len(choices)} 个）："]
+            for item in choices:
+                meta = str(item.get("meta") or "").strip()
+                suffix = f"（{meta}）" if meta else ""
+                lines.append(f"• {item['label']}{suffix}")
+            lines.append(f"发送 /{verb}插件 <插件名称> 可执行。")
+            return "\n".join(lines)
         if not argument:
             choices = self._plugin_choices(action)
             if not choices:

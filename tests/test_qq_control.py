@@ -710,6 +710,107 @@ def test_log_query_arguments_and_files(qq_module, monkeypatch, tmp_path):
     assert "BetterGI" in results["missing_date"]
 
 
+def test_wildcard_log_format_filters_backups_and_lists_recent_dates(
+    qq_module, monkeypatch, tmp_path
+):
+    today = date.today()
+    missing_day = today - timedelta(days=100)
+    root = tmp_path / "BetterGI"
+    log_dir = root / "log"
+    log_dir.mkdir(parents=True)
+
+    exact = log_dir / f"game{today:%Y%m%d}.log"
+    exact.write_text("REAL LOG\n", encoding="utf-8")
+    (log_dir / f"game{today:%Y%m%d}.log.bak").write_text(
+        "BACKUP LOG\n", encoding="utf-8"
+    )
+    (log_dir / f"game{today:%Y%m%d}_extra.log").write_text(
+        "EXTRA LOG\n", encoding="utf-8"
+    )
+    (log_dir / f"game{today:%Y%m%d}.tmp").write_text("TMP\n", encoding="utf-8")
+    (log_dir / f"game{missing_day:%Y%m%d}.log.bak").write_text(
+        "OLD BACKUP\n", encoding="utf-8"
+    )
+    extra_only = log_dir / f"run{today:%Y%m%d}_extra.log"
+    extra_only.write_text("EXTRA ONLY\n", encoding="utf-8")
+    (log_dir / f"run{today:%Y%m%d}_extra.log.bak").write_text(
+        "EXTRA BACKUP\n", encoding="utf-8"
+    )
+
+    def script(name, log_path, log_format):
+        return SimpleNamespace(
+            Info=SimpleNamespace(Name=name, RootPath=str(root)),
+            Script=SimpleNamespace(
+                LogPath=str(log_path), LogPathFormat=log_format
+            ),
+        )
+
+    entries = [
+        (
+            "s1",
+            script(
+                "测试",
+                log_dir / f"game{today:%Y%m%d}.log",
+                "game%Y%m%d******",
+            ),
+        ),
+        (
+            "s2",
+            script(
+                "模糊",
+                extra_only,
+                "run%Y%m%d******",
+            ),
+        ),
+        ("s3", script("坏通配", log_dir / "bad.log", "%Q******")),
+        ("s4", script("坏普通", log_dir / "bad.log", "%Q%Y")),
+    ]
+    config = SimpleNamespace(
+        log_path=tmp_path / "app.log",
+        ScriptConfig=SimpleNamespace(items=lambda: entries),
+    )
+    _install_fake_host(monkeypatch, config=config, task_manager=SimpleNamespace())
+    provider = qq_module.AutoMasQQDataProvider()
+
+    async def scenario():
+        return {
+            "exact": await provider.reply_for("logs", f"测试 {today.isoformat()}"),
+            "recent": await provider.reply_for(
+                "logs", f"测试 {missing_day.isoformat()}"
+            ),
+            "fallback": await provider.reply_for(
+                "logs", f"模糊 {today.isoformat()}"
+            ),
+            "bad_wildcard": await provider.reply_for(
+                "logs", f"坏通配 {today.isoformat()}"
+            ),
+            "bad_plain": await provider.reply_for(
+                "logs", f"坏普通 {today.isoformat()}"
+            ),
+        }
+
+    results = asyncio.run(scenario())
+    exact_payload = results["exact"]
+    assert isinstance(exact_payload, qq_module.QQMediaPayload)
+    assert exact_payload.filename == exact.name
+    assert exact_payload.data == exact.read_bytes()
+
+    recent_reply = results["recent"]
+    assert isinstance(recent_reply, str)
+    assert "未找到脚本「测试」" in recent_reply
+    assert "最近有日志的日期：" in recent_reply
+    assert today.isoformat() in recent_reply
+    assert "BACKUP" not in recent_reply
+
+    fallback_payload = results["fallback"]
+    assert isinstance(fallback_payload, qq_module.QQMediaPayload)
+    assert fallback_payload.filename == extra_only.name
+    assert fallback_payload.data == extra_only.read_bytes()
+
+    assert results["bad_wildcard"] == "托管日志文件名格式无效。"
+    assert results["bad_plain"] == "托管日志文件名格式无效。"
+
+
 def test_log_help_and_relative_dates(qq_module, monkeypatch, tmp_path):
     today = date.today()
     yesterday = today - timedelta(days=1)
@@ -1624,6 +1725,142 @@ def test_action_executor_stop_task_and_stop_all(qq_module):
         empty_executor = qq_module.AutoMasQQActionExecutor(task_manager=empty_manager)
         assert "没有正在运行" in await empty_executor.execute("stop_all")
         assert "没有正在运行" in await empty_executor.execute("stop_task", "")
+        assert "用法：停止任务" in await empty_executor.execute("stop_task", "帮助")
+
+    asyncio.run(scenario())
+
+
+def test_action_executor_stop_task_help_and_list_do_not_prompt(qq_module):
+    async def scenario():
+        task_a = SimpleNamespace(
+            info=SimpleNamespace(name="日常任务", status="running")
+        )
+        task_b = SimpleNamespace(
+            info=SimpleNamespace(name="周常任务", status="pending")
+        )
+        manager = FakeTaskManager({"id-a": task_a, "id-b": task_b})
+        executor = qq_module.AutoMasQQActionExecutor(task_manager=manager)
+
+        for keyword in ("帮助", "help", "?", "？"):
+            reply = await executor.execute("stop_task", keyword)
+            assert "用法：停止任务" in reply
+            assert "停止任务 list" in reply
+        for keyword in ("list", "列表"):
+            reply = await executor.execute("stop_task", keyword)
+            assert "当前有 2 个运行中的任务" in reply
+            assert "• 日常任务（运行中）" in reply
+            assert "• 周常任务（等待中）" in reply
+            assert "请回复序号" not in reply
+        assert executor._pending_store == {}
+        assert manager.stops == []
+
+    asyncio.run(scenario())
+
+
+def test_action_executor_plugin_help_and_list_do_not_prompt(qq_module):
+    def record(plugin_name, display_name, *, enabled=False, is_core=False):
+        return SimpleNamespace(
+            info=SimpleNamespace(
+                plugin_name=plugin_name,
+                display_name=display_name,
+                package_name=plugin_name,
+                version="1.0",
+                enabled=enabled,
+                is_core=is_core,
+            )
+        )
+
+    records = [
+        record("bettermas", "BetterMas", enabled=True),
+        record("demo", "Demo"),
+        record("active", "Active", enabled=True),
+        record("core", "Core", enabled=True, is_core=True),
+    ]
+    config = SimpleNamespace(
+        plugin_registry=SimpleNamespace(values=lambda: records)
+    )
+    manager = FakePluginManager()
+
+    async def scenario():
+        executor = qq_module.AutoMasQQActionExecutor(
+            config=config, plugin_manager=manager
+        )
+        for keyword in ("帮助", "help", "?", "？"):
+            reply = await executor.execute("enable_plugin", keyword)
+            assert "用法：启用插件 <插件名称>" in reply
+            assert "启用插件 list" in reply
+        for keyword in ("list", "列表"):
+            reply = await executor.execute("enable_plugin", keyword)
+            assert "可启用的插件（1 个）" in reply
+            assert "• Demo（v1.0｜未启用）" in reply
+            assert "请回复序号" not in reply
+        reply = await executor.execute("disable_plugin", "list")
+        assert "可禁用的插件（1 个）" in reply
+        assert "• Active（v1.0｜已启用）" in reply
+        assert "Demo" not in reply
+        assert executor._pending_store == {}
+        assert manager.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_action_commands_help_and_list_through_control(qq_module):
+    async def scenario():
+        task_a = SimpleNamespace(
+            info=SimpleNamespace(name="日常任务", status="running")
+        )
+        manager = FakeTaskManager({"id-a": task_a})
+        plugin_records = [
+            SimpleNamespace(
+                info=SimpleNamespace(
+                    plugin_name="demo",
+                    display_name="Demo",
+                    package_name="demo",
+                    version="1.0",
+                    enabled=False,
+                    is_core=False,
+                )
+            )
+        ]
+        plugin_manager = FakePluginManager()
+        executor = qq_module.AutoMasQQActionExecutor(
+            config=SimpleNamespace(
+                plugin_registry=SimpleNamespace(values=lambda: plugin_records)
+            ),
+            task_manager=manager,
+            plugin_manager=plugin_manager,
+        )
+        sender = FakeSender()
+        caps = {"taskControl": True, "pluginManage": True, "highRisk": False}
+        control = _control(
+            qq_module,
+            sender,
+            capabilities=lambda: caps,
+            action_executor=executor,
+        )
+
+        await sender._handle_command(_c2c("/停止任务 帮助", message_id="help-1"))
+        await control._wait_background()
+        assert "用法：停止任务" in sender.replies[-1]["content"]
+        assert control._pending_choices == {}
+
+        await sender._handle_command(_c2c("/停止任务 list", message_id="list-1"))
+        await control._wait_background()
+        reply = sender.replies[-1]["content"]
+        assert "• 日常任务（运行中）" in reply
+        assert "请回复序号" not in reply
+        assert control._pending_choices == {}
+
+        await sender._handle_command(_c2c("/启用插件 list", message_id="list-2"))
+        await control._wait_background()
+        reply = sender.replies[-1]["content"]
+        assert "可启用的插件（1 个）" in reply
+        assert "• Demo（v1.0｜未启用）" in reply
+        assert "请回复序号" not in reply
+        assert control._pending_choices == {}
+        assert manager.stops == []
+        assert plugin_manager.calls == []
+        await control.stop()
 
     asyncio.run(scenario())
 
