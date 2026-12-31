@@ -1135,6 +1135,152 @@ def test_skland_device_id_uses_browser_ua_and_falls_back(sf, monkeypatch):
         assert body.get("data") and body.get("ep")
 
 
+def test_skland_refresh_token_falls_back_to_alt_ua_on_block(sf):
+    primary, fallback = sf.skland.SIGNED_PROFILES[0], sf.skland.SIGNED_PROFILES[1]
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("user-agent", ""))
+        if request.headers.get("user-agent") == primary["user_agent"]:
+            return httpx.Response(
+                403, text="<html>blocked</html>", headers={"content-type": "text/html"}
+            )
+        return httpx.Response(
+            200, json={"code": 0, "message": "OK", "data": {"token": "new-sign-token"}}
+        )
+
+    async def run() -> dict[str, str]:
+        provider = sf.skland.SklandProvider()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await provider._refresh(
+                client,
+                {
+                    "oauthToken": "",
+                    "cred": "cred-1",
+                    "token": "old-sign-token",
+                    "userId": "uid-1",
+                },
+            )
+
+    refreshed = asyncio.run(run())
+    assert seen == [primary["user_agent"], fallback["user_agent"]]
+    assert refreshed["token"] == "new-sign-token"
+    assert refreshed["cred"] == "cred-1"
+
+
+def test_skland_refresh_without_oauth_token_falls_back_to_alt_ua(sf, monkeypatch):
+    primary, fallback = sf.skland.SIGNED_PROFILES[0], sf.skland.SIGNED_PROFILES[1]
+    binding_headers: list[tuple[str, str]] = []
+    refresh_uas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "HEAD":
+            return httpx.Response(
+                200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"}
+            )
+        ua = request.headers.get("user-agent", "")
+        if path == "/api/v1/auth/refresh":
+            refresh_uas.append(ua)
+            if ua == primary["user_agent"]:
+                return httpx.Response(
+                    403, text="<html>blocked</html>", headers={"content-type": "text/html"}
+                )
+            return httpx.Response(
+                200,
+                json={"code": 0, "message": "OK", "data": {"token": "refreshed-token"}},
+            )
+        if path == "/api/v1/game/player/binding":
+            binding_headers.append((ua, request.headers.get("cred", "")))
+            if ua == primary["user_agent"]:
+                return httpx.Response(
+                    200, json={"code": 10000, "message": "请求异常", "data": None}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "arknights",
+                                "bindingList": [
+                                    {"uid": "123", "gameId": "1", "nickName": "博士"}
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if path == "/api/v1/game/attendance":
+            assert ua == fallback["user_agent"]
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"awards": [{"resource": {"name": "合成玉"}, "count": 100}]},
+                },
+            )
+        return httpx.Response(404)
+
+    async def fake_device_id(_client, *, force=False):
+        return "Bdevice-skland"
+
+    monkeypatch.setattr(sf.skland, "_device_id", fake_device_id)
+    provider = sf.skland.SklandProvider(
+        transport=httpx.MockTransport(handler), sleep=lambda _seconds: None
+    )
+    account = sf.accounts.AccountRecord(
+        uid="u-skland",
+        name="Vicky718",
+        SklandToken=json.dumps({"token": "old-sign-token", "cred": "cred-1"}),
+        game_switches={"skland:endfield": False},
+    )
+    updates: list[tuple[str, str]] = []
+    ctx = sf.providers.ProviderContext(
+        provider="skland",
+        account=account,
+        target=provider.build_targets(account)[0],
+        update_token=lambda field, value: updates.append((field, value)),
+    )
+    outcome = asyncio.run(provider.sign(ctx))
+
+    assert [(r.name, r.status, r.reward) for r in outcome.results] == [
+        ("明日方舟·博士", sf.state.RESULT_SUCCESS, "合成玉×100")
+    ]
+    # 只有 cred/signToken 的老凭据：主档刷新被 WAF 拦截时切备用 UA 档案续期，
+    # 之后主档仍报「请求异常」再由备用 UA 档案完成签到并回写新的 signToken
+    assert refresh_uas == [primary["user_agent"], fallback["user_agent"]]
+    assert binding_headers == [
+        (primary["user_agent"], "cred-1"),
+        (primary["user_agent"], "cred-1"),
+        (fallback["user_agent"], "cred-1"),
+    ]
+    assert json.loads(updates[0][1]) == {"token": "refreshed-token", "cred": "cred-1"}
+
+
+def test_skland_query_qr_login_falls_back_to_alt_ua(sf):
+    uas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        uas.append(request.headers.get("user-agent", ""))
+        if len(uas) == 1:
+            return httpx.Response(
+                403, text="<html>blocked</html>", headers={"content-type": "text/html"}
+            )
+        return httpx.Response(
+            200,
+            text=json.dumps({"status": "1", "message": "已扫码，待确认"}),
+            headers={"content-type": "text/plain"},
+        )
+
+    provider = sf.skland.SklandProvider(transport=httpx.MockTransport(handler))
+    result = asyncio.run(provider.query_qr_login("scan-123"))
+
+    assert result["status"] == "Scanned"
+    assert uas == list(sf.skland.HYPERGRYPH_USER_AGENTS)
+
+
 # ── 米游社短信验证码登录（x-rpc-aigis 极验 v4） ───────────────────────────────
 
 

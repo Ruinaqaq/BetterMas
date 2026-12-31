@@ -638,6 +638,31 @@ async def _post_with_ua_fallback(
     return response
 
 
+async def _get_with_ua_fallback(
+    client: httpx.AsyncClient, url: str, *, params: dict[str, str]
+) -> httpx.Response:
+    """GET 到鹰角通行证接口；响应疑似被 UA / 风控拦截时换下一套请求头重试。"""
+
+    variants = _hypergryph_header_variants()
+    response: httpx.Response | None = None
+    for index, headers in enumerate(variants):
+        response = await client.get(url, params=params, headers=headers)
+        try:
+            payload: Any = response.json()
+        except (ValueError, UnicodeError):
+            payload = None
+        reason = _ua_suspicion(response, payload)
+        if not reason or index == len(variants) - 1:
+            return response
+        logger.info(
+            "bettermas.signflow: 鹰角通行证接口 %s 响应疑似被 UA/风控拦截（%s），切换 UA 重试",
+            urlparse.urlparse(url).path,
+            reason,
+        )
+    assert response is not None
+    return response
+
+
 async def _signed_request(
     client: httpx.AsyncClient,
     method: str,
@@ -688,11 +713,7 @@ async def _signed_request(
         reason = _ua_suspicion(response, payload)
         if not reason or index == len(SIGNED_PROFILES) - 1:
             state.index = index
-            if (
-                reason
-                and not isinstance(payload, dict)
-                and (response.status_code in (403, 429) or response.status_code >= 500)
-            ):
+            if reason and not isinstance(payload, dict):
                 raise ValueError(
                     f"森空岛接口请求失败：HTTP {response.status_code}（疑似被风控拦截，已尝试切换 UA 档案）"
                 )
@@ -704,8 +725,7 @@ async def _signed_request(
             reason,
             SIGNED_PROFILES[index + 1]["name"],
         )
-    assert response is not None, "森空岛签名请求未发出"
-    return _json_object(response, allow_already=allow_already)
+    raise AssertionError("森空岛签名请求未发出")
 
 
 async def _grant_code(client: httpx.AsyncClient, oauth_token: str, device_id: str) -> str:
@@ -754,6 +774,38 @@ async def _cred_by_code(client: httpx.AsyncClient, code: str, device_id: str) ->
         raise ValueError("获得森空岛 cred 响应格式无效")
     _update_server_clock(response, payload)
     return data
+
+
+async def _refresh_sign_token(
+    client: httpx.AsyncClient, cred: str, timeout: float
+) -> tuple[httpx.Response, dict[str, Any]]:
+    """用 cred 刷新 signToken（不需要签名或 dId）；疑似被 UA / 风控拦截时切换档案重试。"""
+
+    response: httpx.Response | None = None
+    for index, profile in enumerate(SIGNED_PROFILES):
+        response = await client.get(
+            REFRESH_URL,
+            headers=_credential_headers(cred, profile=profile),
+            timeout=timeout,
+        )
+        try:
+            body: Any = response.json()
+        except (ValueError, UnicodeError):
+            body = None
+        reason = _ua_suspicion(response, body)
+        if not reason or index == len(SIGNED_PROFILES) - 1:
+            break
+        logger.info(
+            "bettermas.signflow: 森空岛刷新 signToken 疑似被 UA/风控拦截（%s），切换 UA 档案 %s 重试",
+            reason,
+            SIGNED_PROFILES[index + 1]["name"],
+        )
+    assert response is not None, "森空岛刷新 signToken 请求未发出"
+    data = _json_object(response)
+    payload = data.get("data")
+    if not isinstance(payload, dict) or not payload.get("token"):
+        raise ValueError("森空岛凭据刷新响应无效")
+    return response, data
 
 
 class SklandProvider:
@@ -937,15 +989,10 @@ class SklandProvider:
         self, client: httpx.AsyncClient, credential: dict[str, str]
     ) -> dict[str, str]:
         # 刷新 signToken 只需要 cred，不需要签名或 dId
-        response = await client.get(
-            REFRESH_URL,
-            headers=_credential_headers(credential["cred"]),
-            timeout=self._timeout,
+        response, data = await _refresh_sign_token(
+            client, credential["cred"], self._timeout
         )
-        data = _json_object(response)
-        payload = data.get("data")
-        if not isinstance(payload, dict) or not payload.get("token"):
-            raise ValueError("森空岛凭据刷新响应无效")
+        payload = data["data"]
         _update_server_clock(response, data)
         return parse_credential({**credential, "token": payload["token"]})
 
@@ -1301,8 +1348,8 @@ class SklandProvider:
         async with async_client(
             transport=self._transport, timeout=self._timeout, proxy=self._proxy
         ) as client:
-            response = await client.get(
-                SCAN_STATUS_URL, params={"scanId": ticket}, headers=_hypergryph_headers()
+            response = await _get_with_ua_fallback(
+                client, SCAN_STATUS_URL, params={"scanId": ticket}
             )
             if not response.is_success:
                 raise ValueError(f"查询森空岛扫码状态失败：HTTP {response.status_code}")

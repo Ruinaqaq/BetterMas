@@ -20,15 +20,13 @@ from .providers._common import async_client
 from .providers.skland import (
     BINDING_URL,
     PLAYER_INFO_URL,
-    REFRESH_URL,
     SIGNED_PROFILES,
     _AuthExpired,
     _UaState,
-    _credential_headers,
     _cred_by_code,
     _device_id,
     _grant_code,
-    _json_object,
+    _refresh_sign_token,
     _signed_request,
     _sync_server_time,
     _update_server_clock,
@@ -177,17 +175,12 @@ class ArknightsService:
     ) -> dict[str, str]:
         del device
         # 刷新 signToken 只需要 cred，不需要签名或 dId
-        response = await client.get(
-            REFRESH_URL,
-            headers=_credential_headers(credential["cred"]),
-            timeout=self._timeout,
+        response, data = await _refresh_sign_token(
+            client, credential["cred"], self._timeout
         )
-        payload = _json_object(response)
-        data = payload.get("data")
-        if not isinstance(data, dict) or not data.get("token"):
-            raise ValueError("森空岛凭据刷新响应无效")
-        _update_server_clock(response, payload)
-        return parse_credential({**credential, "token": data["token"]})
+        payload = data["data"]
+        _update_server_clock(response, data)
+        return parse_credential({**credential, "token": payload["token"]})
 
     async def _recover_credential(
         self,
@@ -318,6 +311,8 @@ class ArknightsService:
                     snapshot = _progression(detail)
                 return roles, snapshot
 
+            roles: dict[str, str] | None = None
+            snapshot: dict[str, object] | None = None
             try:
                 try:
                     roles, snapshot = await fetch_once(credential)
