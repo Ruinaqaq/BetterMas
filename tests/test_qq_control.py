@@ -809,6 +809,10 @@ def test_wildcard_log_format_filters_backups_and_lists_recent_dates(
 
     assert results["bad_wildcard"] == "托管日志文件名格式无效。"
     assert results["bad_plain"] == "托管日志文件名格式无效。"
+    assert qq_module._is_valid_strftime_format("%Y%m%d") is True
+    assert qq_module._is_valid_strftime_format("%Y%%%m") is True
+    assert qq_module._is_valid_strftime_format("%Q%Y") is False
+    assert qq_module._is_valid_strftime_format("%Y%") is False
 
 
 def test_log_help_and_relative_dates(qq_module, monkeypatch, tmp_path):

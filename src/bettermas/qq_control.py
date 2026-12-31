@@ -592,6 +592,23 @@ def parse_qq_action_command(content: str) -> tuple[str, str, bool] | None:
 
 _ACTION_HELP_TOKENS = frozenset({"帮助", "help", "?", "？"})
 _ACTION_LIST_TOKENS = frozenset({"list", "列表"})
+_STRFTIME_DIRECTIVES = frozenset("aAwdbBmyYHIpMSfzZjUuWVGcCxX%")
+
+def _is_valid_strftime_format(fmt: str) -> bool:
+    index = 0
+    length = len(fmt)
+    while index < length:
+        char = fmt[index]
+        index += 1
+        if char != "%":
+            continue
+        if index >= length:
+            return False
+        directive = fmt[index]
+        index += 1
+        if directive not in _STRFTIME_DIRECTIVES:
+            return False
+    return True
 
 def _parse_action_subcommand(argument: str) -> tuple[str, str]:
     text = str(argument or "").strip()
@@ -1383,6 +1400,8 @@ class AutoMasQQDataProvider:
         prefix_format = log_format[: -len("******")] if wildcard else log_format
         formatted_name = ""
         if log_format:
+            if not _is_valid_strftime_format(prefix_format):
+                return "托管日志文件名格式无效。"
             try:
                 formatted_name = target_date.strftime(prefix_format)
             except ValueError:
