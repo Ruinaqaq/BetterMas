@@ -30,6 +30,7 @@ from pydantic import Field, model_validator
 
 from . import activity_calendar, log_snapshot, log_summary
 from .catalog import build_catalog
+from .host_i18n import refresh_host_i18n
 from .recorder import (
     RecorderError,
     ReplayResult,
@@ -549,6 +550,14 @@ class SignFlowFields(ConfigGroup):
         default=True,
         description="随通知附送：签到结束后通过 AUTO-MAS 通知渠道通告签到结果",
     )
+    CaptchaAuto: bool = Field(
+        default=True,
+        description="发送登录验证码遇到极验人机验证时，自动识别并重试发送（图标点选题使用内置本地模型离线识别）；失败会自动回退为手动验证",
+    )
+    AutoRefreshCredentials: bool = Field(
+        default=True,
+        description="每次签到前自动尝试刷新可续期的凭据（森空岛、米游社、塔吉多）；12 小时内不重复刷新，失败后自动退避，不会连续重试",
+    )
 
 class RecorderFields(ConfigGroup):
 
@@ -739,6 +748,12 @@ class BetterMasPlugin(ToolPlugin):
         self._qq_control: QQControl | None = None
 
     async def on_enable(self) -> None:
+        # 热重载后宿主词表快照仍停留在旧版本，新增词条会回退英文或露出裸 key；
+        # 启用时主动让宿主重算一次快照并广播 i18n.updated，前端无需手动刷新。
+        try:
+            await refresh_host_i18n()
+        except Exception:
+            logger.debug("bettermas: 刷新宿主词表快照失败", exc_info=True)
         records = _plugin_registry_records()
         declared = initial_provided_services(_DECLARED_SERVICES, records)
         resolved = resolve_provided_services(
@@ -2130,7 +2145,24 @@ class BetterMasPlugin(ToolPlugin):
             miyoushe_coin=bool(getattr(cfg, "MiyousheCoin", False)),
             kuro_coin=bool(getattr(cfg, "KuroCoin", False)),
             taygedo_coin=bool(getattr(cfg, "TaygedoCoin", False)),
+            captcha_auto=bool(getattr(cfg, "CaptchaAuto", True)),
+            auto_refresh_credentials=bool(
+                getattr(cfg, "AutoRefreshCredentials", True)
+            ),
         )
+
+    async def _signflow_captcha_solver(self, challenge: dict[str, Any]) -> dict[str, Any] | None:
+
+        settings = self._signflow_settings()
+        if not settings.captcha_auto:
+            return None
+        from .signflow.captcha import solve_challenge
+
+        logger.info(
+            "bettermas: signflow 自动人机验证开始（mode=%s）",
+            str(challenge.get("mode") or "") if isinstance(challenge, dict) else "",
+        )
+        return await solve_challenge(challenge)
 
     def _get_signflow(self) -> SignFlowService:
 
@@ -2340,6 +2372,7 @@ class BetterMasPlugin(ToolPlugin):
             self._signflow_sms = SmsLoginManager(
                 pending_store=service.pending_tokens,
                 token_writer=service.apply_login_token,
+                captcha_solver=self._signflow_captcha_solver,
             )
         return self._signflow_sms
 
@@ -2520,6 +2553,21 @@ class BetterMasPlugin(ToolPlugin):
             return {"code": 400, "status": "error", "message": "请求格式不正确"}
         service = self._get_signflow()
         try:
+            manual_tokens = body.get("tokens")
+            if isinstance(manual_tokens, dict) and manual_tokens:
+                validation = await asyncio.to_thread(
+                    service.validate_credentials, manual_tokens
+                )
+                invalid = [
+                    item
+                    for item in validation.get("items", {}).values()
+                    if not item.get("valid")
+                ]
+                if invalid:
+                    first = invalid[0]
+                    label = str(first.get("platformLabel") or first.get("field") or "凭据")
+                    message = str(first.get("message") or "凭据格式无效")
+                    return {"code": 422, "status": "error", "message": f"{label}：{message}"}
             account, changed_tokens = await asyncio.to_thread(
                 service.save_account_ex, body
             )
@@ -2746,6 +2794,126 @@ class BetterMasPlugin(ToolPlugin):
             "status": "success",
             "message": "已取消验证码登录" if cancelled else "登录会话不存在",
             "cancelled": cancelled,
+        }
+
+    @plugin_route("/signflow/credentials/status", methods=["GET"])
+    async def signflow_credentials_status(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权查看签到凭据状态"}
+        try:
+            data = {"accounts": self._get_signflow().credential_status()}
+        except Exception as exc:
+            logger.exception("bettermas: 盘点 signflow 凭据状态失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "已盘点凭据状态",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/credentials/validate", methods=["POST"])
+    async def signflow_credentials_validate(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权校验签到凭据"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else None
+        if payload is None or not isinstance(payload.get("tokens"), dict):
+            return {"code": 400, "status": "error", "message": "tokens 必须是对象"}
+        service = self._get_signflow()
+        try:
+            data = await asyncio.to_thread(
+                service.validate_credentials, payload["tokens"]
+            )
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 校验 signflow 凭据失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "凭据格式有效" if data.get("valid") else "凭据格式不正确",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/credentials/refresh", methods=["POST"])
+    async def signflow_credentials_refresh(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权刷新签到凭据"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        uid = str(payload.get("uid") or "").strip()
+        if not uid:
+            return {"code": 400, "status": "error", "message": "缺少 uid"}
+        fields = payload.get("fields")
+        if fields is not None and not isinstance(fields, list):
+            return {"code": 400, "status": "error", "message": "fields 必须是数组"}
+        service = self._get_signflow()
+        try:
+            result = await service.refresh_credentials(uid, fields)
+        except KeyError as exc:
+            return {"code": 404, "status": "error", "message": str(exc).strip("'\"")}
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except Exception:
+            logger.exception("bettermas: 刷新 signflow 凭据失败")
+            return {"code": 500, "status": "error", "message": "刷新凭据失败，请稍后重试"}
+        from .signflow.token_tools import summarize_refresh_result
+
+        items = result.get("items") or []
+        outcome = summarize_refresh_result(items)
+        refresh = {
+            key: outcome[key]
+            for key in ("tone", "total", "changed", "unchanged", "failed")
+        }
+        try:
+            data = await service.snapshot()
+        except Exception:
+            logger.exception("bettermas: 刷新凭据后读取 signflow 状态失败")
+            data = {}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": outcome["message"],
+            "data": data,
+            "result": result,
+            "refresh": refresh,
+        }
+
+    @plugin_route("/signflow/login/password", methods=["POST"])
+    async def signflow_login_password(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权发起签到登录"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else {}
+        platform = str(payload.get("platform") or "taygedo").strip().lower()
+        if platform != "taygedo":
+            return {"code": 422, "status": "error", "message": "目前仅塔吉多支持账号密码登录"}
+        phone = str(payload.get("phone") or "").strip()
+        password = str(payload.get("password") or "")
+        uid = str(payload.get("uid") or "").strip()
+        if not phone:
+            return {"code": 422, "status": "error", "message": "请输入塔吉多账号或手机号"}
+        if not password:
+            return {"code": 422, "status": "error", "message": "请输入塔吉多密码"}
+        service = self._get_signflow()
+        try:
+            data = await service.login_taygedo_with_password(
+                phone, password, uid=uid
+            )
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except SignError as exc:
+            return {"code": 502, "status": "error", "message": str(exc)}
+        except Exception:
+            logger.exception("bettermas: 塔吉多账号密码登录失败")
+            return {"code": 502, "status": "error", "message": "塔吉多登录失败，请稍后重试"}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "登录成功",
+            "data": data,
         }
 
     @plugin_route("/apply", methods=["POST"])

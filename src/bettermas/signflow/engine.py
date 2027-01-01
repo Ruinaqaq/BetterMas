@@ -69,6 +69,8 @@ class SignFlowSettings:
     miyoushe_coin: bool = False
     kuro_coin: bool = False
     taygedo_coin: bool = False
+    captcha_auto: bool = True
+    auto_refresh_credentials: bool = False
 
     def normalized(self) -> "SignFlowSettings":
         auto_startup = bool(self.auto_on_startup)
@@ -84,6 +86,8 @@ class SignFlowSettings:
             miyoushe_coin=bool(self.miyoushe_coin),
             kuro_coin=bool(self.kuro_coin),
             taygedo_coin=bool(self.taygedo_coin),
+            captcha_auto=bool(self.captcha_auto),
+            auto_refresh_credentials=bool(self.auto_refresh_credentials),
         )
 
 class SignFlowEngine:
@@ -1002,6 +1006,8 @@ class SignFlowEngine:
                 "miyousheCoin": settings.miyoushe_coin,
                 "kuroCoin": settings.kuro_coin,
                 "taygedoCoin": settings.taygedo_coin,
+                "captchaAuto": settings.captcha_auto,
+                "autoRefreshCredentials": settings.auto_refresh_credentials,
                 "updatedAt": self._store.get("updatedAt"),
                 "migrations": dict(self._store.get("migrations") or {}),
                 "providers": self.runner_names(),

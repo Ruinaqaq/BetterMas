@@ -55,11 +55,13 @@ class SmsLoginManager:
         send_interval: float = SMS_SEND_INTERVAL_SECONDS,
         pending_store: PendingTokenStore | None = None,
         token_writer: Callable[[str, str, str], Any] | None = None,
+        captcha_solver: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self._timeout = float(timeout)
         self._send_interval = float(send_interval)
         self._pending = pending_store if pending_store is not None else PendingTokenStore()
         self._token_writer = token_writer
+        self._captcha_solver = captcha_solver
         self._sessions: dict[str, SmsSession] = {}
 
     def _cleanup(self) -> None:
@@ -124,6 +126,47 @@ class SmsLoginManager:
             "expiresIn": int(self._timeout),
         }
 
+    async def _invoke_send(
+        self, session: SmsSession, provider: Any, verification: Any
+    ) -> Any:
+        if session.platform == "kuro":
+            if not isinstance(verification, dict):
+                raise ValueError("请先完成人机验证")
+            return await provider.send_login_sms(
+                session.phone, verification, session.device, session.distinct
+            )
+        if session.platform == "taygedo":
+            return await provider.send_login_sms(session.phone, session.device)
+        return await provider.send_login_sms(
+            session.phone, session.device, verification
+        )
+
+    async def _auto_solve(self, challenge: Any) -> tuple[Any, dict[str, Any]]:
+        """尝试自动通过人机验证；返回 (重放用 verification 或 None, 给前端的状态信息)。"""
+
+        info: dict[str, Any] = {"attempted": False, "solved": False, "message": ""}
+        if self._captcha_solver is None:
+            info["message"] = "服务端未接入自动人机验证"
+            return None, info
+        info["attempted"] = True
+        try:
+            solved = self._captcha_solver(challenge)
+            if inspect.isawaitable(solved):
+                solved = await solved
+        except Exception as error:  # noqa: BLE001
+            logger.warning(
+                "bettermas.signflow.sms: 自动人机验证失败（%s: %s）",
+                error.__class__.__name__,
+                error,
+            )
+            info["message"] = str(error) or "自动人机验证失败，请手动完成验证"
+            return None, info
+        if not solved:
+            info["message"] = "自动人机验证未开启或需人工完成验证"
+            return None, info
+        info["solved"] = True
+        return solved, info
+
     async def send(self, login_id: str, verification: Any = None) -> dict[str, Any]:
         session = self._session(login_id)
         now = time.time()
@@ -132,32 +175,56 @@ class SmsLoginManager:
             if remaining > 0:
                 raise ValueError(f"短信发送过于频繁，请 {remaining} 秒后重试")
         provider = self._provider(session.platform)
-        try:
-            if session.platform == "kuro":
-                if not isinstance(verification, dict):
-                    raise ValueError("请先完成人机验证")
-                result = await provider.send_login_sms(
-                    session.phone, verification, session.device, session.distinct
-                )
-            elif session.platform == "taygedo":
-                result = await provider.send_login_sms(session.phone, session.device)
-            else:
-                result = await provider.send_login_sms(
-                    session.phone, session.device, verification
-                )
-        except SmsCaptchaRequired as exc:
-            logger.info(
-                "bettermas.signflow.sms: %s 发送验证码要求人机验证", session.platform
-            )
-            return {
-                "loginId": session.login_id,
-                "platform": session.platform,
-                "platformLabel": SMS_PLATFORMS[session.platform],
-                "sent": False,
-                "needCaptcha": True,
-                "captcha": exc.challenge,
-                "message": str(exc) or "需要完成人机验证",
+        auto_info: dict[str, Any] | None = None
+        if (
+            session.platform == "kuro"
+            and not isinstance(verification, dict)
+            and self._captcha_solver is not None
+        ):
+            from .providers.kuro import KURO_CAPTCHA_ID
+
+            challenge = {
+                "mode": "geetest4",
+                "captchaId": KURO_CAPTCHA_ID,
+                "gt": KURO_CAPTCHA_ID,
             }
+            solved, auto_info = await self._auto_solve(challenge)
+            if not solved:
+                return self._need_captcha_payload(session, challenge, auto_info, "")
+            verification = solved
+        try:
+            try:
+                result = await self._invoke_send(session, provider, verification)
+            except SmsCaptchaRequired as exc:
+                challenge = exc.challenge
+                solved, auto_info = await self._auto_solve(challenge)
+                if not solved:
+                    return self._need_captcha_payload(
+                        session, challenge, auto_info, str(exc)
+                    )
+                logger.info(
+                    "bettermas.signflow.sms: %s 自动人机验证已生成凭证，重试发送验证码",
+                    session.platform,
+                )
+                try:
+                    result = await self._invoke_send(session, provider, solved)
+                except SmsCaptchaRequired as retry_exc:
+                    auto_info["solved"] = False
+                    auto_info["message"] = "自动人机验证未通过，请手动完成验证"
+                    logger.info(
+                        "bettermas.signflow.sms: %s 自动人机验证未通过，回退人工验证",
+                        session.platform,
+                    )
+                    return self._need_captcha_payload(
+                        session, retry_exc.challenge, auto_info, str(retry_exc)
+                    )
+        except SmsCaptchaRequired as exc:  # pragma: no cover - 防御性兜底
+            return self._need_captcha_payload(
+                session,
+                exc.challenge,
+                auto_info or {"attempted": False, "solved": False},
+                str(exc),
+            )
         message = "验证码已发送"
         if isinstance(result, dict):
             message = str(result.get("message") or message)
@@ -171,7 +238,7 @@ class SmsLoginManager:
             session.last_sent_at = time.time()
             session.attempts = 0
         logger.info("bettermas.signflow.sms: %s 验证码已请求发送", session.platform)
-        return {
+        payload: dict[str, Any] = {
             "loginId": session.login_id,
             "platform": session.platform,
             "platformLabel": SMS_PLATFORMS[session.platform],
@@ -179,6 +246,34 @@ class SmsLoginManager:
             "needCaptcha": False,
             "message": message,
         }
+        if auto_info is not None and auto_info.get("attempted"):
+            payload["autoCaptcha"] = auto_info
+        return payload
+
+    def _need_captcha_payload(
+        self,
+        session: SmsSession,
+        challenge: Any,
+        auto_info: dict[str, Any],
+        fallback_message: str = "",
+    ) -> dict[str, Any]:
+        logger.info(
+            "bettermas.signflow.sms: %s 发送验证码要求人机验证", session.platform
+        )
+        payload: dict[str, Any] = {
+            "loginId": session.login_id,
+            "platform": session.platform,
+            "platformLabel": SMS_PLATFORMS[session.platform],
+            "sent": False,
+            "needCaptcha": True,
+            "captcha": challenge,
+            "message": fallback_message.strip() or "需要完成人机验证",
+        }
+        if auto_info:
+            payload["autoCaptcha"] = auto_info
+            if auto_info.get("attempted") and auto_info.get("message"):
+                payload["message"] = f"自动验证未通过：{auto_info['message']}"
+        return payload
 
     async def login(self, login_id: str, code: str) -> dict[str, Any]:
         session = self._session(login_id)

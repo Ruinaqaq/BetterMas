@@ -759,6 +759,89 @@ def test_skland_sign_refreshes_expired_sign_token(sf, monkeypatch):
     }
 
 
+def test_skland_sign_recovers_from_http_401_auth_expired(sf, monkeypatch):
+    """真实上游形态：signToken 过期是 HTTP 401 + code 10000 + “请求异常”，应续期后重试成功。"""
+
+    events: list[tuple[str, str]] = []
+    binding_calls = 0
+    refresh_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal binding_calls
+        path = request.url.path
+        events.append((request.method, path))
+        if request.method == "HEAD":
+            return httpx.Response(
+                200, headers={"Date": "Thu, 31 Dec 2026 01:00:00 GMT"}
+            )
+        if path == "/api/v1/auth/refresh":
+            refresh_requests.append(request)
+            return httpx.Response(
+                200,
+                json={"code": 0, "message": "OK", "data": {"token": "new-sign-token"}},
+            )
+        if path == "/api/v1/game/player/binding":
+            binding_calls += 1
+            if binding_calls == 1:
+                return httpx.Response(
+                    401,
+                    json={"code": 10000, "message": "请求异常", "data": None},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "appCode": "arknights",
+                                "bindingList": [
+                                    {"uid": "123", "gameId": "1", "nickName": "博士"}
+                                ],
+                            }
+                        ]
+                    },
+                },
+            )
+        if path == "/api/v1/game/attendance":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "awards": [{"resource": {"name": "合成玉"}, "count": 100}]
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    provider, ctx, updates = _skland_sign_harness(sf, monkeypatch, handler)
+    outcome = asyncio.run(provider.sign(ctx))
+
+    assert [(r.name, r.status, r.reward) for r in outcome.results] == [
+        ("明日方舟·博士", sf.state.RESULT_SUCCESS, "合成玉×100")
+    ]
+    assert ("GET", "/api/v1/auth/refresh") in events
+    assert events.index(("GET", "/api/v1/auth/refresh")) < max(
+        index
+        for index, event in enumerate(events)
+        if event == ("GET", "/api/v1/game/player/binding")
+    )
+    refresh_request = refresh_requests[0]
+    assert refresh_request.headers.get("cred") == "cred-1"
+    assert refresh_request.headers.get("sign") in (None, "")
+    assert refresh_request.headers.get("dId") in (None, "")
+    assert len(updates) == 1
+    field, value = updates[0]
+    assert field == "SklandToken"
+    assert json.loads(value) == {
+        "oauthToken": "oauth-1",
+        "token": "new-sign-token",
+        "cred": "cred-1",
+        "userId": "uid-1",
+    }
+
+
 def test_skland_sign_reissues_cred_when_login_expired(sf, monkeypatch):
     events: list[tuple[str, str]] = []
     grant_bodies: list[dict] = []

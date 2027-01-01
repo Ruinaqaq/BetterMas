@@ -5,6 +5,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,8 @@ from .engine import (
     SignFlowSettings,
 )
 from .migrate import MigrationReport, migrate_accounts
-from .state import ERR_FATAL, Outcome, SignError, Target
+from .refresh_state import CredentialRefreshStateStore
+from .state import ERR_FATAL, Outcome, SignError, Target, now_utc8
 from .providers.base import PROVIDERS, Provider, ProviderContext
 
 logger = logging.getLogger("bettermas.signflow.service")
@@ -46,11 +48,15 @@ class SignFlowService:
         host_config_provider: Callable[[], Any] | None = None,
         signflow_accounts_file: str | Path | None = None,
         legacy_config_dir: str | Path | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._base_dir = Path(base_dir)
         self._base_dir.mkdir(parents=True, exist_ok=True)
         self._codec: SecretCodec = codec or default_codec()
         self._accounts = AccountsStore(self._base_dir, self._codec)
+        self._refresh_state = CredentialRefreshStateStore(self._base_dir)
+        self._refresh_locks: dict[str, asyncio.Lock] = {}
+        self._clock: Callable[[], datetime] = clock or now_utc8
         self._settings_provider = settings_provider or SignFlowSettings
         self._host_config_provider = host_config_provider or _default_host_config
         self._signflow_accounts_file = (
@@ -88,6 +94,7 @@ class SignFlowService:
                         for name, provider in PROVIDERS.items()
                     },
                     settings_provider=self._settings_provider,
+                    clock=self._clock,
                 )
             return self._engine
 
@@ -112,6 +119,79 @@ class SignFlowService:
             names.append(provider.name)
         return names
 
+    def _provider_token_fields(self, provider: Provider) -> list[str]:
+        name = str(getattr(provider, "name", "") or "").strip()
+        declared = getattr(provider, "TOKEN_FIELDS", None)
+        raw_fields = list(declared) if declared else []
+        if not raw_fields:
+            default_field = DEFAULT_PROVIDER_TOKEN_FIELD.get(name)
+            if default_field:
+                raw_fields = [default_field]
+        result: list[str] = []
+        for item in raw_fields:
+            canonical = normalize_token_field(str(item or ""))
+            if canonical is not None and canonical not in result:
+                result.append(canonical)
+        return result
+
+    def _refresh_lock_for(self, uid: str) -> asyncio.Lock:
+        lock = self._refresh_locks.get(uid)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._refresh_locks[uid] = lock
+        return lock
+
+    async def _auto_refresh_before_run(self, uid: str, provider: Provider) -> None:
+        try:
+            settings = self._settings_provider()
+            if not bool(getattr(settings, "auto_refresh_credentials", False)):
+                return
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "bettermas.signflow: 读取自动刷新配置失败，跳过自动刷新",
+                exc_info=True,
+            )
+            return
+        fields = self._provider_token_fields(provider)
+        if not fields:
+            return
+        try:
+            result = await self.refresh_credentials(uid, fields, auto=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "bettermas.signflow: 账号 %s 签到前自动刷新凭据失败",
+                uid,
+                exc_info=True,
+            )
+            return
+        items = result.get("items") if isinstance(result, dict) else None
+        if not isinstance(items, list) or not items:
+            return
+        changed = [
+            item
+            for item in items
+            if isinstance(item, dict) and item.get("changed")
+        ]
+        failed = [
+            item
+            for item in items
+            if isinstance(item, dict) and not item.get("refreshed")
+        ]
+        if changed:
+            logger.info(
+                "bettermas.signflow: 账号 %s 签到前自动刷新已更新 %s 项凭据",
+                uid,
+                len(changed),
+            )
+        elif failed:
+            logger.warning(
+                "bettermas.signflow: 账号 %s 签到前自动刷新失败：%s",
+                uid,
+                failed[0].get("message") or "未知原因",
+            )
+
     def _runner_for(self, provider: Provider) -> Callable[[Target], Any]:
         async def runner(target: Target) -> Outcome:
             account = self._accounts.get(target.account_uid)
@@ -121,6 +201,16 @@ class SignFlowService:
                     code=ERR_FATAL,
                     retryable=False,
                 )
+            account_uid = account.uid
+            await self._auto_refresh_before_run(account_uid, provider)
+            refreshed_account = self._accounts.get(account_uid)
+            if refreshed_account is None:
+                raise SignError(
+                    f"账号不存在：{target.account_name or target.account_uid}",
+                    code=ERR_FATAL,
+                    retryable=False,
+                )
+            account = refreshed_account
 
             def update_token(field_name: str, value: str) -> None:
                 self._accounts.update_token_if_exists(account.uid, field_name, value)
@@ -238,6 +328,9 @@ class SignFlowService:
             return None
         if not self._accounts.update_token_if_exists(clean_uid, canonical, str(token or "")):
             return None
+        self._refresh_state.record_success(
+            clean_uid, canonical, self._clock(), "已重新登录"
+        )
         record = self._accounts.get(clean_uid)
         return record.to_public() if record is not None else None
 
@@ -394,10 +487,20 @@ class SignFlowService:
         saved = self._accounts.update_account(uid, mutate, create=create_record)
         if saved is None:
             raise ValueError("账号不存在")
+        if changed_tokens:
+            now = self._clock()
+            for field_name in changed_tokens:
+                self._refresh_state.record_success(
+                    saved.uid, field_name, now, "已更新凭据"
+                )
         return saved.to_public(), changed_tokens
 
     def delete_account(self, uid: str) -> bool:
-        return self._accounts.remove(str(uid).strip())
+        clean = str(uid).strip()
+        removed = self._accounts.remove(clean)
+        if removed:
+            self._refresh_state.remove_account(clean)
+        return removed
 
     async def delete_account_and_cancel(self, uid: str) -> bool:
 
@@ -427,6 +530,247 @@ class SignFlowService:
 
     def accounts_public(self) -> list[dict[str, Any]]:
         return self._accounts.public_list()
+
+    def validate_credentials(self, tokens: dict[str, Any]) -> dict[str, Any]:
+        from .token_tools import validate_manual_tokens
+
+        if not isinstance(tokens, dict):
+            raise ValueError("tokens 必须是对象")
+        return validate_manual_tokens(tokens)
+
+    def credential_status(self) -> list[dict[str, Any]]:
+
+        from .token_tools import account_credential_status
+
+        result: list[dict[str, Any]] = []
+        for record in self._accounts.all():
+            try:
+                result.append(account_credential_status(record))
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "bettermas.signflow: 盘点账号 %s 的凭据状态失败", record.uid
+                )
+        return result
+
+    async def refresh_credentials(
+        self, uid: str, fields: Iterable[str] | None = None, *, auto: bool = False
+    ) -> dict[str, Any]:
+
+        from .token_tools import TOKEN_PLATFORMS, account_credential_status, refresh_field
+
+        clean_uid = str(uid or "").strip()
+        lock = self._refresh_lock_for(clean_uid)
+        async with lock:
+            record = self._accounts.get(clean_uid)
+            if record is None:
+                raise KeyError(f"未找到账号：{uid}")
+            configured = [field for field in TOKEN_FIELDS if record.token(field)]
+            status_map: dict[str, dict[str, Any]] = {}
+            if not fields or auto:
+                status_map = {
+                    item["field"]: item
+                    for item in account_credential_status(record)["items"]
+                }
+            if fields:
+                requested: list[str] = []
+                for item in fields:
+                    canonical = normalize_token_field(str(item or ""))
+                    if canonical is None:
+                        raise ValueError(f"未知的凭据字段：{item}")
+                    if canonical not in requested:
+                        requested.append(canonical)
+                targets = requested
+            else:
+                targets = [
+                    field
+                    for field in configured
+                    if status_map.get(field, {}).get("valid")
+                    and status_map.get(field, {}).get("refreshable")
+                ]
+                if not targets:
+                    targets = configured
+            now = self._clock()
+            if auto:
+                targets = [
+                    field
+                    for field in targets
+                    if status_map.get(field, {}).get("valid")
+                    and status_map.get(field, {}).get("refreshable")
+                    and self._refresh_state.should_attempt(clean_uid, field, now)
+                ]
+                if not targets:
+                    return {
+                        "uid": record.uid,
+                        "name": record.name,
+                        "items": [],
+                        "skipped": True,
+                    }
+            if not any(record.token(field) for field in targets):
+                raise ValueError("该账号还没有可刷新的凭据")
+            items: list[dict[str, Any]] = []
+            for field in targets:
+                platform, label, _refreshable = TOKEN_PLATFORMS.get(
+                    field, ("", field, False)
+                )
+                raw = record.token(field)
+                base: dict[str, Any] = {
+                    "field": field,
+                    "platform": platform,
+                    "platformLabel": label,
+                }
+                if not raw:
+                    items.append(
+                        {**base, "refreshed": False, "changed": False, "message": "尚未配置"}
+                    )
+                    continue
+                try:
+                    updated = await refresh_field(field, raw)
+                except ValueError as error:
+                    message = str(error) or "凭据刷新失败，请重新登录"
+                    self._refresh_state.record_failure(clean_uid, field, now, message)
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": False,
+                            "changed": False,
+                            "message": message,
+                        }
+                    )
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:  # noqa: BLE001
+                    logger.warning(
+                        "bettermas.signflow: 刷新账号 %s 的 %s 失败（%s）",
+                        record.uid,
+                        field,
+                        error.__class__.__name__,
+                    )
+                    message = "刷新请求失败，请稍后重试或重新登录"
+                    self._refresh_state.record_failure(clean_uid, field, now, message)
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": False,
+                            "changed": False,
+                            "message": message,
+                        }
+                    )
+                    continue
+                if not updated or updated == raw:
+                    self._refresh_state.record_success(
+                        clean_uid, field, now, "凭据仍然有效"
+                    )
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": True,
+                            "changed": False,
+                            "message": "凭据仍然有效",
+                        }
+                    )
+                    continue
+                outcome = await asyncio.to_thread(
+                    self._accounts.update_token_if_unchanged, record.uid, field, raw, updated
+                )
+                if outcome == "saved":
+                    self._refresh_state.record_success(
+                        clean_uid, field, now, "凭据已更新"
+                    )
+                    if not auto:
+                        try:
+                            await self.reset_login_blocked_targets(record.uid, token_fields=[field])
+                        except Exception:  # noqa: BLE001
+                            logger.exception(
+                                "bettermas.signflow: 账号 %s 刷新 %s 后重置失效目标失败",
+                                record.uid,
+                                field,
+                            )
+                        try:
+                            self.engine.wake()
+                        except Exception:  # noqa: BLE001
+                            logger.debug("bettermas.signflow: 唤醒签到调度失败", exc_info=True)
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": True,
+                            "changed": True,
+                            "message": "凭据已更新",
+                        }
+                    )
+                elif outcome == "conflict":
+                    message = "刷新期间凭据已被修改，已保留新值，本次结果未写回"
+                    self._refresh_state.record_failure(clean_uid, field, now, message)
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": False,
+                            "changed": False,
+                            "message": message,
+                        }
+                    )
+                elif outcome == "missing":
+                    self._refresh_state.remove_account(clean_uid)
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": False,
+                            "changed": False,
+                            "message": "账号已被删除，刷新结果未写回",
+                        }
+                    )
+                else:
+                    self._refresh_state.record_success(
+                        clean_uid, field, now, "凭据仍然有效"
+                    )
+                    items.append(
+                        {
+                            **base,
+                            "refreshed": True,
+                            "changed": False,
+                            "message": "凭据仍然有效",
+                        }
+                    )
+            return {"uid": record.uid, "name": record.name, "items": items}
+
+    async def login_taygedo_with_password(
+        self, phone: str, password: str, *, uid: str = ""
+    ) -> dict[str, Any]:
+
+        from .token_tools import login_taygedo_with_password as password_login
+
+        clean_uid = str(uid or "").strip()
+        record = self._accounts.get(clean_uid) if clean_uid else None
+        existing = record.token("TaygedoToken") if record is not None else ""
+        token = await password_login(
+            phone, password, existing_raw=existing, device_id=""
+        )
+        account_public: dict[str, Any] | None = None
+        if clean_uid and record is not None:
+            account_public = await asyncio.to_thread(
+                self.write_login_token, clean_uid, "TaygedoToken", token
+            )
+            try:
+                await self.reset_login_blocked_targets(
+                    clean_uid, token_fields=["TaygedoToken"]
+                )
+                self.engine.wake()
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "bettermas.signflow: 账号 %s 密码登录后重置失效目标失败", clean_uid
+                )
+        credential_id = ""
+        if account_public is None:
+            credential_id = self._pending_tokens.put("TaygedoToken", token)
+        return {
+            "status": "Confirmed",
+            "platform": "taygedo",
+            "platformLabel": "塔吉多",
+            "tokenField": "TaygedoToken",
+            "credentialId": credential_id,
+            "account": account_public,
+            "message": "登录成功",
+        }
 
     async def snapshot(self) -> dict[str, Any]:
         data = await self.engine.snapshot()
@@ -458,6 +802,7 @@ class SignFlowService:
                 provider_id = str(target.get("provider") or "")
                 target["providerLabel"] = provider_labels.get(provider_id, "")
         data["accounts"] = self.accounts_public()
+        data["credentialStatus"] = self.credential_status()
         data["migration"] = dict(self.last_migration)
         data["providerLabels"] = provider_labels
         data["gameOptions"] = game_options
