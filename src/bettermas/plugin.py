@@ -668,13 +668,13 @@ class QQBotFields(ConfigGroup):
 
     Enabled: bool = Field(
         default=False,
-        description="QQ 机器人控制总开关（默认关闭）；开启后接管同名私聊指令，"
+        description="QQ 机器人控制总开关（默认关闭）；开启后接管本插件扩展的私聊指令，"
         "关闭后解除挂接、移除 QQ 指令面板并恢复宿主原生命令",
     )
     TaskControl: bool = Field(
         default=False,
         description="允许绑定管理员在 QQ 私聊使用任务启停快捷指令："
-        "重试托管、启动队列、停止任务",
+        "重试托管、启动队列、停止任务；关闭时宿主原生的 /重试、/启动队列 仍交回宿主处理",
     )
     PluginManage: bool = Field(
         default=False,
