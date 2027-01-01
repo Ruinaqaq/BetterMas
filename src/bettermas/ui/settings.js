@@ -10367,7 +10367,7 @@ if (visibleRows.length) {
         })
 
         // 表单区块：用户名 / 域名 / 密码三栏横排，统一使用内联校验状态。
-        const formPanel = h('div', { class: 'bettermas-form-panel' }, [
+        const formPanel = h('div', { class: 'bettermas-form-panel bettermas-autologin-panel' }, [
           h('div', { class: 'bettermas-fields' }, [
             h('div', { class: 'bettermas-field' }, [
               h('div', { class: inlineControlClass(userNameValidation.state) }, [

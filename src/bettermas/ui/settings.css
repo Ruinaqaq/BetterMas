@@ -1197,7 +1197,8 @@ html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
     flex-direction: column;
     gap: 0;
     box-sizing: border-box;
-    overflow-x: auto;
+    overflow-x: clip;
+    overflow-y: visible;
     padding: 3px 10px;
     border: 1px solid var(--ant-color-border-secondary);
     border-radius: 10px;
@@ -1209,6 +1210,7 @@ html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
   }
 
   .bettermas-rule-list--empty {
+    overflow-x: hidden;
     padding: 0;
     border-width: 0;
     background: transparent;
@@ -2873,6 +2875,15 @@ html.dark .bettermas-tooltip.ant-tooltip .ant-tooltip-arrow::before {
 
     .bettermas-rule-head {
       display: none;
+    }
+
+    .bettermas-rule-list {
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+
+    .bettermas-rule-list.bettermas-rule-list--empty {
+      overflow-x: hidden;
     }
 
     .bettermas-rule-row {
@@ -6054,8 +6065,8 @@ html.dark .bettermas-sf-editor-section {
   flex: 1 1 auto;
   width: auto;
   min-width: 0;
-  height: 46px;
-  min-height: 46px;
+  height: 100%;
+  min-height: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -6114,6 +6125,10 @@ html.dark .bettermas-sf-editor-section {
 /* 账号凭据行：输入框与「验证码登录」按钮统一为 40px 紧凑高度并上下对齐 */
 .bettermas-sf-editor-token {
   align-items: end;
+  --bm-float-height: 40px;
+}
+
+.bettermas-autologin-panel {
   --bm-float-height: 40px;
 }
 
