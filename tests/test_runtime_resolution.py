@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import logging
 import sys
 import types
 from pathlib import Path
@@ -714,6 +715,65 @@ def test_deferred_restore_restores_when_owner_matches(
     assert registry.get(GAME_KEY, resolution._WIDTH_VALUE) == 2560
     assert registry.get(GAME_KEY, resolution._HEIGHT_VALUE) == 1440
     assert snap_id not in controller.journal.read()["pendingResolution"]
+
+
+def test_deferred_restore_retries_after_transient_journal_read_failure(
+    rt_env, tmp_path, monkeypatch, caplog
+):
+    resolution = rt_env.resolution
+    runtime = rt_env.runtime
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+
+    snap_id = resolution.journal_key(str(exe))
+    snap = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    snap["ownerToken"] = "owner-1"
+
+    def _seed(data):
+        data["pendingResolution"][snap_id] = snap
+
+    controller.journal.update(_seed)
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 1920)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1080)
+
+    real_read_checked = controller.journal.read_checked
+    calls = {"count": 0}
+
+    def _flaky_read_checked():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return None
+        return real_read_checked()
+
+    monkeypatch.setattr(controller.journal, "read_checked", _flaky_read_checked)
+
+    class _InlineThread:
+        def __init__(self, target=None, args=(), kwargs=None, **extra):
+            self.target = target
+            self.args = args
+            self.kwargs = kwargs or {}
+
+        def start(self):
+            self.target(*self.args, **self.kwargs)
+
+    class _Stop:
+        def is_set(self):
+            return False
+
+        def wait(self, _timeout):
+            return False
+
+    monkeypatch.setattr(runtime.threading, "Thread", _InlineThread)
+    controller._stop = _Stop()
+    with caplog.at_level(logging.WARNING, logger="bettermas"):
+        controller._start_deferred_restore(snap_id, snap)
+    assert calls["count"] >= 2
+    assert registry.get(GAME_KEY, resolution._WIDTH_VALUE) == 2560
+    assert registry.get(GAME_KEY, resolution._HEIGHT_VALUE) == 1440
+    assert snap_id not in controller.journal.read()["pendingResolution"]
+    assert any("读取 journal 失败" in record.message for record in caplog.records)
 
 
 def test_finished_window_fit_loop_restarts_for_next_nested_account(

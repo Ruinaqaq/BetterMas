@@ -152,6 +152,16 @@ class _Journal:
                 data = {}
             return self._normalize(data)
 
+    def read_checked(self) -> dict[str, Any] | None:
+        with self._lock:
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                data = {}
+            except (OSError, ValueError):
+                return None
+            return self._normalize(data)
+
     def update(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         with self._lock:
             data = self.read()
@@ -1123,11 +1133,17 @@ class RuntimeController:
         if adopted is not None:
             session["snapshot"] = adopted
 
-    def _pending_snapshot_owned(self, snap_id: str, owner: str) -> bool:
-        try:
-            data = self.journal.read()
-        except Exception:
-            return False
+    def _pending_snapshot_owned(self, snap_id: str, owner: str) -> bool | None:
+        reader = getattr(self.journal, "read_checked", None)
+        if callable(reader):
+            data = reader()
+            if data is None:
+                return None
+        else:
+            try:
+                data = self.journal.read()
+            except Exception:
+                return None
         pending = data.get("pendingResolution") or {}
         item = pending.get(snap_id) if isinstance(pending, dict) else None
         if not isinstance(item, dict):
@@ -1542,24 +1558,34 @@ class RuntimeController:
 
         def worker() -> None:
             deadline = time.time() + 6 * 3600
+            read_failure_logged = False
             while not self._stop.wait(2.0):
                 try:
-                    if not self._pending_snapshot_owned(snap_id, owner):
-                        return
-                    if not self._is_game_running(str(snap.get("exe") or "")):
-                        merged = self._merge_host_baseline(snap)
-                        target = merged if isinstance(merged, dict) else snap
-                        res = res_mod.restore_unity_snapshot(target)
-                        if res.get("ok"):
-                            self._pop_pending_snapshot(snap_id, {"ownerToken": owner})
-                            self._add_event("resolution", f"游戏进程已退出：{res.get('message')}")
-                        else:
-                            self._add_event(
-                                "resolution",
-                                f"游戏进程已退出，但恢复运行前分辨率失败：{res.get('message')}",
-                                "warn",
+                    owned = self._pending_snapshot_owned(snap_id, owner)
+                    if owned is None:
+                        if not read_failure_logged:
+                            logger.warning(
+                                "bettermas runtime: 读取 journal 失败，延迟分辨率恢复将稍后重试"
                             )
-                        return
+                            read_failure_logged = True
+                    else:
+                        read_failure_logged = False
+                        if not owned:
+                            return
+                        if not self._is_game_running(str(snap.get("exe") or "")):
+                            merged = self._merge_host_baseline(snap)
+                            target = merged if isinstance(merged, dict) else snap
+                            res = res_mod.restore_unity_snapshot(target)
+                            if res.get("ok"):
+                                self._pop_pending_snapshot(snap_id, {"ownerToken": owner})
+                                self._add_event("resolution", f"游戏进程已退出：{res.get('message')}")
+                            else:
+                                self._add_event(
+                                    "resolution",
+                                    f"游戏进程已退出，但恢复运行前分辨率失败：{res.get('message')}",
+                                    "warn",
+                                )
+                            return
                 except Exception:
                     pass
                 if time.time() > deadline:
