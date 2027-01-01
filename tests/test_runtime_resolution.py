@@ -467,3 +467,230 @@ def test_restore_unity_snapshot_writes_only_changed_values(rt_env, tmp_path):
     again = resolution.restore_unity_snapshot(snapshot, registry_module=registry)
     assert again["ok"] and not again["changed"]
     assert not registry.writes
+
+
+def test_stale_foreign_snapshot_is_replaced_by_fresh_baseline(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+
+    snap_id = resolution.journal_key(str(exe))
+    stale = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    stale["ownerToken"] = "previous-process:1"
+    stale["resolution"] = "2881×1620"
+    stale["values"] = dict(stale["values"])
+    stale["values"][resolution._WIDTH_VALUE] = {"exists": True, "type": 4, "value": 2881}
+    stale["values"][resolution._HEIGHT_VALUE] = {"exists": True, "type": 4, "value": 1620}
+
+    def _seed(data):
+        data["pendingResolution"][snap_id] = stale
+
+    controller.journal.update(_seed)
+    session = controller._begin_account_session(_make_task(MaaEndExpander, exe))
+    assert session is not None
+    assert session["snapshot"]["resolution"] == "2560×1440"
+    pending = controller.journal.read()["pendingResolution"][snap_id]
+    assert pending["ownerToken"] == session["ownerToken"]
+    assert pending["resolution"] == "2560×1440"
+
+    controller._end_account_session(session)
+    assert snap_id not in controller.journal.read()["pendingResolution"]
+
+
+def test_same_controller_deferred_snapshot_keeps_earlier_baseline(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+
+    snap_id = resolution.journal_key(str(exe))
+    earlier = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    earlier["ownerToken"] = f"{controller._instance_token}:99"
+    def _seed(data):
+        data["pendingResolution"][snap_id] = earlier
+    controller.journal.update(_seed)
+
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 1920)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1080)
+    session = controller._begin_account_session(_make_task(MaaEndExpander, exe))
+    assert session is not None
+    assert session["snapshot"]["resolution"] == "2560×1440"
+    pending = controller.journal.read()["pendingResolution"][snap_id]
+    assert pending["ownerToken"] == session["ownerToken"]
+    assert pending["resolution"] == "2560×1440"
+    controller._end_account_session(session)
+
+
+def test_hypergryph_hdr_only_backup_is_not_a_resolution_baseline(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    local_app_data = tmp_path / "localappdata"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+    monkeypatch.chdir(tmp_path)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+    record = local_app_data / "AUTO-MAS" / "hypergryph_launcher" / "display.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(
+        json.dumps(
+            {
+                "path": str(exe),
+                "changes": [["HKLM\\Graphics", "AutoHDR", 0, 1]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert resolution.host_display_transaction(exe) is None
+
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 2881)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1620)
+    session = {
+        "restoreEnabled": True,
+        "snapshot": None,
+        "snapshotId": None,
+        "ownerToken": "session-1",
+        "gameExe": str(exe),
+    }
+    controller._ensure_baseline_snapshot(
+        session, str(exe), stage="window_pre_apply"
+    )
+    assert session["snapshot"] is None
+
+
+def test_window_pre_apply_keeps_baseline_detected_during_capture(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    rt_env.runtime
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+    original_capture = resolution.capture_unity_snapshot
+
+    def _capture_with_host_baseline(*args, **kwargs):
+        snap = original_capture(*args, **kwargs)
+        snap["baselineSource"] = "hypergryph"
+        return snap
+
+    monkeypatch.setattr(resolution, "capture_unity_snapshot", _capture_with_host_baseline)
+    monkeypatch.setattr(resolution, "host_display_transaction", lambda *a, **k: None)
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 2881)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1620)
+    session = {
+        "restoreEnabled": True,
+        "snapshot": None,
+        "snapshotId": None,
+        "ownerToken": "session-2",
+        "gameExe": str(exe),
+    }
+    controller._ensure_baseline_snapshot(session, str(exe), stage="window_pre_apply")
+    assert session["snapshot"] is not None
+    assert session["snapshot"]["baselineSource"] == "hypergryph"
+
+
+def test_deferred_restore_keeps_newer_owner_pending_entry(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    runtime = rt_env.runtime
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+
+    snap_id = resolution.journal_key(str(exe))
+    old_snap = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    old_snap["ownerToken"] = "old-owner"
+    newer = dict(old_snap)
+    newer["ownerToken"] = "new-owner"
+
+    def _seed(data):
+        data["pendingResolution"][snap_id] = newer
+
+    controller.journal.update(_seed)
+
+    class _InlineThread:
+        def __init__(self, target=None, args=(), kwargs=None, **extra):
+            self.target = target
+            self.args = args
+            self.kwargs = kwargs or {}
+
+        def start(self):
+            self.target(*self.args, **self.kwargs)
+
+    class _Stop:
+        def is_set(self):
+            return False
+
+        def wait(self, _timeout):
+            return False
+
+    monkeypatch.setattr(runtime.threading, "Thread", _InlineThread)
+    controller._stop = _Stop()
+    controller._start_deferred_restore(snap_id, old_snap)
+    pending = controller.journal.read()["pendingResolution"]
+    assert pending[snap_id]["ownerToken"] == "new-owner"
+
+
+def test_finished_window_fit_loop_restarts_for_next_nested_account(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+
+    threads: list[dict] = []
+
+    class _FitThread:
+        def __init__(self):
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def join(self, timeout=None):
+            return None
+
+    class _FitStop:
+        def set(self):
+            return None
+
+    def _start(session):
+        started.append(session)
+        thread = _FitThread()
+        threads.append({"thread": thread})
+        session["_fitThread"] = thread
+        session["_fitStop"] = _FitStop()
+
+    monkeypatch.setattr(controller, "_start_window_fit", _start)
+    outer = _make_task(MaaEndExpander, exe)
+    inner1 = _make_task(AutoProxyTask, exe)
+    outer_session = controller._begin_account_session(outer)
+    inner_session = controller._begin_account_session(inner1)
+    assert inner_session is outer_session
+    assert len(started) == 1
+    controller._end_account_session(inner_session)
+    assert int(outer_session["_refs"]) == 1
+
+    threads[0]["thread"].alive = False
+    inner2 = _make_task(AutoProxyTask, exe)
+    resumed = controller._begin_account_session(inner2)
+    assert resumed is outer_session
+    assert len(started) == 2
+    assert int(outer_session["_refs"]) == 2
+    controller._end_account_session(resumed)
+    controller._end_account_session(outer_session)
+    assert len(controller._account_history) == 1

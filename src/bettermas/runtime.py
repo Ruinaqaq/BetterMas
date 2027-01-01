@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -218,6 +219,7 @@ class RuntimeController:
         self._task_depth = 0
         self._task_session_seq = 0
         self._account_session_seq = 0
+        self._instance_token = uuid.uuid4().hex
         self._account_sessions: dict[int, dict[str, Any]] = {}
         self._last_input: dict[str, Any] | None = None
         self._main_loop: asyncio.AbstractEventLoop | None = None
@@ -803,6 +805,7 @@ class RuntimeController:
             existing = self._account_sessions.get(task_key)
             if existing is not None:
                 existing["_refs"] = int(existing.get("_refs") or 1) + 1
+                self._resume_window_fit_if_finished(existing)
                 return existing
         settings = self._safe_settings()
         if not bool(getattr(settings, "fixed_resolution_enabled", True)):
@@ -966,12 +969,14 @@ class RuntimeController:
             existing = self._account_sessions.get(task_key)
             if existing is not None:
                 existing["_refs"] = int(existing.get("_refs") or 1) + 1
+                self._resume_window_fit_if_finished(existing)
                 return existing
             for active in self._account_sessions.values():
                 if active.get("_finalized"):
                     continue
                 if set(active.get("ownerKeys") or ()) & owner_keys:
                     active["_refs"] = int(active.get("_refs") or 1) + 1
+                    self._resume_window_fit_if_finished(active)
                     return active
             self._account_session_seq += 1
             session: dict[str, Any] = {
@@ -994,7 +999,7 @@ class RuntimeController:
                 "snapshot": None,
                 "snapshotId": None,
                 "ownerKeys": sorted(owner_keys),
-                "ownerToken": f"{id(self)}:{self._account_session_seq}",
+                "ownerToken": f"{self._instance_token}:{self._account_session_seq}",
                 "_refs": 1,
             }
             self._account_sessions[task_key] = session
@@ -1034,6 +1039,24 @@ class RuntimeController:
                 keys.add("process:" + name.casefold())
         return keys
 
+    def _resume_window_fit_if_finished(self, session: dict[str, Any]) -> None:
+        if session.get("_finalized") or session.get("path") != "window":
+            return
+        if winapi is None or self._stop.is_set():
+            return
+        thread = session.get("_fitThread")
+        if thread is None:
+            return
+        try:
+            if thread.is_alive():
+                return
+        except Exception:
+            return
+        started_at = session.get("_fitStartedAt")
+        if started_at is not None and time.time() - float(started_at) < WINDOW_FIT_INTERVAL:
+            return
+        self._start_window_fit(session)
+
     def _ensure_baseline_snapshot(
         self,
         session: dict[str, Any],
@@ -1047,34 +1070,39 @@ class RuntimeController:
         if not exe:
             return
         try:
-            transaction = res_mod.host_display_transaction(exe)
-        except Exception:
-            transaction = None
-        try:
             snap = res_mod.capture_unity_snapshot(exe)
         except Exception:
             snap = None
         if snap is None:
             return
-        if transaction is not None:
-            snap = res_mod.merge_host_baseline(snap, transaction)
-        elif stage == "window_pre_apply":
+        baseline_source = str(snap.get("baselineSource") or "")
+        if not baseline_source:
+            try:
+                transaction = res_mod.host_display_transaction(exe)
+            except Exception:
+                transaction = None
+            if transaction is not None:
+                merged = res_mod.merge_host_baseline(snap, transaction)
+                if isinstance(merged, dict):
+                    snap = merged
+                    baseline_source = str(transaction.get("kind") or "")
+        if not baseline_source and stage == "window_pre_apply":
             return
         if not isinstance(snap, dict):
             return
-        snap["baselineSource"] = str(transaction.get("kind")) if transaction else stage
+        snap["baselineSource"] = baseline_source or stage
         self._store_snapshot(session, snap, exe)
 
     def _store_snapshot(self, session: dict[str, Any], snap: dict[str, Any], exe: str) -> None:
         snap_id = res_mod.journal_key(exe)
         owner = str(session.get("ownerToken") or "")
         record = dict(snap)
-        if owner:
-            record.setdefault("ownerToken", owner)
+        record["ownerToken"] = owner
         session["snapshot"] = record
         session["snapshotId"] = snap_id
         session["gameExe"] = exe
         adopted: dict[str, Any] | None = None
+        own_prefix = f"{self._instance_token}:"
 
         def _mutate(data: dict[str, Any]) -> None:
             nonlocal adopted
@@ -1082,10 +1110,14 @@ class RuntimeController:
             existing = pending.get(snap_id)
             if (
                 isinstance(existing, dict)
-                and existing.get("ownerToken") != owner
                 and isinstance(existing.get("values"), dict)
+                and str(existing.get("ownerToken") or "").startswith(own_prefix)
             ):
-                adopted = existing
+                # 同一控制器还有等待游戏退出的延迟恢复：沿用更早的运行前基线，
+                # 并把 journal 所有权交给当前会话，避免子会话退出时无法清理。
+                adopted = dict(existing)
+                adopted["ownerToken"] = owner
+                pending[snap_id] = adopted
                 return
             pending[snap_id] = record
 
@@ -1216,6 +1248,7 @@ class RuntimeController:
         )
         session["_fitStop"] = stop
         session["_fitThread"] = thread
+        session["_fitStartedAt"] = time.time()
         thread.start()
 
     def _window_fit_loop(self, session: dict[str, Any], stop: threading.Event) -> None:
@@ -1269,7 +1302,6 @@ class RuntimeController:
                 if attempts >= WINDOW_FIT_MAX_ATTEMPTS:
                     continue
             if session.get("snapshot") is None and not session.get("_windowSnapshotTried"):
-                session["_windowSnapshotTried"] = True
                 try:
                     pid = int(win.get("pid") or 0)
                     exe = winapi.process_exe_path(pid) if winapi is not None and pid else None
@@ -1277,7 +1309,11 @@ class RuntimeController:
                     exe = None
                 if not exe:
                     exe = session.get("gameExe")
-                self._ensure_baseline_snapshot(session, str(exe or ""), stage="window_pre_apply")
+                if exe:
+                    session["_windowSnapshotTried"] = True
+                    self._ensure_baseline_snapshot(
+                        session, str(exe), stage="window_pre_apply"
+                    )
             state = winapi.apply_window_resolution(hwnd, rule.width, rule.height, rule.mode)
             if state.get("ok"):
                 failures = 0
@@ -1493,6 +1529,7 @@ class RuntimeController:
         exe_name = Path(str(snap.get("exe") or "")).name
         if not exe_name:
             return
+        owner = str(snap.get("ownerToken") or "")
 
         def worker() -> None:
             deadline = time.time() + 6 * 3600
@@ -1503,9 +1540,7 @@ class RuntimeController:
                         target = merged if isinstance(merged, dict) else snap
                         res = res_mod.restore_unity_snapshot(target)
                         if res.get("ok"):
-                            self.journal.update(
-                                lambda data: data["pendingResolution"].pop(snap_id, None)
-                            )
+                            self._pop_pending_snapshot(snap_id, {"ownerToken": owner})
                             self._add_event("resolution", f"游戏进程已退出：{res.get('message')}")
                         else:
                             self._add_event(

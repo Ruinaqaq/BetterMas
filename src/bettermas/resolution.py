@@ -476,8 +476,14 @@ def _same_path(left: Any, right: Any) -> bool:
 
     if not left or not right:
         return False
-    return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(
-        os.path.normpath(str(right))
+    try:
+        left_text = os.path.realpath(str(left))
+        right_text = os.path.realpath(str(right))
+    except OSError:
+        left_text = str(left)
+        right_text = str(right)
+    return os.path.normcase(os.path.normpath(left_text)) == os.path.normcase(
+        os.path.normpath(right_text)
     )
 
 def _hypergryph_display_transaction(
@@ -512,6 +518,8 @@ def _hypergryph_display_transaction(
             if old_value is None
             else {"exists": True, "type": 4, "value": old_value}
         )
+    if not values:
+        return None
     return {
         "kind": "hypergryph",
         "path": str(record),
