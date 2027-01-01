@@ -1123,6 +1123,17 @@ class RuntimeController:
         if adopted is not None:
             session["snapshot"] = adopted
 
+    def _pending_snapshot_owned(self, snap_id: str, owner: str) -> bool:
+        try:
+            data = self.journal.read()
+        except Exception:
+            return False
+        pending = data.get("pendingResolution") or {}
+        item = pending.get(snap_id) if isinstance(pending, dict) else None
+        if not isinstance(item, dict):
+            return False
+        return str(item.get("ownerToken") or "") == str(owner or "")
+
     def _pop_pending_snapshot(self, snap_id: str, session: dict[str, Any] | None = None) -> None:
         owner = str(session.get("ownerToken") or "") if session is not None else ""
 
@@ -1533,6 +1544,8 @@ class RuntimeController:
             deadline = time.time() + 6 * 3600
             while not self._stop.wait(2.0):
                 try:
+                    if not self._pending_snapshot_owned(snap_id, owner):
+                        return
                     if not self._is_game_running(str(snap.get("exe") or "")):
                         merged = self._merge_host_baseline(snap)
                         target = merged if isinstance(merged, dict) else snap

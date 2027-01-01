@@ -641,6 +641,9 @@ def test_deferred_restore_keeps_newer_owner_pending_entry(
         data["pendingResolution"][snap_id] = newer
 
     controller.journal.update(_seed)
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 1920)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1080)
+    registry.writes.clear()
 
     class _InlineThread:
         def __init__(self, target=None, args=(), kwargs=None, **extra):
@@ -663,6 +666,54 @@ def test_deferred_restore_keeps_newer_owner_pending_entry(
     controller._start_deferred_restore(snap_id, old_snap)
     pending = controller.journal.read()["pendingResolution"]
     assert pending[snap_id]["ownerToken"] == "new-owner"
+    assert registry.get(GAME_KEY, resolution._WIDTH_VALUE) == 1920
+    assert registry.get(GAME_KEY, resolution._HEIGHT_VALUE) == 1080
+    assert not registry.writes
+
+
+def test_deferred_restore_restores_when_owner_matches(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    runtime = rt_env.runtime
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+
+    snap_id = resolution.journal_key(str(exe))
+    snap = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    snap["ownerToken"] = "owner-1"
+
+    def _seed(data):
+        data["pendingResolution"][snap_id] = snap
+
+    controller.journal.update(_seed)
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 1920)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1080)
+
+    class _InlineThread:
+        def __init__(self, target=None, args=(), kwargs=None, **extra):
+            self.target = target
+            self.args = args
+            self.kwargs = kwargs or {}
+
+        def start(self):
+            self.target(*self.args, **self.kwargs)
+
+    class _Stop:
+        def is_set(self):
+            return False
+
+        def wait(self, _timeout):
+            return False
+
+    monkeypatch.setattr(runtime.threading, "Thread", _InlineThread)
+    controller._stop = _Stop()
+    controller._start_deferred_restore(snap_id, snap)
+    assert registry.get(GAME_KEY, resolution._WIDTH_VALUE) == 2560
+    assert registry.get(GAME_KEY, resolution._HEIGHT_VALUE) == 1440
+    assert snap_id not in controller.journal.read()["pendingResolution"]
 
 
 def test_finished_window_fit_loop_restarts_for_next_nested_account(
