@@ -448,23 +448,184 @@ def capture_unity_snapshot(
     values = _read_key_values(registry, path)
     if values is None:
         return None
-    return {
+    snapshot: dict[str, Any] = {
         "exe": exe,
         "registryPath": path,
         "values": values,
         "resolution": _resolution_of(values),
         "capturedAt": now or _iso_now(),
     }
+    try:
+        transaction = host_display_transaction(exe, registry_path=path)
+    except Exception:  # noqa: BLE001
+        transaction = None
+    if transaction is not None:
+        merged = merge_host_baseline(snapshot, transaction)
+        if isinstance(merged, dict):
+            return merged
+    return snapshot
 
 def describe_snapshot(snapshot: dict[str, Any] | None) -> str:
     if not isinstance(snapshot, dict):
         return "—"
     return str(snapshot.get("resolution") or "未记录分辨率")
 
+_HYPERGRYPH_GAME_KEY = r"Software\Hypergryph\Endfield"
+
+def _same_path(left: Any, right: Any) -> bool:
+
+    if not left or not right:
+        return False
+    try:
+        left_text = os.path.realpath(str(left))
+        right_text = os.path.realpath(str(right))
+    except OSError:
+        left_text = str(left)
+        right_text = str(right)
+    return os.path.normcase(os.path.normpath(left_text)) == os.path.normcase(
+        os.path.normpath(right_text)
+    )
+
+def _hypergryph_display_transaction(
+    exe_path: str | os.PathLike[str],
+    *,
+    env: Any = None,
+) -> dict[str, Any] | None:
+
+    source = env if env is not None else os.environ
+    local = source.get("LOCALAPPDATA")
+    if not local:
+        return None
+    record = Path(local) / "AUTO-MAS" / "hypergryph_launcher" / "display.json"
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not _same_path(data.get("path"), exe_path):
+        return None
+    changes = data.get("changes")
+    if not isinstance(changes, list) or not changes:
+        return None
+    values: dict[str, dict[str, Any]] = {}
+    for row in changes:
+        if not isinstance(row, (list, tuple)) or len(row) < 4:
+            continue
+        key, name, old_value = row[0], row[1], row[2]
+        if key != _HYPERGRYPH_GAME_KEY or name not in UNITY_MANAGED_VALUES:
+            continue
+        values[name] = (
+            {"exists": False}
+            if old_value is None
+            else {"exists": True, "type": 4, "value": old_value}
+        )
+    if not values:
+        return None
+    return {
+        "kind": "hypergryph",
+        "path": str(record),
+        "registryPath": _HYPERGRYPH_GAME_KEY,
+        "values": values,
+    }
+
+def _maafw_display_transaction(
+    registry_path: str | None,
+    *,
+    cwd: str | os.PathLike[str] | None = None,
+) -> dict[str, Any] | None:
+
+    if not registry_path:
+        return None
+    base = Path(cwd) if cwd is not None else Path.cwd()
+    digest = hashlib.sha256(registry_path.casefold().encode("utf-8")).hexdigest()[:16]
+    path = base / "data" / "maafw_resolution_journal" / f"{digest}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("registryPath") != registry_path:
+        return None
+    raw_values = data.get("values")
+    if not isinstance(raw_values, dict):
+        return None
+    values: dict[str, dict[str, Any]] = {}
+    for name in UNITY_MANAGED_VALUES:
+        item = raw_values.get(name)
+        if not isinstance(item, dict):
+            continue
+        if not item.get("exists"):
+            values[name] = {"exists": False}
+            continue
+        raw_type = item.get("type")
+        value_type = int(raw_type) if raw_type is not None else 4
+        if "bytes" in item:
+            values[name] = {
+                "exists": True,
+                "type": value_type,
+                "b64": True,
+                "value": str(item.get("bytes") or ""),
+            }
+        else:
+            values[name] = {
+                "exists": True,
+                "type": value_type,
+                "value": item.get("value"),
+            }
+    if not values:
+        return None
+    return {
+        "kind": "maafw",
+        "path": str(path),
+        "registryPath": registry_path,
+        "values": values,
+    }
+
+def host_display_transaction(
+    exe_path: str | os.PathLike[str],
+    *,
+    registry_path: str | None = None,
+    env: Any = None,
+    cwd: str | os.PathLike[str] | None = None,
+) -> dict[str, Any] | None:
+
+    try:
+        transaction = _hypergryph_display_transaction(exe_path, env=env)
+    except Exception:  # noqa: BLE001
+        transaction = None
+    if transaction is not None:
+        return transaction
+    resolved = registry_path if registry_path is not None else resolve_unity_registry_path(exe_path)
+    try:
+        return _maafw_display_transaction(resolved, cwd=cwd)
+    except Exception:  # noqa: BLE001
+        return None
+
+def merge_host_baseline(
+    snapshot: dict[str, Any] | None,
+    transaction: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+
+    if not isinstance(snapshot, dict) or not isinstance(transaction, dict):
+        return snapshot
+    host_values = transaction.get("values")
+    if not isinstance(host_values, dict) or not host_values:
+        return snapshot
+    merged = dict(snapshot)
+    values = dict(snapshot.get("values") or {})
+    for name, item in host_values.items():
+        if name in UNITY_MANAGED_VALUES and isinstance(item, dict):
+            values[name] = item
+    merged["values"] = values
+    merged["resolution"] = _resolution_of(values)
+    merged["baselineSource"] = str(transaction.get("kind") or "")
+    if not merged.get("registryPath") and transaction.get("registryPath"):
+        merged["registryPath"] = transaction.get("registryPath")
+    return merged
+
 def restore_unity_snapshot(
     snapshot: dict[str, Any],
     *,
     registry_module: Any | None = None,
+    skip_names: Iterable[str] = (),
 ) -> dict[str, Any]:
 
     registry = registry_module if registry_module is not None else _winreg
@@ -474,6 +635,18 @@ def restore_unity_snapshot(
     values = snapshot.get("values")
     if not path or not isinstance(values, dict):
         return {"ok": False, "changed": False, "message": "快照内容不完整"}
+    try:
+        transaction = host_display_transaction(
+            str(snapshot.get("exe") or ""), registry_path=path
+        )
+    except Exception:  # noqa: BLE001
+        transaction = None
+    if transaction is not None:
+        merged = merge_host_baseline(snapshot, transaction)
+        if isinstance(merged, dict) and isinstance(merged.get("values"), dict):
+            snapshot = merged
+            values = merged["values"]
+    skipped = {str(name) for name in skip_names}
     try:
         with registry.OpenKey(
             registry.HKEY_CURRENT_USER,
@@ -491,7 +664,12 @@ def restore_unity_snapshot(
             desired = {
                 name: values.get(name, {"exists": False}) for name in UNITY_MANAGED_VALUES
             }
-            if current == desired:
+            pending_names = [
+                name
+                for name in UNITY_MANAGED_VALUES
+                if name not in skipped and current[name] != desired[name]
+            ]
+            if not pending_names:
                 return {
                     "ok": True,
                     "changed": False,
@@ -499,7 +677,7 @@ def restore_unity_snapshot(
                     "resolution": describe_snapshot(snapshot),
                 }
             errors: list[str] = []
-            for name in UNITY_MANAGED_VALUES:
+            for name in pending_names:
                 target = desired[name]
                 try:
                     if target.get("exists"):
@@ -563,7 +741,9 @@ __all__ = [
     "UNITY_MANAGED_VALUES",
     "capture_unity_snapshot",
     "describe_snapshot",
+    "host_display_transaction",
     "journal_key",
+    "merge_host_baseline",
     "match_rule",
     "match_script_rule",
     "parse_resolution_rules",
