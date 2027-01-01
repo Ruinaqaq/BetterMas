@@ -205,7 +205,7 @@ QQ_QUERY_COMMANDS: tuple[QQQueryCommand, ...] = (
     QQQueryCommand(
         key="help",
         command="/查询帮助",
-        aliases="查询帮助 / 帮助 / help / ?",
+        aliases="查询帮助 / qq帮助 / q help / ?",
         description=_CMD_DESC["help"],
         tokens=(
             "查询帮助",
@@ -244,6 +244,13 @@ QQ_CAPABILITY_LABELS = {
     "taskControl": "任务启停",
     "pluginManage": "插件管理",
     "highRisk": "高危操作",
+}
+_HOST_NATIVE_HELP_TOKENS = frozenset({"帮助", "help"})
+_HOST_NATIVE_ACTIONS = {
+    "重试": "retry_script",
+    "retry": "retry_script",
+    "启动队列": "start_queue",
+    "start": "start_queue",
 }
 QQ_PANEL_ITEM_LIMIT = 20
 
@@ -486,6 +493,18 @@ for _action in QQ_ACTION_COMMANDS:
     for _token in _action.tokens:
         _ACTION_TOKEN_MAP[_token.casefold()] = _action.key
 
+def _host_native_command_kind(content: str) -> str | None:
+    text = str(content or "").strip()
+    if not text:
+        return None
+    parts = text.removeprefix("/").split(maxsplit=1)
+    if not parts:
+        return None
+    command = parts[0].casefold()
+    if command in _HOST_NATIVE_HELP_TOKENS:
+        return "help"
+    return _HOST_NATIVE_ACTIONS.get(command)
+
 def parse_qq_query_command(content: str) -> str | None:
 
     text = str(content or "").strip()
@@ -717,8 +736,9 @@ def qq_help_text() -> str:
             "",
             "说明：只读查询与截屏/录屏为基础功能，始终可用，仅绑定管理员私聊可以触发。",
             "任务启停、插件管理、高危操作指令默认关闭，需在 AUTO-MAS 的 BetterMas 设置页开启对应权限开关后才会出现在指令面板并生效。",
-            "支持中英文指令，如 /状态 /status、/任务 /tasks、/插件 /plugins、/日志 /log、/帮助 /help；",
+            "支持中英文指令，如 /状态 /status、/任务 /tasks、/插件 /plugins、/日志 /log、/查询帮助；",
             "也可使用：查询 状态、query tasks、q help；私聊指令面板中可直接点击发送。",
+            "任务启停开关关闭时，宿主原生的 /重试、/启动队列 交还宿主处理；/帮助、/help 由宿主回复，本插件帮助请发送 /查询帮助。",
         ]
     )
     return "\n".join(lines)
@@ -3146,9 +3166,20 @@ class QQControl:
             return False
         if not all((app_id, client_secret, bound_openid)):
             return False
+        user_openid = str(author.get("user_openid") or "").strip()
+        native_kind = _host_native_command_kind(content)
+        native_help = query_key == "help" and native_kind == "help"
+        native_action = (
+            action_spec is not None
+            and action_spec.category == "taskControl"
+            and native_kind == action_spec.key
+            and not self._capabilities().get("taskControl", False)
+        )
+        if user_openid == bound_openid and (native_help or native_action):
+            self._pending_choices.pop(user_openid, None)
+            return False
         if not self._claim_message(sender, message_id):
             return True
-        user_openid = str(author.get("user_openid") or "").strip()
         if user_openid != bound_openid:
             if user_openid:
                 await self._safe_send(

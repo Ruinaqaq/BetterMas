@@ -383,6 +383,7 @@ def test_stale_or_invalid_timestamp_ignored(qq_module):
         stale = (datetime.now(UTC) - timedelta(seconds=301)).isoformat()
         await sender._handle_command(_c2c("/状态", message_id="m1", timestamp=stale))
         await sender._handle_command(_c2c("/状态", message_id="m2", timestamp="not-a-time"))
+        await sender._handle_command(_c2c("/重试 某脚本", message_id="m3", timestamp=stale))
         assert sender.replies == []
         assert sender.original_calls == []
         await control.stop()
@@ -943,7 +944,7 @@ def test_plugin_cards_data_and_image(qq_module, monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
-def test_english_help_sends_image(qq_module):
+def test_qualified_help_aliases_send_image(qq_module):
 
     class HelpProvider:
         async def reply_for(self, key):
@@ -957,11 +958,11 @@ def test_english_help_sends_image(qq_module):
             provider=HelpProvider(),
             capabilities=lambda: {"taskControl": False, "pluginManage": False, "highRisk": False},
         )
-        await sender._handle_command(_c2c("/help", message_id="en-help-1"))
+        await sender._handle_command(_c2c("/查询帮助", message_id="en-help-1"))
         assert len(sender.uploads) == 1
         assert sender.uploads[0]["body"]["file_type"] == 1
         assert sender.replies[-1]["msg_type"] == 7
-        await sender._handle_command(_c2c("help", message_id="en-help-2"))
+        await sender._handle_command(_c2c("q help", message_id="en-help-2"))
         assert len(sender.uploads) == 2
         await control.stop()
 
@@ -1449,7 +1450,9 @@ def test_actions_disabled_by_default_are_rejected(qq_module):
             "/停止任务 测试任务",
             "/启用插件 demo",
             "/停止全部任务",
-            "重试 某脚本",
+            "重试托管 某脚本",
+            "rerun 某脚本",
+            "start_queue 某队列",
         ]
         for index, content in enumerate(commands, 1):
             await sender._handle_command(_c2c(content, message_id=f"deny-{index}"))
@@ -1458,6 +1461,89 @@ def test_actions_disabled_by_default_are_rejected(qq_module):
         assert executor.calls == []
         assert sender.original_calls == []
         assert sender.uploads == []
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_native_task_commands_pass_through_when_task_control_disabled(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        executor = FakeActionExecutor()
+        control = _control(
+            qq_module,
+            sender,
+            capabilities=lambda: {"taskControl": False, "pluginManage": False, "highRisk": False},
+            action_executor=executor,
+        )
+        contents = [
+            "/重试 测试脚本",
+            "重试 测试脚本",
+            "重试",
+            "重试 help",
+            "重试 list 2",
+            "retry -- help",
+            "Retry test-script",
+            "/启动队列 测试队列",
+            "启动队列 list",
+            "/start test-queue",
+            "START queue",
+        ]
+        for index, content in enumerate(contents, 1):
+            await sender._handle_command(_c2c(content, message_id=f"native-{index}"))
+        assert sender.replies == []
+        assert executor.calls == []
+        assert [call[0]["content"] for call in sender.original_calls] == contents
+        assert all(group is False for _, group in sender.original_calls)
+        assert all(
+            f"native-{index}" not in sender._command_ids
+            for index in range(1, len(contents) + 1)
+        )
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_native_help_passes_through_and_qualified_help_stays_in_bettermas(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        control = _control(qq_module, sender)
+        native_contents = ["/帮助", "帮助", "/help", "help", "HELP"]
+        for index, content in enumerate(native_contents, 1):
+            await sender._handle_command(_c2c(content, message_id=f"host-help-{index}"))
+        assert sender.replies == []
+        assert [call[0]["content"] for call in sender.original_calls] == native_contents
+        assert all(
+            f"host-help-{index}" not in sender._command_ids
+            for index in range(1, len(native_contents) + 1)
+        )
+        qualified = ["/查询帮助", "q help", "qq帮助", "查询 帮助", "?"]
+        for index, content in enumerate(qualified, 1):
+            await sender._handle_command(_c2c(content, message_id=f"bm-help-{index}"))
+        assert [row["content"] for row in sender.replies] == ["REPLY:help"] * len(qualified)
+        assert len(sender.original_calls) == len(native_contents)
+        await control.stop()
+
+    asyncio.run(scenario())
+
+
+def test_non_admin_native_commands_still_rejected(qq_module):
+    async def scenario():
+        sender = FakeSender()
+        control = _control(
+            qq_module,
+            sender,
+            capabilities=lambda: {"taskControl": False, "pluginManage": False, "highRisk": False},
+        )
+        await sender._handle_command(
+            _c2c("/重试 某脚本", openid="OTHER_USER", message_id="deny-native-1")
+        )
+        await sender._handle_command(
+            _c2c("/帮助", openid="OTHER_USER", message_id="deny-native-2")
+        )
+        assert len(sender.replies) == 2
+        assert all("无权限" in row["content"] for row in sender.replies)
+        assert sender.original_calls == []
         await control.stop()
 
     asyncio.run(scenario())
@@ -1508,6 +1594,10 @@ def test_task_control_enabled_executes_without_native_passthrough(qq_module):
             "ACTION:retry_script:某脚本",
         ]
         assert executor.calls == [("stop_task", "日常"), ("retry_script", "某脚本")]
+        await sender._handle_command(_c2c("/启动队列 日常队列", message_id="task-3"))
+        await control._wait_background()
+        assert sender.replies[-1]["content"] == "ACTION:start_queue:日常队列"
+        assert executor.calls[-1] == ("start_queue", "日常队列")
         assert sender.original_calls == []
         await control.stop()
 
