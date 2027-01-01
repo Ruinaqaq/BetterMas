@@ -12,7 +12,7 @@
 
 ### Changed
 
-- `pyproject.toml` 增加 `onnxruntime>=1.20` 依赖（含 dev extras），package-data 纳入 `signflow/captcha/icon/models/*.onnx` 与图标求解器许可说明；CI 安装 numpy、onnxruntime 与 OpenCV（Linux 使用 headless 包）以实际执行验证码与本地模型测试。
+- `pyproject.toml` 增加 `onnxruntime>=1.20` 依赖（含 dev extras），package-data 纳入 `signflow/captcha/icon/models/*.onnx`、图标求解器许可说明与第三方 `LICENSES/` 文件；CI 安装 numpy、onnxruntime 与 OpenCV（Linux 使用 headless 包）以实际执行验证码与本地模型测试。
 - 设置页新增「签到前自动刷新凭据」「自动人机验证」开关、凭据异常摘要与刷新按钮、对应三语词条；登录弹窗相关样式调整包括短信弹窗首行浮标留白、凭据输入框与「验证码登录」按钮 40px 对齐、塔吉多账密弹窗复用统一视觉样式。
 - README 同步凭据盘点 / 刷新、自动人机验证、塔吉多账号密码登录、本地模型依赖与打包检查说明。
 
@@ -20,6 +20,10 @@
 
 - 修复插件热重载后宿主沿用旧词表快照，导致新增词条显示英文或裸 key 的问题；固化属性测试防止回归。
 - 修复短信验证码登录弹窗首行浮动标签被宿主弹窗滚动容器裁剪，以及凭据输入区与「验证码登录」按钮高度不一致的问题。
+- 修复无效凭据仍被标记为可刷新并在签到前自动刷新时被选中：校验失败时 `refreshable` 为否，自动刷新目标同时要求凭据有效。
+- 修复手动刷新凭据混合失败或全部失败时提示被成功文案覆盖的问题：返回汇总失败项，前端以警告 / 失败样式区分部分成功、全部失败与全部成功。
+- 修复极验 v4 图标点选在响应缺少 `ques` 且只提供旧版 `icons` 字段时被提前拒绝的问题。
+- 补全图标求解器与 3 个 ONNX 模型的上游归属说明、`NOTICE.md` 及 MIT / Apache-2.0 许可证全文，并纳入 wheel 打包。
 
 ## [0.5.2] - 2026-12-31
 

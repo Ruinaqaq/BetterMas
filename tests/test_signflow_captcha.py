@@ -337,6 +337,35 @@ def test_geetest4_icon_uses_local_solver(sf, monkeypatch):
     assert state["image_requests"] == ["/v4/imgs.png", "/v4/icon1.png"]
 
 
+def test_geetest4_icon_falls_back_to_legacy_icons_field(sf, monkeypatch):
+    background = _noise_image(300, 150)
+    icon = _noise_image(40, 40, seed=3).convert("RGBA")
+    captured: dict[str, object] = {}
+
+    def fake_geetest_m(track):
+        captured["track"] = track
+        return "W"
+
+    monkeypatch.setattr(sf.geetest4, "geetest_m", fake_geetest_m)
+    monkeypatch.setattr(sf.geetest4, "_local_icon_ready", lambda: True)
+
+    def fake_solve(image_bytes, questions, icon_type):
+        return [(0.5, 0.2)]
+
+    monkeypatch.setattr(sf.icon, "solve_icon", fake_solve)
+    handler, state = _icon_transport(
+        background,
+        icon,
+        load_overrides={"ques": None, "icons": ["/v4/icon1.png"]},
+    )
+    proof = asyncio.run(
+        sf.geetest4.solve_geetest4("cid-ic", transport=httpx.MockTransport(handler))
+    )
+    assert proof["captcha_id"] == "cid-ic"
+    assert captured["track"]["userresponse"] == [[5000, 2000]]
+    assert state["image_requests"] == ["/v4/imgs.png", "/v4/icon1.png"]
+
+
 def test_geetest4_icon_rejects_when_local_unavailable(sf, monkeypatch):
     background = _noise_image(300, 150)
     icon = _noise_image(40, 40, seed=3).convert("RGBA")
@@ -500,7 +529,21 @@ def test_pyproject_declares_offline_icon_dependency_and_package_data():
     package_data = project["tool"]["setuptools"]["package-data"]["bettermas"]
     assert "signflow/captcha/icon/models/*.onnx" in package_data
     assert "signflow/captcha/icon/*.md" in package_data
-    assert (SRC_DIR / "captcha" / "icon" / "README.md").is_file()
+    assert "signflow/captcha/icon/LICENSES/*.txt" in package_data
+    icon_dir = SRC_DIR / "captcha" / "icon"
+    assert (icon_dir / "README.md").is_file()
+    notice = (icon_dir / "NOTICE.md").read_text(encoding="utf-8")
+    assert "wulu007/gt" in notice and "GeekedTest" in notice
+    licenses_dir = icon_dir / "LICENSES"
+    assert "MIT License" in (
+        licenses_dir / "wulu-geetest-bypass-icon-MIT.txt"
+    ).read_text(encoding="utf-8")
+    assert "MIT License" in (
+        licenses_dir / "GeekedTest-MIT.txt"
+    ).read_text(encoding="utf-8")
+    assert "Apache License" in (
+        licenses_dir / "wulu007-gt-Apache-2.0.txt"
+    ).read_text(encoding="utf-8")
 
 
 # ==================== 极验 v3 ====================

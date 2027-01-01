@@ -303,12 +303,11 @@ async def build_icon_track(
 ) -> dict[str, Any]:
     """图标点选题：使用内置本地模型离线识别，按百分比口径回填。"""
 
-    questions = info.get("ques")
-    if not isinstance(questions, list) or not 1 <= len(questions) <= 5:
+    icon_paths = _icon_question_paths(info)
+    if not 1 <= len(icon_paths) <= 5:
         raise ValueError("当前图标验证码暂不支持")
     background_path = str(info.get("imgs") or "")
-    icon_paths = _icon_question_paths(info)
-    if not background_path or not icon_paths:
+    if not background_path:
         raise ValueError("极验未返回图标验证图片")
     if not _local_icon_ready():
         raise CaptchaError("本地识别组件不可用，请手动完成验证")

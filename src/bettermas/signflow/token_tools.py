@@ -125,7 +125,7 @@ def token_item(field: str, raw: str) -> dict[str, Any]:
         "platformLabel": label,
         "configured": bool(raw),
         "valid": False,
-        "refreshable": bool(refreshable),
+        "refreshable": False,
         "refreshHint": hint,
         "message": "",
     }
@@ -142,6 +142,7 @@ def token_item(field: str, raw: str) -> dict[str, Any]:
         item["message"] = str(error)
         return item
     item["valid"] = True
+    item["refreshable"] = bool(refreshable)
     item["message"] = "凭据格式有效"
     if field == "TaygedoToken" and isinstance(details, dict):
         if not details.get("refreshToken"):
@@ -165,6 +166,45 @@ def token_item(field: str, raw: str) -> dict[str, Any]:
                 item["refreshable"] = False
                 item["refreshHint"] = "米游社凭据缺少 stoken 或 mid，无法自动刷新，请重新登录"
     return item
+
+
+def summarize_refresh_result(items: list[dict[str, Any]]) -> dict[str, Any]:
+    changed = [item for item in items if item.get("changed")]
+    failed = [item for item in items if not item.get("refreshed")]
+    unchanged = [
+        item
+        for item in items
+        if item.get("refreshed") and not item.get("changed")
+    ]
+
+    def failure_text(item: dict[str, Any]) -> str:
+        label = str(item.get("platformLabel") or item.get("field") or "凭据")
+        message = str(item.get("message") or "刷新失败")
+        return f"{label}：{message}"
+
+    if failed and changed:
+        tone = "warn"
+        message = (
+            f"已更新 {len(changed)} 项凭据，另有 {len(failed)} 项失败："
+            + "；".join(failure_text(item) for item in failed)
+        )
+    elif failed:
+        tone = "fail"
+        message = "；".join(failure_text(item) for item in failed)
+    elif changed:
+        tone = "ok"
+        message = f"已更新 {len(changed)} 项凭据"
+    else:
+        tone = "ok"
+        message = "凭据仍然有效，无需更新"
+    return {
+        "tone": tone,
+        "message": message,
+        "total": len(items),
+        "changed": len(changed),
+        "unchanged": len(unchanged),
+        "failed": len(failed),
+    }
 
 
 def account_credential_status(account: Any) -> dict[str, Any]:

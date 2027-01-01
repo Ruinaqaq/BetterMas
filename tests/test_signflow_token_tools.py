@@ -101,6 +101,7 @@ def test_token_item_reports_specific_problems(sf):
         "SklandToken", json.dumps({"oauthToken": "only-oauth", "cred": "cred-only"})
     )
     assert skland["valid"] is False
+    assert skland["refreshable"] is False
     assert "必须同时包含 cred 和 token" in skland["message"]
 
     skland_oauth_only = tools.token_item("SklandToken", "plain-oauth-token")
@@ -109,14 +110,17 @@ def test_token_item_reports_specific_problems(sf):
 
     miyoushe = tools.token_item("MiyousheToken", "stoken=v2_abc; stuid=10001")
     assert miyoushe["valid"] is False
+    assert miyoushe["refreshable"] is False
     assert "缺少 mid" in miyoushe["message"]
 
     miyoushe_no_uid = tools.token_item("MiyousheToken", "cookie_token=ck; stuid=")
     assert miyoushe_no_uid["valid"] is False
+    assert miyoushe_no_uid["refreshable"] is False
     assert "缺少 UID" in miyoushe_no_uid["message"]
 
     kuro = tools.token_item("KuroToken", "{broken")
     assert kuro["valid"] is False
+    assert kuro["refreshable"] is False
 
     taygedo_cloud_only = tools.token_item(
         "TaygedoToken", json.dumps({"cloudToken": "c1", "cloudUserId": "u1"})
@@ -129,6 +133,7 @@ def test_token_item_reports_specific_problems(sf):
         "TaygedoToken", json.dumps({"refreshToken": "r", "cloudToken": "c1"})
     )
     assert taygedo_half_cloud["valid"] is False
+    assert taygedo_half_cloud["refreshable"] is False
     assert "cloudUserId" in taygedo_half_cloud["message"]
 
 
@@ -151,6 +156,44 @@ def test_account_credential_status_summary(sf):
     by_field = {item["field"]: item for item in status["items"]}
     assert by_field["MiyousheToken"]["configured"] is False
     assert by_field["KuroToken"]["valid"] is False
+    assert by_field["KuroToken"]["refreshable"] is False
+
+
+def test_summarize_refresh_result_distinguishes_tones(sf):
+    summarize = sf.token_tools.summarize_refresh_result
+
+    only_ok = summarize(
+        [{"platformLabel": "森空岛", "refreshed": True, "changed": True, "message": "凭据已更新"}]
+    )
+    assert only_ok["tone"] == "ok" and only_ok["message"] == "已更新 1 项凭据"
+    assert (only_ok["total"], only_ok["changed"], only_ok["failed"]) == (1, 1, 0)
+
+    unchanged = summarize(
+        [{"platformLabel": "森空岛", "refreshed": True, "changed": False, "message": "凭据仍然有效"}]
+    )
+    assert unchanged["tone"] == "ok"
+    assert unchanged["message"] == "凭据仍然有效，无需更新"
+    assert unchanged["unchanged"] == 1
+
+    partial = summarize(
+        [
+            {"platformLabel": "森空岛", "refreshed": True, "changed": True, "message": "凭据已更新"},
+            {"platformLabel": "米游社", "refreshed": False, "changed": False, "message": "刷新令牌已过期"},
+        ]
+    )
+    assert partial["tone"] == "warn"
+    assert partial["message"] == "已更新 1 项凭据，另有 1 项失败：米游社：刷新令牌已过期"
+    assert (partial["changed"], partial["failed"]) == (1, 1)
+
+    failed = summarize(
+        [
+            {"platformLabel": "米游社", "refreshed": False, "changed": False, "message": "刷新令牌已过期"},
+            {"platformLabel": "塔吉多", "refreshed": False, "changed": False, "message": ""},
+        ]
+    )
+    assert failed["tone"] == "fail"
+    assert failed["message"] == "米游社：刷新令牌已过期；塔吉多：刷新失败"
+    assert (failed["changed"], failed["failed"]) == (0, 2)
 
 
 def test_refresh_field_rejects_unsupported_and_unknown(sf):

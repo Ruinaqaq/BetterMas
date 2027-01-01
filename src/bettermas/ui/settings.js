@@ -1544,8 +1544,18 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             throw new Error(result?.data?.message || t('settings.signflow.operationFailed'))
           }
           if (result.data?.data) applySignflowView(result.data.data)
+          const refresh = result.data?.refresh && typeof result.data.refresh === 'object'
+            ? result.data.refresh
+            : {}
+          const tone = ['ok', 'warn', 'fail'].includes(refresh.tone)
+            ? refresh.tone
+            : Number(refresh.failed || 0) > 0
+              ? Number(refresh.changed || 0) > 0
+                ? 'warn'
+                : 'fail'
+              : 'ok'
           showVerifyToast(
-            'ok',
+            tone,
             String(result.data?.message || t('settings.signflow.credentialStatusRefreshed'))
           )
         } catch (exception) {
@@ -10439,11 +10449,13 @@ if (visibleRows.length) {
                         'span',
                         { class: 'bettermas-verify-toast-icon' },
                         h(
-                          icons[
-                            verifyToast.tone === 'ok'
-                              ? 'CheckCircleFilled'
-                              : 'CloseCircleFilled'
-                          ]
+                          verifyToast.tone === 'ok'
+                            ? icons.CheckCircleFilled
+                            : verifyToast.tone === 'warn'
+                              ? icons.ExclamationCircleFilled ||
+                                icons.ExclamationCircleOutlined ||
+                                icons.CloseCircleFilled
+                              : icons.CloseCircleFilled
                         )
                       ),
                       h('span', { class: 'bettermas-verify-toast-text' }, verifyToast.message),

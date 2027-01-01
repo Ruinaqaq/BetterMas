@@ -2819,15 +2819,14 @@ class BetterMasPlugin(ToolPlugin):
         except Exception:
             logger.exception("bettermas: 刷新 signflow 凭据失败")
             return {"code": 500, "status": "error", "message": "刷新凭据失败，请稍后重试"}
+        from .signflow.token_tools import summarize_refresh_result
+
         items = result.get("items") or []
-        changed = [item for item in items if item.get("changed")]
-        failed = [item for item in items if not item.get("refreshed")]
-        if changed:
-            message = f"已更新 {len(changed)} 项凭据"
-        elif failed:
-            message = str(failed[0].get("message") or "凭据刷新失败")
-        else:
-            message = "凭据仍然有效，无需更新"
+        outcome = summarize_refresh_result(items)
+        refresh = {
+            key: outcome[key]
+            for key in ("tone", "total", "changed", "unchanged", "failed")
+        }
         try:
             data = await service.snapshot()
         except Exception:
@@ -2836,9 +2835,10 @@ class BetterMasPlugin(ToolPlugin):
         return {
             "code": 200,
             "status": "success",
-            "message": message,
+            "message": outcome["message"],
             "data": data,
             "result": result,
+            "refresh": refresh,
         }
 
     @plugin_route("/signflow/login/password", methods=["POST"])

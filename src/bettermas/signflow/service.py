@@ -577,7 +577,8 @@ class SignFlowService:
                 targets = [
                     field
                     for field in configured
-                    if status_map.get(field, {}).get("refreshable")
+                    if status_map.get(field, {}).get("valid")
+                    and status_map.get(field, {}).get("refreshable")
                 ]
                 if not targets:
                     targets = configured
@@ -586,7 +587,8 @@ class SignFlowService:
                 targets = [
                     field
                     for field in targets
-                    if status_map.get(field, {}).get("refreshable")
+                    if status_map.get(field, {}).get("valid")
+                    and status_map.get(field, {}).get("refreshable")
                     and self._refresh_state.should_attempt(clean_uid, field, now)
                 ]
                 if not targets:

@@ -4,9 +4,11 @@
 
 | 文件 | 用途 | 来源 / 许可 |
 | --- | --- | --- |
-| `models/direction.onnx` | 方向箭头图标检测（8 方向 YOLO） | [gaogzhen/GeekedTest](https://github.com/gaogzhen/GeekedTest)（MIT） / [wulu007/gt](https://huggingface.co/wulu007/gt)（Apache-2.0） |
+| `models/direction.onnx` | 方向箭头图标检测（8 方向 YOLO） | [gaogzhen/GeekedTest](https://github.com/gaogzhen/GeekedTest)（MIT，经 [wulu007/gt](https://huggingface.co/wulu007/gt) 分发） |
 | `models/locate.onnx` | 通用图标候选框检测 | wulu007/gt（Apache-2.0） |
 | `models/siamese.onnx` | 通用图标相似度匹配（ConvNeXtV2-Atto Siamese） | wulu007/gt（Apache-2.0） |
+
+第三方归属与完整许可证全文随包附带，参见 `NOTICE.md` 与 `LICENSES/` 目录。
 
 与上游相比的改动：
 

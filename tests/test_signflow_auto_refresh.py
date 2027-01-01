@@ -228,6 +228,49 @@ def test_auto_refresh_disabled_and_unsupported_provider_skip(
     assert kuro_provider.sign_calls[0]["token"] == VALID_KURO
 
 
+def test_auto_refresh_skips_invalid_credential(sf, tmp_path, monkeypatch):
+    clock = Clock(datetime(2027, 1, 1, 8, 0, tzinfo=sf.state.UTC8))
+    invalid_skland = json.dumps(
+        {"oauthToken": "only-oauth", "cred": "cred-only"}
+    )
+    service = sf.service.SignFlowService(
+        tmp_path,
+        codec=_FakeCodec(),
+        settings_provider=_settings(sf, auto=True),
+        clock=clock,
+    )
+    service.accounts.upsert(
+        sf.accounts.AccountRecord(
+            uid="u1", name="账号一", SklandToken=invalid_skland
+        ),
+        persist=False,
+    )
+    calls: list[str] = []
+
+    async def fake_refresh(field, raw, *, transport=None, proxy=None):
+        calls.append(field)
+        return _skland_token(len(calls))
+
+    monkeypatch.setattr(sf.token_tools, "refresh_field", fake_refresh)
+    provider = _make_provider(sf)
+    runner = service._runner_for(provider)
+    target = sf.state.Target(
+        id="u1:skland",
+        name="账号一",
+        provider="skland",
+        account_uid="u1",
+        account_name="账号一",
+    )
+
+    asyncio.run(runner(target))
+    assert calls == []
+    assert provider.sign_calls[0]["token"] == invalid_skland
+    status = sf.token_tools.account_credential_status(service.accounts.get("u1"))
+    items = {item["field"]: item for item in status["items"]}
+    assert items["SklandToken"]["valid"] is False
+    assert items["SklandToken"]["refreshable"] is False
+
+
 def test_auto_refresh_failure_backoff_still_runs_checkin(
     sf, tmp_path, monkeypatch
 ):
