@@ -217,6 +217,7 @@ class RuntimeController:
         self._task_session: dict[str, Any] | None = None
         self._task_depth = 0
         self._task_session_seq = 0
+        self._account_session_seq = 0
         self._account_sessions: dict[int, dict[str, Any]] = {}
         self._last_input: dict[str, Any] | None = None
         self._main_loop: asyncio.AbstractEventLoop | None = None
@@ -952,51 +953,219 @@ class RuntimeController:
                 "warn",
             )
             return None
-
-        session: dict[str, Any] = {
-            "task": task,
-            "origManager": game_manager,
-            "rule": rule,
-            "target": target_name,
-            "targets": targets,
-            "matchedTarget": target_name,
-            "gameExe": str(game_path or ""),
-            "scriptName": script_name or target_name,
-            "restoreEnabled": bool(getattr(settings, "restore_resolution_after_task", True)),
-            "startedAt": _now_iso(),
-            "path": "window",
-            "applied": False,
-            "launchStarted": False,
-            "launchSkipped": False,
-            "launchedArgs": None,
-            "window": None,
-            "snapshot": None,
-            "snapshotId": None,
-        }
-        if (
+        launch_candidate = bool(
             game_manager is not None
             and game_path
             and game_type.lower() == "client"
             and Path(str(game_path)).name.lower() == target_name.lower()
-        ):
+        )
+        if not launch_candidate and winapi is None:
+            return None
+        owner_keys = self._account_owner_keys(game_path, target_name, targets)
+        with self._lock:
+            existing = self._account_sessions.get(task_key)
+            if existing is not None:
+                existing["_refs"] = int(existing.get("_refs") or 1) + 1
+                return existing
+            for active in self._account_sessions.values():
+                if active.get("_finalized"):
+                    continue
+                if set(active.get("ownerKeys") or ()) & owner_keys:
+                    active["_refs"] = int(active.get("_refs") or 1) + 1
+                    return active
+            self._account_session_seq += 1
+            session: dict[str, Any] = {
+                "task": task,
+                "origManager": game_manager,
+                "rule": rule,
+                "target": target_name,
+                "targets": targets,
+                "matchedTarget": target_name,
+                "gameExe": str(game_path or ""),
+                "scriptName": script_name or target_name,
+                "restoreEnabled": bool(getattr(settings, "restore_resolution_after_task", True)),
+                "startedAt": _now_iso(),
+                "path": "window",
+                "applied": False,
+                "launchStarted": False,
+                "launchSkipped": False,
+                "launchedArgs": None,
+                "window": None,
+                "snapshot": None,
+                "snapshotId": None,
+                "ownerKeys": sorted(owner_keys),
+                "ownerToken": f"{id(self)}:{self._account_session_seq}",
+                "_refs": 1,
+            }
+            self._account_sessions[task_key] = session
+        if launch_candidate:
             try:
                 task.game_manager = _GameLaunchProxy(self, session)
                 session["path"] = "launch"
-                if winapi is not None:
-                    self._start_launch_fallback(session)
             except Exception:
                 logger.warning(
                     "preflight runtime: 包装 game_manager 失败，改用游戏窗口校正", exc_info=True
                 )
                 session["path"] = "window"
-        if session["path"] == "window":
-            if winapi is None:
-                return None
+        if session["path"] == "window" and winapi is None:
+            session["_finalized"] = True
+            with self._lock:
+                if self._account_sessions.get(task_key) is session:
+                    self._account_sessions.pop(task_key, None)
+            return None
+        self._ensure_baseline_snapshot(session, str(game_path or ""), stage="pre_run")
+        if session["path"] == "launch":
+            if winapi is not None:
+                self._start_launch_fallback(session)
+        else:
             self._start_window_fit(session)
-        with self._lock:
-            session["_refs"] = 1
-            self._account_sessions[task_key] = session
         return session
+
+    @staticmethod
+    def _account_owner_keys(
+        game_path: Any, target_name: str, targets: list[str]
+    ) -> set[str]:
+        keys: set[str] = set()
+        if game_path:
+            keys.add("exe:" + os.path.normcase(os.path.normpath(str(game_path))))
+        for item in [target_name, *targets]:
+            name = Path(str(item)).name
+            if name:
+                keys.add("process:" + name.casefold())
+        return keys
+
+    def _ensure_baseline_snapshot(
+        self,
+        session: dict[str, Any],
+        exe: str,
+        *,
+        stage: str,
+    ) -> None:
+        if not session.get("restoreEnabled") or session.get("snapshot") is not None:
+            return
+        exe = str(exe or "").strip()
+        if not exe:
+            return
+        try:
+            transaction = res_mod.host_display_transaction(exe)
+        except Exception:
+            transaction = None
+        try:
+            snap = res_mod.capture_unity_snapshot(exe)
+        except Exception:
+            snap = None
+        if snap is None:
+            return
+        if transaction is not None:
+            snap = res_mod.merge_host_baseline(snap, transaction)
+        elif stage == "window_pre_apply":
+            return
+        if not isinstance(snap, dict):
+            return
+        snap["baselineSource"] = str(transaction.get("kind")) if transaction else stage
+        self._store_snapshot(session, snap, exe)
+
+    def _store_snapshot(self, session: dict[str, Any], snap: dict[str, Any], exe: str) -> None:
+        snap_id = res_mod.journal_key(exe)
+        owner = str(session.get("ownerToken") or "")
+        record = dict(snap)
+        if owner:
+            record.setdefault("ownerToken", owner)
+        session["snapshot"] = record
+        session["snapshotId"] = snap_id
+        session["gameExe"] = exe
+        adopted: dict[str, Any] | None = None
+
+        def _mutate(data: dict[str, Any]) -> None:
+            nonlocal adopted
+            pending = data["pendingResolution"]
+            existing = pending.get(snap_id)
+            if (
+                isinstance(existing, dict)
+                and existing.get("ownerToken") != owner
+                and isinstance(existing.get("values"), dict)
+            ):
+                adopted = existing
+                return
+            pending[snap_id] = record
+
+        self.journal.update(_mutate)
+        if adopted is not None:
+            session["snapshot"] = adopted
+
+    def _pop_pending_snapshot(self, snap_id: str, session: dict[str, Any] | None = None) -> None:
+        owner = str(session.get("ownerToken") or "") if session is not None else ""
+
+        def _mutate(data: dict[str, Any]) -> None:
+            pending = data["pendingResolution"]
+            item = pending.get(snap_id)
+            if (
+                session is not None
+                and isinstance(item, dict)
+                and item.get("ownerToken") not in (None, owner)
+            ):
+                return
+            pending.pop(snap_id, None)
+
+        self.journal.update(_mutate)
+
+    def _mark_pending_deferred(
+        self, snap_id: str, session: dict[str, Any] | None = None
+    ) -> None:
+        owner = str(session.get("ownerToken") or "") if session is not None else ""
+
+        def _mutate(data: dict[str, Any]) -> None:
+            pending = data["pendingResolution"]
+            item = pending.get(snap_id)
+            if not isinstance(item, dict):
+                return
+            if session is not None and item.get("ownerToken") not in (None, owner):
+                return
+            item["deferred"] = True
+
+        self.journal.update(_mutate)
+
+    def _merge_host_baseline(self, snap: Any) -> Any:
+        if not isinstance(snap, dict):
+            return snap
+        exe = str(snap.get("exe") or "")
+        if not exe:
+            return snap
+        try:
+            transaction = res_mod.host_display_transaction(
+                exe, registry_path=snap.get("registryPath")
+            )
+        except Exception:
+            transaction = None
+        if transaction is None:
+            return snap
+        merged = res_mod.merge_host_baseline(snap, transaction)
+        return merged if isinstance(merged, dict) else snap
+
+    def _reconcile_session_snapshot(self, session: dict[str, Any]) -> None:
+        snap = session.get("snapshot")
+        merged = self._merge_host_baseline(snap)
+        if merged is snap or not isinstance(merged, dict):
+            return
+        session["snapshot"] = merged
+        snap_id = session.get("snapshotId")
+        if not snap_id:
+            return
+        owner = str(session.get("ownerToken") or "")
+
+        def _mutate(data: dict[str, Any]) -> None:
+            pending = data["pendingResolution"]
+            item = pending.get(snap_id)
+            if not isinstance(item, dict):
+                return
+            if item.get("ownerToken") not in (None, owner):
+                return
+            updated = dict(merged)
+            if item.get("deferred"):
+                updated["deferred"] = True
+            pending[snap_id] = updated
+
+        self.journal.update(_mutate)
 
     def _start_launch_fallback(self, session: dict[str, Any]) -> None:
 
@@ -1099,6 +1268,16 @@ class RuntimeController:
                     continue
                 if attempts >= WINDOW_FIT_MAX_ATTEMPTS:
                     continue
+            if session.get("snapshot") is None and not session.get("_windowSnapshotTried"):
+                session["_windowSnapshotTried"] = True
+                try:
+                    pid = int(win.get("pid") or 0)
+                    exe = winapi.process_exe_path(pid) if winapi is not None and pid else None
+                except Exception:
+                    exe = None
+                if not exe:
+                    exe = session.get("gameExe")
+                self._ensure_baseline_snapshot(session, str(exe or ""), stage="window_pre_apply")
             state = winapi.apply_window_resolution(hwnd, rule.width, rule.height, rule.mode)
             if state.get("ok"):
                 failures = 0
@@ -1115,7 +1294,6 @@ class RuntimeController:
                     f"{session['scriptName']}：已把游戏进程 {matched_target} 的窗口校正为 "
                     f"{client[0]}×{client[1]}（{rule.mode_label}）",
                 )
-                self._capture_snapshot_for_pid(session, int(win.get("pid") or 0))
                 if attempts >= WINDOW_FIT_MAX_ATTEMPTS:
                     return
             else:
@@ -1140,28 +1318,6 @@ class RuntimeController:
                 if stop.wait(delay):
                     return
 
-    def _capture_snapshot_for_pid(self, session: dict[str, Any], pid: int) -> None:
-
-        if not session.get("restoreEnabled") or session.get("snapshot") is not None:
-            return
-        try:
-            exe = winapi.process_exe_path(pid) if winapi is not None else None
-        except Exception:
-            exe = None
-        if not exe:
-            return
-        try:
-            snap = res_mod.capture_unity_snapshot(exe)
-        except Exception:
-            snap = None
-        if snap is None:
-            return
-        snap_id = res_mod.journal_key(exe)
-        session["snapshot"] = snap
-        session["snapshotId"] = snap_id
-        session["gameExe"] = exe
-        self.journal.update(lambda data: data["pendingResolution"].__setitem__(snap_id, snap))
-
     async def _launch_game(
         self,
         session: dict[str, Any],
@@ -1180,18 +1336,9 @@ class RuntimeController:
             logger.exception("bettermas runtime: 合并分辨率启动参数失败，按原参数启动")
             new_args = original_args
         if session["restoreEnabled"] and session.get("snapshot") is None:
-            try:
-                snap = await asyncio.to_thread(res_mod.capture_unity_snapshot, exe)
-            except Exception:
-                snap = None
-                logger.exception("bettermas runtime: 快照运行前分辨率失败")
-            if snap is not None:
-                snap_id = res_mod.journal_key(exe)
-                session["snapshot"] = snap
-                session["snapshotId"] = snap_id
-                self.journal.update(
-                    lambda data: data["pendingResolution"].__setitem__(snap_id, snap)
-                )
+            await asyncio.to_thread(
+                self._ensure_baseline_snapshot, session, str(exe or ""), stage="pre_launch"
+            )
         try:
             result = await orig.open_process(program, *new_args, **kwargs)
         except Exception as exc:
@@ -1298,23 +1445,19 @@ class RuntimeController:
         snap_id = session.get("snapshotId")
         if not session["restoreEnabled"]:
             if snap_id:
-                self.journal.update(
-                    lambda data: data["pendingResolution"].pop(snap_id, None)
-                )
+                self._pop_pending_snapshot(snap_id, session)
             return
         if snap is None or not snap_id:
             return
+        self._reconcile_session_snapshot(session)
+        snap = session.get("snapshot")
         running = self._is_game_running(session.get("gameExe") or "")
         if running:
             record["restore"] = (
                 (record.get("restore") + "；" if record.get("restore") else "")
                 + "游戏进程仍在运行：退出后自动还原运行前保存的分辨率"
             )
-            self.journal.update(
-                lambda data: data["pendingResolution"][snap_id].__setitem__("deferred", True)
-                if snap_id in data["pendingResolution"]
-                else None
-            )
+            self._mark_pending_deferred(snap_id, session)
             self._start_deferred_restore(snap_id, snap)
             self._add_event(
                 "resolution",
@@ -1323,7 +1466,7 @@ class RuntimeController:
             return
         res = res_mod.restore_unity_snapshot(snap)
         if res.get("ok"):
-            self.journal.update(lambda data: data["pendingResolution"].pop(snap_id, None))
+            self._pop_pending_snapshot(snap_id, session)
             record["restore"] = (
                 (record.get("restore") + "；" if record.get("restore") else "")
                 + str(res.get("message") or "已还原运行前保存的分辨率")
@@ -1356,7 +1499,9 @@ class RuntimeController:
             while not self._stop.wait(2.0):
                 try:
                     if not self._is_game_running(str(snap.get("exe") or "")):
-                        res = res_mod.restore_unity_snapshot(snap)
+                        merged = self._merge_host_baseline(snap)
+                        target = merged if isinstance(merged, dict) else snap
+                        res = res_mod.restore_unity_snapshot(target)
                         if res.get("ok"):
                             self.journal.update(
                                 lambda data: data["pendingResolution"].pop(snap_id, None)
@@ -1388,18 +1533,20 @@ class RuntimeController:
         for snap_id, snap in list(pending_res.items()):
             try:
                 if not isinstance(snap, dict):
-                    self.journal.update(
-                        lambda d, _id=snap_id: d["pendingResolution"].pop(_id, None)
-                    )
+                    self._pop_pending_snapshot(snap_id)
                     continue
-                if self._is_game_running(str(snap.get("exe") or "")):
+                merged = self._merge_host_baseline(snap)
+                if isinstance(merged, dict) and merged is not snap:
+                    snap = merged
                     self.journal.update(
-                        lambda d, _id=snap_id: d["pendingResolution"][_id].__setitem__(
-                            "deferred", True
+                        lambda d, _id=snap_id, _snap=snap: d["pendingResolution"].__setitem__(
+                            _id, _snap
                         )
                         if _id in d["pendingResolution"]
                         else None
                     )
+                if self._is_game_running(str(snap.get("exe") or "")):
+                    self._mark_pending_deferred(snap_id)
                     self._start_deferred_restore(snap_id, snap)
                     self._add_event(
                         "recover",
@@ -1409,9 +1556,7 @@ class RuntimeController:
                     continue
                 res = res_mod.restore_unity_snapshot(snap)
                 if res.get("ok"):
-                    self.journal.update(
-                        lambda d, _id=snap_id: d["pendingResolution"].pop(_id, None)
-                    )
+                    self._pop_pending_snapshot(snap_id)
                     self._add_event("recover", f"上次任务异常中断：{res.get('message')}")
                 else:
                     self._add_event(
