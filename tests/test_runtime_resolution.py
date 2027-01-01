@@ -469,7 +469,7 @@ def test_restore_unity_snapshot_writes_only_changed_values(rt_env, tmp_path):
     assert not registry.writes
 
 
-def test_stale_foreign_snapshot_is_replaced_by_fresh_baseline(
+def test_residual_foreign_snapshot_is_adopted_and_cleared(
     rt_env, tmp_path, monkeypatch
 ):
     resolution = rt_env.resolution
@@ -479,17 +479,14 @@ def test_stale_foreign_snapshot_is_replaced_by_fresh_baseline(
     monkeypatch.setattr(resolution, "_winreg", registry)
 
     snap_id = resolution.journal_key(str(exe))
-    stale = resolution.capture_unity_snapshot(exe, registry_module=registry)
-    stale["ownerToken"] = "previous-process:1"
-    stale["resolution"] = "2881×1620"
-    stale["values"] = dict(stale["values"])
-    stale["values"][resolution._WIDTH_VALUE] = {"exists": True, "type": 4, "value": 2881}
-    stale["values"][resolution._HEIGHT_VALUE] = {"exists": True, "type": 4, "value": 1620}
-
+    residual = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    residual["ownerToken"] = "previous-process:1"
     def _seed(data):
-        data["pendingResolution"][snap_id] = stale
-
+        data["pendingResolution"][snap_id] = residual
     controller.journal.update(_seed)
+
+    registry.set(GAME_KEY, resolution._WIDTH_VALUE, 1920)
+    registry.set(GAME_KEY, resolution._HEIGHT_VALUE, 1080)
     session = controller._begin_account_session(_make_task(MaaEndExpander, exe))
     assert session is not None
     assert session["snapshot"]["resolution"] == "2560×1440"
@@ -497,6 +494,28 @@ def test_stale_foreign_snapshot_is_replaced_by_fresh_baseline(
     assert pending["ownerToken"] == session["ownerToken"]
     assert pending["resolution"] == "2560×1440"
 
+    controller._end_account_session(session)
+    assert snap_id not in controller.journal.read()["pendingResolution"]
+    assert registry.get(GAME_KEY, resolution._WIDTH_VALUE) == 2560
+    assert registry.get(GAME_KEY, resolution._HEIGHT_VALUE) == 1440
+
+
+def test_residual_snapshot_without_restore_needed_is_cleared(
+    rt_env, tmp_path, monkeypatch
+):
+    resolution = rt_env.resolution
+    exe = _make_game_exe(tmp_path)
+    registry = _setup_registry(resolution, exe)
+    controller, _started = _make_controller(rt_env, tmp_path, monkeypatch)
+    monkeypatch.setattr(resolution, "_winreg", registry)
+    snap_id = resolution.journal_key(str(exe))
+    residual = resolution.capture_unity_snapshot(exe, registry_module=registry)
+    residual["ownerToken"] = "old-owner"
+    def _seed(data):
+        data["pendingResolution"][snap_id] = residual
+    controller.journal.update(_seed)
+
+    session = controller._begin_account_session(_make_task(MaaEndExpander, exe))
     controller._end_account_session(session)
     assert snap_id not in controller.journal.read()["pendingResolution"]
 
@@ -526,6 +545,9 @@ def test_same_controller_deferred_snapshot_keeps_earlier_baseline(
     assert pending["ownerToken"] == session["ownerToken"]
     assert pending["resolution"] == "2560×1440"
     controller._end_account_session(session)
+    assert snap_id not in controller.journal.read()["pendingResolution"]
+    assert registry.get(GAME_KEY, resolution._WIDTH_VALUE) == 2560
+    assert registry.get(GAME_KEY, resolution._HEIGHT_VALUE) == 1440
 
 
 def test_hypergryph_hdr_only_backup_is_not_a_resolution_baseline(

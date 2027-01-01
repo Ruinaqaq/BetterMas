@@ -1102,20 +1102,18 @@ class RuntimeController:
         session["snapshotId"] = snap_id
         session["gameExe"] = exe
         adopted: dict[str, Any] | None = None
-        own_prefix = f"{self._instance_token}:"
 
         def _mutate(data: dict[str, Any]) -> None:
             nonlocal adopted
             pending = data["pendingResolution"]
             existing = pending.get(snap_id)
-            if (
-                isinstance(existing, dict)
-                and isinstance(existing.get("values"), dict)
-                and str(existing.get("ownerToken") or "").startswith(own_prefix)
-            ):
-                # 同一控制器还有等待游戏退出的延迟恢复：沿用更早的运行前基线，
-                # 并把 journal 所有权交给当前会话，避免子会话退出时无法清理。
+            if isinstance(existing, dict) and isinstance(existing.get("values"), dict):
+                # 接管上一次会话残留的运行前快照（例如恢复失败或延迟恢复超时），
+                # 并把 journal 所有权更新到当前会话，保证恢复成功后能正常清理。
                 adopted = dict(existing)
+                for key, value in record.items():
+                    if key not in adopted:
+                        adopted[key] = value
                 adopted["ownerToken"] = owner
                 pending[snap_id] = adopted
                 return
