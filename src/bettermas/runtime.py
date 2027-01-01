@@ -375,7 +375,7 @@ class RuntimeController:
             try:
                 return await original(expander_self, *args, **kwargs)
             finally:
-                controller._end_task_session(session)
+                await controller._end_task_session_async(session)
 
         return _bettermas_run_task
 
@@ -387,7 +387,7 @@ class RuntimeController:
             try:
                 return await original(task_self, *args, **kwargs)
             finally:
-                controller._end_account_session(session)
+                await controller._end_account_session_async(session)
 
         return _bettermas_main_task
 
@@ -401,13 +401,13 @@ class RuntimeController:
                 try:
                     return await original(task_obj, *args, **kwargs)
                 finally:
-                    controller._end_task_session(session)
+                    await controller._end_task_session_async(session)
             if role == "account":
                 session = controller._begin_account_session(target)
                 try:
                     return await original(task_obj, *args, **kwargs)
                 finally:
-                    controller._end_account_session(session)
+                    await controller._end_account_session_async(session)
             return await original(task_obj, *args, **kwargs)
 
         return _bettermas_task_run
@@ -621,25 +621,49 @@ class RuntimeController:
                 "warn",
             )
 
-    def _end_task_session(self, session: dict[str, Any] | None) -> None:
+    def _claim_task_session_end(
+        self, session: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
         if session is None:
-            return
+            return None
         with self._lock:
             if self._task_depth <= 0:
-                return
+                return None
             self._task_depth -= 1
             if self._task_depth > 0:
-                return
+                return None
             current = self._task_session
             self._task_session = None
         if current is not session and current is not None:
-            session = current
-        ime = session.get("ime")
+            return current
+        return session
+
+    def _end_task_session(self, session: dict[str, Any] | None) -> None:
+        current = self._claim_task_session_end(session)
+        if current is None:
+            return
+        ime = current.get("ime")
         if ime:
             try:
                 self._teardown_input_lock(ime)
             except Exception:
                 logger.exception("bettermas runtime: 任务结束还原输入法失败")
+        self._complete_task_session(ime)
+
+    async def _end_task_session_async(self, session: dict[str, Any] | None) -> None:
+        current = self._claim_task_session_end(session)
+        if current is None:
+            return
+        ime = current.get("ime")
+        if ime:
+            try:
+                await asyncio.to_thread(self._teardown_input_lock, ime)
+            except Exception:
+                logger.exception("bettermas runtime: 任务结束还原输入法失败")
+        self._complete_task_session(ime)
+
+    def _complete_task_session(self, ime: dict[str, Any] | None) -> None:
+        if ime:
             self._last_input = self._public_ime(ime)
         self._schedule_log_summary_scan()
         self._schedule_activity_notification()
@@ -1207,6 +1231,11 @@ class RuntimeController:
             f"启动参数：{' '.join(new_args)}",
         )
         return result
+
+    async def _end_account_session_async(self, session: dict[str, Any] | None) -> None:
+        if session is None:
+            return
+        await asyncio.to_thread(self._end_account_session, session)
 
     def _end_account_session(self, session: dict[str, Any] | None) -> None:
         if session is None:
