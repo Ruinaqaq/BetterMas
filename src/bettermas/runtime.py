@@ -656,11 +656,33 @@ class RuntimeController:
             return
         ime = current.get("ime")
         if ime:
+            teardown = asyncio.ensure_future(
+                asyncio.to_thread(self._teardown_input_lock, ime)
+            )
             try:
-                await asyncio.to_thread(self._teardown_input_lock, ime)
+                await asyncio.shield(teardown)
+            except asyncio.CancelledError:
+                teardown.add_done_callback(
+                    lambda done, _ime=ime: self._finish_cancelled_task_session(done, _ime)
+                )
+                raise
             except Exception:
                 logger.exception("bettermas runtime: 任务结束还原输入法失败")
         self._complete_task_session(ime)
+
+    def _finish_cancelled_task_session(
+        self, teardown: asyncio.Future[Any], ime: dict[str, Any] | None
+    ) -> None:
+        try:
+            teardown.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("bettermas runtime: 任务结束还原输入法失败")
+        try:
+            self._complete_task_session(ime)
+        except Exception:
+            logger.exception("bettermas runtime: 任务取消后任务结束收尾失败")
 
     def _complete_task_session(self, ime: dict[str, Any] | None) -> None:
         if ime:

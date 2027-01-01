@@ -197,6 +197,106 @@ def test_task_session_teardown_ime_join_does_not_block_event_loop(runtime_module
     assert controller._last_input is not None
 
 
+def test_elevated_helper_calls_are_serialized(plugin_module, monkeypatch):
+    plugin = plugin_module.BetterMasPlugin(config=None, record=None)
+    monkeypatch.setattr(plugin_module, "_verify_settings_request", lambda request, p: True)
+    monkeypatch.setattr(plugin_module, "_status_payload", lambda: {"enabled": True})
+
+    active = 0
+    peak = 0
+    counter_lock = threading.Lock()
+
+    def slow_helper(payload: dict) -> dict:
+        nonlocal active, peak
+        with counter_lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.2)
+        with counter_lock:
+            active -= 1
+        if payload.get("action") == "verify":
+            return {"ok": True, "data": {"source": "input", "credential": {"status": "ok"}}}
+        return {"ok": True, "message": "设置已应用"}
+
+    monkeypatch.setattr(plugin_module, "_run_elevated_helper", slow_helper)
+
+    async def both():
+        return await asyncio.gather(
+            plugin.apply(
+                _FakeRequest(
+                    {"enabled": True, "userName": "Player", "domain": "PC", "password": "pw"}
+                )
+            ),
+            plugin.verify(
+                _FakeRequest({"userName": "Player", "domain": "PC", "password": "pw"})
+            ),
+        )
+
+    results, elapsed, max_gap = asyncio.run(_measure_loop_gap(both))
+
+    assert [result["code"] for result in results] == [200, 200]
+    assert peak == 1
+    assert elapsed >= 0.35
+    assert max_gap < 0.15
+
+
+def test_cancelled_task_teardown_still_runs_completion_callback(runtime_module, tmp_path):
+    loop_threads: list[int] = []
+    callback_threads: list[int] = []
+    ended = threading.Event()
+
+    def on_task_ended() -> None:
+        callback_threads.append(threading.get_ident())
+        ended.set()
+
+    controller = runtime_module.RuntimeController(
+        lambda: runtime_module.RuntimeSettings(),
+        tmp_path,
+        task_ended_callback=on_task_ended,
+    )
+    watcher = threading.Thread(target=lambda: time.sleep(0.35), daemon=True)
+    watcher.start()
+    session = controller._begin_task_session(None)
+    session["ime"] = {
+        "switched": False,
+        "restoreEnabled": True,
+        "_stop": threading.Event(),
+        "_thread": watcher,
+    }
+    controller._begin_task_session = lambda expander=None: session
+
+    async def original(_self):
+        await asyncio.Event().wait()
+
+    async def scenario():
+        loop_threads.append(threading.get_ident())
+        wrapped = controller._make_run_task_wrapper(original)
+        task = asyncio.create_task(wrapped(type("ScriptExpander", (), {})()))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        for _ in range(100):
+            if controller._task_session is None:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(100):
+            if ended.is_set():
+                break
+            await asyncio.sleep(0.02)
+        return ended.is_set()
+
+    finished = asyncio.run(scenario())
+
+    assert finished is True
+    assert controller._last_input is not None
+    assert controller._task_depth == 0
+    assert controller._task_session is None
+    assert not watcher.is_alive()
+    assert callback_threads == loop_threads
+
+
 def test_task_wrapper_awaits_async_teardown(runtime_module, tmp_path):
     controller = runtime_module.RuntimeController(
         lambda: runtime_module.RuntimeSettings(), tmp_path

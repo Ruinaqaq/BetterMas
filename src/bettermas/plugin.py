@@ -264,6 +264,19 @@ def _grant_temp_dir_access(temp_dir: Path) -> None:
     except (OSError, subprocess.SubprocessError):
         pass
 
+_ELEVATED_HELPER_LOCK: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+def _elevated_helper_lock() -> asyncio.Lock:
+    global _ELEVATED_HELPER_LOCK
+    loop = asyncio.get_running_loop()
+    if _ELEVATED_HELPER_LOCK is None or _ELEVATED_HELPER_LOCK[0] is not loop:
+        _ELEVATED_HELPER_LOCK = (loop, asyncio.Lock())
+    return _ELEVATED_HELPER_LOCK[1]
+
+async def _run_elevated_helper_async(payload: dict[str, Any]) -> dict[str, Any]:
+    async with _elevated_helper_lock():
+        return await asyncio.to_thread(_run_elevated_helper, payload)
+
 def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
     helper = _helper_path()
     if helper is None:
@@ -2770,14 +2783,13 @@ class BetterMasPlugin(ToolPlugin):
         if enabled and not user_name:
             return {"code": 422, "status": "error", "message": "请输入用户名"}
 
-        result = await asyncio.to_thread(
-            _run_elevated_helper,
+        result = await _run_elevated_helper_async(
             {
                 "enabled": enabled,
                 "userName": user_name,
                 "domain": domain,
                 "password": password,
-            },
+            }
         )
         if not result.get("ok"):
             if result.get("code") == "passwordRequired":
@@ -2831,7 +2843,7 @@ class BetterMasPlugin(ToolPlugin):
                 }
             )
 
-        result = await asyncio.to_thread(_run_elevated_helper, payload)
+        result = await _run_elevated_helper_async(payload)
         if not result.get("ok"):
             if result.get("cancelled"):
                 return {
