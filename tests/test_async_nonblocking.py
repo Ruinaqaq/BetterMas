@@ -281,10 +281,6 @@ def test_cancelled_task_teardown_still_runs_completion_callback(runtime_module, 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        for _ in range(100):
-            if ended.is_set():
-                break
-            await asyncio.sleep(0.02)
         return ended.is_set()
 
     finished = asyncio.run(scenario())
@@ -295,6 +291,63 @@ def test_cancelled_task_teardown_still_runs_completion_callback(runtime_module, 
     assert controller._task_session is None
     assert not watcher.is_alive()
     assert callback_threads == loop_threads
+
+
+def test_cancelled_task_waits_for_teardown_before_next_task_starts(runtime_module, tmp_path):
+    events: list[str] = []
+
+    def on_task_ended() -> None:
+        events.append("old-ended")
+
+    controller = runtime_module.RuntimeController(
+        lambda: runtime_module.RuntimeSettings(),
+        tmp_path,
+        task_ended_callback=on_task_ended,
+    )
+    watcher = threading.Thread(target=lambda: time.sleep(0.35), daemon=True)
+    watcher.start()
+    old_session = controller._begin_task_session(None)
+    old_session["ime"] = {
+        "switched": False,
+        "restoreEnabled": True,
+        "_stop": threading.Event(),
+        "_thread": watcher,
+    }
+    controller._begin_task_session = lambda expander=None: old_session
+
+    async def original(_self):
+        await asyncio.Event().wait()
+
+    async def scenario():
+        wrapped = controller._make_run_task_wrapper(original)
+        old_task = asyncio.create_task(wrapped(type("ScriptExpander", (), {})()))
+        await asyncio.sleep(0.05)
+        old_task.cancel()
+        for _ in range(100):
+            if controller._task_session is None:
+                break
+            await asyncio.sleep(0.01)
+        old_task.cancel()
+        cancel_started = time.perf_counter()
+        with pytest.raises(asyncio.CancelledError):
+            await old_task
+        waited = time.perf_counter() - cancel_started
+        ended_before_return = events == ["old-ended"]
+        controller._begin_task_session = (
+            lambda expander=None: controller.__class__._begin_task_session(controller, expander)
+        )
+        new_session = controller._begin_task_session(None)
+        events.append("new-started")
+        return waited, ended_before_return, new_session
+
+    waited, ended_before_return, new_session = asyncio.run(scenario())
+
+    assert waited >= 0.2
+    assert ended_before_return is True
+    assert events == ["old-ended", "new-started"]
+    assert controller._task_session is new_session
+    assert controller._task_depth == 1
+    assert not watcher.is_alive()
 
 
 def test_task_wrapper_awaits_async_teardown(runtime_module, tmp_path):
