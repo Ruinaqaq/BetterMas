@@ -531,6 +531,13 @@ class SignFlowService:
     def accounts_public(self) -> list[dict[str, Any]]:
         return self._accounts.public_list()
 
+    def validate_credentials(self, tokens: dict[str, Any]) -> dict[str, Any]:
+        from .token_tools import validate_manual_tokens
+
+        if not isinstance(tokens, dict):
+            raise ValueError("tokens 必须是对象")
+        return validate_manual_tokens(tokens)
+
     def credential_status(self) -> list[dict[str, Any]]:
 
         from .token_tools import account_credential_status

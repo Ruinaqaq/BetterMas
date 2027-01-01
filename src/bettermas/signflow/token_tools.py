@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from typing import Any
 
 logger = logging.getLogger("bettermas.signflow.tokens")
@@ -166,6 +167,89 @@ def token_item(field: str, raw: str) -> dict[str, Any]:
                 item["refreshable"] = False
                 item["refreshHint"] = "米游社凭据缺少 stoken 或 mid，无法自动刷新，请重新登录"
     return item
+
+
+def validate_manual_token(field: str, raw: str) -> dict[str, Any]:
+    """校验用户手动填写的凭据（仅本地格式检查，不访问上游）。"""
+
+    if field not in TOKEN_PLATFORMS:
+        raise ValueError(f"未知的凭据字段：{field}")
+    value = str(raw or "").strip()
+    item = token_item(field, value)
+    if not value:
+        item["valid"] = False
+        item["refreshable"] = False
+        item["message"] = "凭据不能为空"
+        return item
+    if len(value) < 8:
+        item["valid"] = False
+        item["refreshable"] = False
+        item["message"] = "凭据长度过短，请粘贴完整凭据"
+        return item
+    if not item["valid"]:
+        return item
+    try:
+        if field == "SklandToken":
+            from .providers import skland
+
+            credential = skland.parse_credential(value)
+            for key in ("oauthToken", "cred", "token"):
+                component = str(credential.get(key) or "").strip()
+                if component and len(component) < 8:
+                    raise ValueError(f"森空岛凭据字段 {key} 长度过短")
+        elif field == "MiyousheToken":
+            from .providers import miyoushe
+
+            cookies = miyoushe.parse_cookie(value)
+            miyoushe._ensure_aliases(cookies)
+            auth_values = [
+                str(cookies.get(key) or "").strip()
+                for key in ("cookie_token", "stoken", "stoken_v2")
+            ]
+            if not any(len(auth) >= 8 for auth in auth_values if auth):
+                raise ValueError("米游社认证字段长度过短")
+        elif field == "KuroToken":
+            from .providers import kuro
+
+            token_value = kuro.parse_kuro_credential(value)[0]
+            if len(token_value) < 8:
+                raise ValueError("库街区 Token 长度过短")
+        elif field == "TaygedoToken":
+            from .providers import taygedo
+
+            credential = taygedo.parse_credential(value)
+            auth_values = [
+                str(credential.get(key) or "").strip()
+                for key in ("refreshToken", "accessToken", "cloudToken")
+            ]
+            if not any(len(auth) >= 8 for auth in auth_values if auth):
+                raise ValueError("塔吉多凭据字段长度过短")
+    except ValueError as error:
+        item["valid"] = False
+        item["refreshable"] = False
+        item["message"] = str(error)
+        return item
+    return item
+
+
+def validate_manual_tokens(tokens: Mapping[str, Any]) -> dict[str, Any]:
+    """批量校验用户手动填写的凭据，忽略空值与未知字段。"""
+
+    items: dict[str, dict[str, Any]] = {}
+    for field in TOKEN_PLATFORMS:
+        if field not in tokens:
+            continue
+        raw = tokens.get(field)
+        if raw is None:
+            continue
+        value = str(raw).strip()
+        if not value:
+            continue
+        items[field] = validate_manual_token(field, value)
+    return {
+        "items": items,
+        "valid": all(bool(item.get("valid")) for item in items.values()),
+    }
 
 
 def summarize_refresh_result(items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -470,4 +554,6 @@ __all__ = [
     "login_taygedo_with_password",
     "refresh_field",
     "token_item",
+    "validate_manual_token",
+    "validate_manual_tokens",
 ]

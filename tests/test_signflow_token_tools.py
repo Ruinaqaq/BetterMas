@@ -137,6 +137,75 @@ def test_token_item_reports_specific_problems(sf):
     assert "cloudUserId" in taygedo_half_cloud["message"]
 
 
+def test_validate_manual_tokens_accepts_valid_credentials(sf):
+    tools = sf.token_tools
+    result = tools.validate_manual_tokens(
+        {
+            "SklandToken": VALID_SKLAND,
+            "MiyousheToken": VALID_MIYOUSHE,
+            "CloudGenshinToken": VALID_CLOUD_GENSHIN,
+            "KuroToken": VALID_KURO,
+            "TaygedoToken": VALID_TAYGEDO,
+        }
+    )
+    assert result["valid"] is True
+    assert set(result["items"]) == {
+        "SklandToken",
+        "MiyousheToken",
+        "CloudGenshinToken",
+        "KuroToken",
+        "TaygedoToken",
+    }
+    assert all(item["valid"] is True for item in result["items"].values())
+    assert tools.validate_manual_tokens({}) == {"items": {}, "valid": True}
+    assert tools.validate_manual_tokens({"SklandToken": "  ", "Unknown": "1234"}) == {
+        "items": {},
+        "valid": True,
+    }
+
+
+def test_validate_manual_tokens_rejects_fake_and_short_credentials(sf):
+    tools = sf.token_tools
+    fields = (
+        "SklandToken",
+        "MiyousheToken",
+        "CloudGenshinToken",
+        "KuroToken",
+        "TaygedoToken",
+    )
+    result = tools.validate_manual_tokens({field: "1234" for field in fields})
+    assert result["valid"] is False
+    for field in fields:
+        item = result["items"][field]
+        assert item["valid"] is False
+        assert item["refreshable"] is False
+        assert "长度过短" in item["message"]
+
+
+def test_validate_manual_tokens_checks_components_and_formats(sf):
+    tools = sf.token_tools
+    assert tools.validate_manual_token("SklandToken", json.dumps({"oauthToken": "x"}))[
+        "valid"
+    ] is False
+    assert tools.validate_manual_token("KuroToken", '{"token":"1234"}')["valid"] is False
+    assert tools.validate_manual_token(
+        "TaygedoToken", json.dumps({"refreshToken": "1234", "uid": "777"})
+    )["valid"] is False
+    assert tools.validate_manual_token("MiyousheToken", "stoken=v2_abcdef; stuid=10001")[
+        "valid"
+    ] is False
+    with pytest.raises(ValueError):
+        tools.validate_manual_token("UnknownToken", "12345678")
+
+
+def test_service_validate_credentials_uses_manual_validation(sf, tmp_path):
+    service = sf.service.SignFlowService(tmp_path, codec=_FakeCodec())
+    result = service.validate_credentials({"SklandToken": "1234"})
+    assert result["valid"] is False
+    assert result["items"]["SklandToken"]["message"]
+    assert service.validate_credentials({"KuroToken": VALID_KURO})["valid"] is True
+
+
 def test_account_credential_status_summary(sf):
     record = sf.accounts.AccountRecord(
         uid="u1",

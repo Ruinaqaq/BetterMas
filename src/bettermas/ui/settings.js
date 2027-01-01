@@ -542,6 +542,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         data: null,
         editor: null,
         editorSaving: false,
+        credentialValidating: false,
         editorError: '',
         qr: {
           open: false,
@@ -1616,6 +1617,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             if (!editorState.existingTokens) editorState.existingTokens = {}
             editorState.existingTokens.TaygedoToken = true
             if (editorState.tokens) editorState.tokens.TaygedoToken = ''
+            if (editorState.credentialErrors) delete editorState.credentialErrors.TaygedoToken
+            signflow.editorError = ''
             // 其他平台字段/开关可能因账号刷新而变化，后台拉取一次最新状态
             void loadSignflow(true, true)
           } else if (data.credentialId && editorState) {
@@ -1624,6 +1627,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             editorState.pendingTokens.TaygedoToken = data.credentialId
             delete editorState.existingTokens.TaygedoToken
             if (editorState.tokens) editorState.tokens.TaygedoToken = ''
+            if (editorState.credentialErrors) delete editorState.credentialErrors.TaygedoToken
+            signflow.editorError = ''
           }
           signflow.pwd.busy = false
           signflow.pwd.open = false
@@ -1749,6 +1754,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               }
               signflow.editor.tokens[tokenField] = ''
               signflow.editor.existingTokens[tokenField] = true
+              if (signflow.editor.credentialErrors) {
+                delete signflow.editor.credentialErrors[tokenField]
+              }
+              signflow.editorError = ''
             }
             resetSignflowQr()
             showVerifyToast('ok', t('settings.signflow.qrSuccess'))
@@ -2214,6 +2223,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             }
             signflow.editor.tokens[tokenField] = ''
             signflow.editor.existingTokens[tokenField] = true
+            if (signflow.editor.credentialErrors) {
+              delete signflow.editor.credentialErrors[tokenField]
+            }
+            signflow.editorError = ''
           }
           resetSignflowSms()
           showVerifyToast('ok', t('settings.signflow.smsSuccess'))
@@ -2422,6 +2435,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               tokens,
               existingTokens,
               pendingTokens,
+              credentialErrors: {},
               gameSwitches,
               step: 0,
             }
@@ -2432,6 +2446,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               tokens,
               existingTokens,
               pendingTokens,
+              credentialErrors: {},
               gameSwitches,
               step: 0,
             }
@@ -2443,8 +2458,79 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (signflow.sms.open) void closeSignflowSms(true)
         signflow.editor = null
         signflow.editorError = ''
+        signflow.credentialValidating = false
         resetInlineFieldState('signflowName')
         inlineFieldRefs.signflowName = null
+      }
+
+      function signflowManualTokens(editor = signflow.editor) {
+        const tokens = {}
+        if (!editor) return tokens
+        SIGNFLOW_TOKEN_FIELDS.forEach(item => {
+          const value = String(editor.tokens?.[item.field] || '').trim()
+          if (value) tokens[item.field] = value
+        })
+        return tokens
+      }
+
+      async function validateSignflowManualCredentials(editor = signflow.editor) {
+        if (!editor || signflow.credentialValidating) return false
+        const tokens = signflowManualTokens(editor)
+        editor.credentialErrors = editor.credentialErrors || {}
+        Object.keys(editor.credentialErrors).forEach(field => {
+          delete editor.credentialErrors[field]
+        })
+        signflow.editorError = ''
+        if (!Object.keys(tokens).length) return true
+        signflow.credentialValidating = true
+        try {
+          const result = await panel.request('POST', '/signflow/credentials/validate', {
+            tokens,
+          })
+          if (signflow.editor !== editor) return false
+          if (!result?.ok || result.data?.code !== 200) {
+            throw new Error(
+              result?.data?.message || t('settings.signflow.credentialValidateFailed')
+            )
+          }
+          const rawItems = result.data?.data?.items
+          const items = rawItems && typeof rawItems === 'object' ? rawItems : {}
+          let firstInvalid = ''
+          Object.keys(tokens).forEach(field => {
+            const item = items[field] && typeof items[field] === 'object' ? items[field] : {}
+            if (item.valid === true) return
+            editor.credentialErrors[field] =
+              String(item.message || '').trim() ||
+              t('settings.signflow.credentialFormatInvalid')
+            if (!firstInvalid) firstInvalid = field
+          })
+          if (!firstInvalid) return true
+          signflow.editorError = t('settings.signflow.credentialFixBeforeNext')
+          if (Number(editor.step) !== 1) editor.step = 1
+          void nextTick(() => {
+            const target =
+              typeof document !== 'undefined'
+                ? document.getElementById(`bettermas-signflow-token-${firstInvalid}`)
+                : null
+            if (target && typeof target.focus === 'function') {
+              try {
+                target.focus()
+              } catch (error) {
+                // 忽略焦点切换失败，错误提示仍会显示在输入框下方。
+              }
+            }
+          })
+          return false
+        } catch (exception) {
+          if (signflow.editor === editor) {
+            signflow.editorError = String(
+              exception?.message || exception || t('settings.signflow.credentialValidateFailed')
+            )
+          }
+          return false
+        } finally {
+          signflow.credentialValidating = false
+        }
       }
 
       async function saveSignflowAccount() {
@@ -2472,6 +2558,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             }
             return
           }
+          if (!(await validateSignflowManualCredentials(editor))) return
+          if (signflow.editor !== editor) return
           const tokens = {}
           const pendingTokens = {}
           SIGNFLOW_TOKEN_FIELDS.forEach(item => {
@@ -9024,12 +9112,16 @@ if (visibleRows.length) {
               }
               const stepClickable = index =>
                 index !== currentStep && (isEditMode || index < currentStep)
-              const goStep = index => {
+              const goStep = async index => {
                 if (index < 0 || index > lastStep) return
                 if (!stepClickable(index)) return
+                if (index > currentStep && currentStep === 1) {
+                  const valid = await validateSignflowManualCredentials(editor)
+                  if (!valid || signflow.editor !== editor) return
+                }
                 editor.step = index
               }
-              const goNext = () => {
+              const goNext = async () => {
                 if (currentStep >= lastStep) return
                 if (currentStep === 0) {
                   inlineValidation.signflowName.touched = true
@@ -9038,6 +9130,10 @@ if (visibleRows.length) {
                     focusInlineField('signflowName')
                     return
                   }
+                }
+                if (currentStep === 1) {
+                  const valid = await validateSignflowManualCredentials(editor)
+                  if (!valid || signflow.editor !== editor) return
                 }
                 editor.step = currentStep + 1
               }
@@ -9065,7 +9161,7 @@ if (visibleRows.length) {
                             class: ['bettermas-stepper-btn', { 'is-clickable': clickable }],
                             disabled: !clickable,
                             'aria-current': state === 'current' ? 'step' : undefined,
-                            onClick: () => goStep(index),
+                            onClick: () => void goStep(index),
                           },
                           [
                             h(
@@ -9217,6 +9313,10 @@ if (visibleRows.length) {
                             spellcheck: false,
                             'onUpdate:value': value => {
                               editor.tokens[item.field] = value
+                              if (editor.credentialErrors?.[item.field]) {
+                                delete editor.credentialErrors[item.field]
+                              }
+                              if (signflow.editorError) signflow.editorError = ''
                             },
                           }),
                           floatLabel(
@@ -9227,6 +9327,16 @@ if (visibleRows.length) {
                           ),
                         ]),
                         loginControl,
+                        editor.credentialErrors?.[item.field]
+                          ? h(
+                              'div',
+                              {
+                                class: 'bettermas-sf-editor-token-error',
+                                role: 'alert',
+                              },
+                              String(editor.credentialErrors[item.field])
+                            )
+                          : null,
                       ])
                     })
                   ),
@@ -9369,8 +9479,9 @@ if (visibleRows.length) {
                           antd.Button,
                           {
                             type: 'primary',
-                            disabled: signflow.editorSaving,
-                            onClick: goNext,
+                            disabled: signflow.editorSaving || signflow.credentialValidating,
+                            loading: signflow.credentialValidating,
+                            onClick: () => void goNext(),
                           },
                           { default: () => t('settings.signflow.nextStep') }
                         )

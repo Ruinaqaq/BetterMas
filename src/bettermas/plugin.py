@@ -2553,6 +2553,21 @@ class BetterMasPlugin(ToolPlugin):
             return {"code": 400, "status": "error", "message": "请求格式不正确"}
         service = self._get_signflow()
         try:
+            manual_tokens = body.get("tokens")
+            if isinstance(manual_tokens, dict) and manual_tokens:
+                validation = await asyncio.to_thread(
+                    service.validate_credentials, manual_tokens
+                )
+                invalid = [
+                    item
+                    for item in validation.get("items", {}).values()
+                    if not item.get("valid")
+                ]
+                if invalid:
+                    first = invalid[0]
+                    label = str(first.get("platformLabel") or first.get("field") or "凭据")
+                    message = str(first.get("message") or "凭据格式无效")
+                    return {"code": 422, "status": "error", "message": f"{label}：{message}"}
             account, changed_tokens = await asyncio.to_thread(
                 service.save_account_ex, body
             )
@@ -2794,6 +2809,31 @@ class BetterMasPlugin(ToolPlugin):
             "code": 200,
             "status": "success",
             "message": "已盘点凭据状态",
+            "data": data,
+        }
+
+    @plugin_route("/signflow/credentials/validate", methods=["POST"])
+    async def signflow_credentials_validate(self, request: Any) -> dict[str, Any]:
+        if not _verify_settings_request(request, self):
+            return {"code": 403, "status": "error", "message": "无权校验签到凭据"}
+        body = await _read_json_object(request)
+        payload = body if isinstance(body, dict) else None
+        if payload is None or not isinstance(payload.get("tokens"), dict):
+            return {"code": 400, "status": "error", "message": "tokens 必须是对象"}
+        service = self._get_signflow()
+        try:
+            data = await asyncio.to_thread(
+                service.validate_credentials, payload["tokens"]
+            )
+        except ValueError as exc:
+            return {"code": 422, "status": "error", "message": str(exc)}
+        except Exception as exc:
+            logger.exception("bettermas: 校验 signflow 凭据失败")
+            return {"code": 500, "status": "error", "message": str(exc)}
+        return {
+            "code": 200,
+            "status": "success",
+            "message": "凭据格式有效" if data.get("valid") else "凭据格式不正确",
             "data": data,
         }
 

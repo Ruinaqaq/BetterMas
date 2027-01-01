@@ -6083,6 +6083,15 @@ html.dark .bettermas-sf-editor-section {
   grid-template-columns: minmax(0, 1fr) 104px;
 }
 
+.bettermas-sf-editor-token-error {
+  grid-column: 1 / -1;
+  margin-top: -6px;
+  color: var(--ant-color-error, #ff4d4f);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+}
+
 /* 桌面端宿主给弹窗正文加了 overflow-y:auto，正文首行若是浮动标签输入框，
    上浮到边框上的标签会被滚动容器裁掉；给正文留出上浮空间并等量收紧标题间距。 */
 .bettermas-sf-sms-modal .ant-modal-body {
