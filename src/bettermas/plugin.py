@@ -243,6 +243,12 @@ def _helper_path() -> Path | None:
     candidate = Path(__file__).resolve().parent / "apply_helper.py"
     return candidate if candidate.is_file() else None
 
+def _launch_elevated_tool(exe: Path) -> tuple[int, int]:
+    result = _shell32.ShellExecuteW(None, "runas", str(exe), None, str(exe.parent), 1)
+    if result and int(result) > 32:
+        return int(result), 0
+    return int(result or 0), int(ctypes.get_last_error())
+
 def _grant_temp_dir_access(temp_dir: Path) -> None:
     user = os.environ.get("USERNAME", "").strip()
     if not user:
@@ -256,8 +262,21 @@ def _grant_temp_dir_access(temp_dir: Path) -> None:
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
+
+_ELEVATED_HELPER_LOCK: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+def _elevated_helper_lock() -> asyncio.Lock:
+    global _ELEVATED_HELPER_LOCK
+    loop = asyncio.get_running_loop()
+    if _ELEVATED_HELPER_LOCK is None or _ELEVATED_HELPER_LOCK[0] is not loop:
+        _ELEVATED_HELPER_LOCK = (loop, asyncio.Lock())
+    return _ELEVATED_HELPER_LOCK[1]
+
+async def _run_elevated_helper_async(payload: dict[str, Any]) -> dict[str, Any]:
+    async with _elevated_helper_lock():
+        return await asyncio.to_thread(_run_elevated_helper, payload)
 
 def _run_elevated_helper(payload: dict[str, Any]) -> dict[str, Any]:
     helper = _helper_path()
@@ -822,7 +841,7 @@ class BetterMasPlugin(ToolPlugin):
         await self._stop_qq_control(remove_panel=True)
         if self._runtime is not None:
             try:
-                self._runtime.detach()
+                await asyncio.to_thread(self._runtime.detach)
             except Exception:
                 logger.exception("bettermas: 停用任务期护航失败")
 
@@ -2932,7 +2951,7 @@ class BetterMasPlugin(ToolPlugin):
         if enabled and not user_name:
             return {"code": 422, "status": "error", "message": "请输入用户名"}
 
-        result = _run_elevated_helper(
+        result = await _run_elevated_helper_async(
             {
                 "enabled": enabled,
                 "userName": user_name,
@@ -2992,7 +3011,7 @@ class BetterMasPlugin(ToolPlugin):
                 }
             )
 
-        result = _run_elevated_helper(payload)
+        result = await _run_elevated_helper_async(payload)
         if not result.get("ok"):
             if result.get("cancelled"):
                 return {
@@ -3020,15 +3039,12 @@ class BetterMasPlugin(ToolPlugin):
                 "status": "error",
                 "message": "未找到 BetterMas.exe，请重新安装插件",
             }
-        result = _shell32.ShellExecuteW(
-            None, "runas", str(exe), None, str(exe.parent), 1
-        )
-        if not result or int(result) <= 32:
-            code = ctypes.get_last_error()
+        result, code = await asyncio.to_thread(_launch_elevated_tool, exe)
+        if result <= 32:
             return {
                 "code": 500,
                 "status": "error",
-                "message": f"无法启动设置工具（ShellExecute={int(result or 0)}, error={code}）",
+                "message": f"无法启动设置工具（ShellExecute={result}, error={code}）",
             }
         return {
             "code": 200,
