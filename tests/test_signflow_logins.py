@@ -827,7 +827,10 @@ def test_skland_sign_recovers_from_http_401_auth_expired(sf, monkeypatch):
         for index, event in enumerate(events)
         if event == ("GET", "/api/v1/game/player/binding")
     )
-    assert refresh_requests[0].headers.get("cred") == "cred-1"
+    refresh_request = refresh_requests[0]
+    assert refresh_request.headers.get("cred") == "cred-1"
+    assert refresh_request.headers.get("sign") in (None, "")
+    assert refresh_request.headers.get("dId") in (None, "")
     assert len(updates) == 1
     field, value = updates[0]
     assert field == "SklandToken"
